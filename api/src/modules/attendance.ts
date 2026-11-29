@@ -236,7 +236,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       const onBreak = await one(q, `SELECT 1 FROM attendance_breaks WHERE attendance_id = $1 AND ended_at IS NULL`, [open.id]);
       if (onBreak) throw conflict('End your break before checking out');
       if (now <= new Date(open.check_in_at)) throw conflict('Check-out must be after check-in');
-      // check-out records the place (judged and kept as evidence); only check-in is tied to the office
+      // check-out never depends on the office; under «enforce» it needs a valid, fresh GPS reading (attendance-location.ts)
       const g = await geofence(q, b, { enforce: false, step: 'check_out', now });
       const updated = await one(q, `UPDATE attendance SET check_out_at = $2, original_check_out_at = $2,
           check_out_lat = $3, check_out_lng = $4, check_out_accuracy_m = $5, check_out_offline = $6 WHERE id = $1 RETURNING *`,

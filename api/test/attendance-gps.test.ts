@@ -156,7 +156,7 @@ test('check-out is never blocked by the office, even outside and in enforce; its
   const r = await h.call(c.t.e1, 'POST', '/attendance/check-out', fix(OUT300, 15));
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const ev = await lastEvent(c.ids.e1);
-  assert.equal(ev.state, 'accepted'); assert.equal(ev.location_check.decidedBy, 'not_checked'); assert.equal(ev.location_check.strict, 'outside');
+  assert.equal(ev.state, 'accepted'); assert.equal(ev.location_check.decidedBy, 'evidence', 'enforce: the reading is checked, never the office'); assert.equal(ev.location_check.strict, 'outside');
   // back to monitor (the rollout default) for the rest
   await h.call(c.t.owner, 'PATCH', '/attendance/location-policy', { locationPolicyMode: 'monitor' });
 });

@@ -9,7 +9,8 @@
  * Which one DECIDES is the company's `location_policy_mode`: 'monitor' (the default, and the only mode this release
  * runs in) keeps today's acceptance exactly; 'enforce' lets the strict verdict refuse. A weak or overlapping reading is
  * «uncertain», never «outside»; a confirmed mock location is refused in both modes (as before); check-out never
- * depends on the office (it is judged and recorded only).
+ * depends on the office — under 'enforce' it needs a valid, fresh, precise reading (Phase 2 final), in 'monitor' it is
+ * judged and recorded only.
  *
  * Before 099 is installed every column read here is missing: the policy falls back to today's values and the punch
  * works exactly as before (the evidence row simply has no location_check).
@@ -101,7 +102,7 @@ export const LOCATION_ERRORS: Record<LocationReason, [ErrorCode, string]> = {
 
 /** what one punch's attendance_events row keeps about its location (never edited afterwards) */
 export interface LocationCheck {
-  step: string; mode: 'monitor' | 'enforce'; decidedBy: 'legacy' | 'strict' | 'not_checked';
+  step: string; mode: 'monitor' | 'enforce'; decidedBy: 'legacy' | 'strict' | 'evidence' | 'not_checked';
   method: 'polygon' | 'circle' | null; officeId: string | null;
   distanceM: number | null; accuracyM: number | null;
   legacy: string; strict: string; strictReason: string | null; timeStatus: string;
@@ -137,7 +138,8 @@ const TIME_STATUS: Partial<Record<LocationReason, string>> = {
  * place (check-out): nothing about the office can refuse it.
  */
 export function judgeReading(e: LocationEvidence, offices: (Office & { id?: string })[], policy: LocationPolicy, serverNow: Date,
-  step: string, enforcePlace: boolean): { check: LocationCheck; refusal: AppError | null } {
+  step: string, enforce: boolean | 'evidence'): { check: LocationCheck; refusal: AppError | null } {
+  const enforcePlace = enforce === true, evidenceOnly = enforce === 'evidence';
   // the strict verdict is computed with the full new rules (enforce semantics) whatever the mode: it is recorded always
   const strict: LocationVerdict = assessLocation(e, offices, { ...policy, mode: 'enforce' }, serverNow);
   const legacyPlace = strict.legacy;
@@ -150,7 +152,7 @@ export function judgeReading(e: LocationEvidence, offices: (Office & { id?: stri
   }
   const timeStatus = strict.reason && TIME_STATUS[strict.reason] ? TIME_STATUS[strict.reason]! : 'ok';
   const check: LocationCheck = {
-    step, mode: policy.mode, decidedBy: !enforcePlace ? 'not_checked' : policy.mode === 'enforce' ? 'strict' : 'legacy',
+    step, mode: policy.mode, decidedBy: evidenceOnly ? 'evidence' : !enforcePlace ? 'not_checked' : policy.mode === 'enforce' ? 'strict' : 'legacy',
     method: offices.length ? strict.method : null, officeId: nearestId,
     distanceM: Number.isFinite(strict.distanceM) ? strict.distanceM : null, accuracyM: Number.isFinite(e.accuracyM) ? e.accuracyM : null,
     legacy: legacyPlace.status, strict: strict.strict.status, strictReason: strict.strict.reason ?? null, timeStatus,
@@ -158,11 +160,22 @@ export function judgeReading(e: LocationEvidence, offices: (Office & { id?: stri
     policy: { maxAccuracyM: policy.maxAccuracyM, boundaryToleranceM: policy.boundaryToleranceM, maxAgeSeconds: policy.maxAgeSeconds,
       maxClockSkewSeconds: policy.maxClockSkewSeconds, maxNetworkDelaySeconds: policy.maxNetworkDelaySeconds, requireFixTime: policy.requireFixTime },
   };
-  if (!enforcePlace || !offices.length) return { check, refusal: null };
   const refuse = (reason: LocationReason, extra: Record<string, unknown> = {}) => {
     const [code, msg] = LOCATION_ERRORS[reason];
     return new AppError(code, msg, { reason, ...extra });
   };
+  if (evidenceOnly && offices.length) {
+    // check-out under «enforce»: the reading must be real, fresh and precise enough — the office never decides
+    if (e.mocked || e.mockDetection === 'mocked') return { check, refusal: refuse('mock_location') };
+    if (strict.status === 'invalid' || strict.status === 'refused' || strict.status === 'stale') {
+      return { check, refusal: refuse(strict.reason ?? 'location_invalid') };
+    }
+    if (!(e.accuracyM <= policy.maxAccuracyM)) {
+      return { check, refusal: refuse('accuracy_insufficient', { accuracyM: e.accuracyM, maxAccuracyM: policy.maxAccuracyM }) };
+    }
+    return { check, refusal: null };
+  }
+  if (!enforcePlace || !offices.length) return { check, refusal: null };
   // a confirmed fake location: refused in both modes (as before 099)
   if (e.mocked || e.mockDetection === 'mocked') return { check, refusal: refuse('mock_location') };
   if (policy.mode === 'monitor') {
@@ -196,6 +209,15 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   const offices = await activeOffices(q);
   const policy = await locationPolicy(q);
   const reading = readingOf(body);
+  if (!opts.enforce && offices.length && policy.installed && policy.mode === 'enforce') {
+    // check-out under «enforce»: a valid, fresh GPS reading is required (never the office itself)
+    if (lat === undefined || lng === undefined || acc === undefined) {
+      throw invalid('لازم الموقع عشان تسجّل الانصراف — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
+    }
+    const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, 'evidence');
+    if (refusal) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = check; throw refusal; }
+    return { ...notRequired, check };
+  }
   if (!offices.length || !opts.enforce) {
     // never blocks: the reading (if any) is still judged and recorded
     const check = reading && offices.length ? judgeReading(reading, offices, policy, opts.now, opts.step, false).check : null;
