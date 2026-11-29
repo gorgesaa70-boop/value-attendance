@@ -1,7 +1,7 @@
 /**
  * Office geofence geometry and the attendance location decision — pure functions (no database), shared by check-in,
- * «I'm back», and the in-shift follow-up. The Flutter app mirrors the same rules in
- * app/lib/core/geo.dart; both are checked against the same vectors (api/test/fixtures/geo-vectors.json).
+ * «I'm back», and the in-shift follow-up. Checked against fixed vectors (api/test/fixtures/geo-vectors.json,
+ * place-vectors.json). The Flutter app has NO mirror yet: its own exit alarm still uses the office circle (open item).
  *
  * Rules (2026-11-28, Workstream 1):
  *  - the office is a polygon of ordered vertices when one has been configured and validated; until then the existing

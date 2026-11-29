@@ -58,9 +58,9 @@ export interface PushResult {
 
 /** Push one notification to every live device of an employee. Never throws (push is best-effort). */
 /**
- * The push payload contract (v1), read by the app's NotificationRouter to open the right screen / record:
- *   v · id (the notification row) · type · entity (what kind of record) · entityId (which one). Strings only (FCM data).
- * The app validates every field before navigating and falls back to the notifications list for anything unknown.
+ * The push payload contract (v1): v · id (the notification row) · type · entity (what kind of record) · entityId
+ * (which one). Strings only (FCM data). Additive: the current app reads id / type / entityId as before and ignores the
+ * rest; a future in-app router may use `entity` to open the record.
  */
 export interface PushMessage { id: string; type: string; title: string; body: string; entity?: string | null; entityId?: string | null }
 

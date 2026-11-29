@@ -6,13 +6,14 @@
 -- calculated_at / evidence (092) stay the one record of where a value came from. This migration adds NO result column,
 -- NO calculator column and approves nothing.
 --
---  • kpi_periods: a month is open until an authorised person closes it. Closed = frozen: the calculator skips it, no
---    result is edited, no new snapshot row is added. Reopening needs a written reason; every close / reopen is a row in
---    kpi_period_events (append-only) and in the audit log.
+--  • kpi_periods: a month is open until the owner or the administrative officer closes it. Closed = frozen: the
+--    calculator skips it, no result is edited, no new snapshot row is added. Reopening (same two roles) needs a written
+--    reason; every close / reopen is a row in kpi_period_events (append-only) and in the audit log.
 --  • kpi_templates (+ items): DRAFT KPI lists per job position (Sales Employee, Sales Manager, HR, Accountant,
 --    Administrative Officer, Manager). Nothing here is active: a template becomes a KPI set only when someone with
 --    kpi.config applies it and gives every weight and target himself (the usual set rules: weights total 100, versioned,
---    past months untouched). Templates carry NO weights and NO targets — those are the owner's to set.
+--    past months untouched). Templates carry NO weights and NO targets — those are the owner's to set. Applying a
+--    template never changes a KPI's activation (approved «preserve_inactive»).
 --  • new KPI definitions the templates need, inserted INACTIVE, with no calculator mapped (calc_source NULL): each one
 --    stays manual until the owner maps a calculator to it and approves it (092's flow).
 -- Existing data: no row is deleted or rewritten; existing definitions, sets, results, targets and weights are untouched.
@@ -78,10 +79,8 @@ CREATE TABLE IF NOT EXISTS kpi_template_items (
   PRIMARY KEY (template_id, kpi_id)
 );
 
-INSERT INTO permissions (key, description) VALUES ('kpi.period_reopen', 'KPI: reopen a closed month (with a written reason)')
-  ON CONFLICT (key) DO NOTHING;
-INSERT INTO role_permissions (role_key, perm_key) SELECT 'owner', 'kpi.period_reopen' WHERE EXISTS (SELECT 1 FROM roles WHERE key = 'owner')
-  ON CONFLICT DO NOTHING;
+-- who may close / reopen a month is decided in the API by role key (owner + admin_officer, approved 2026-11-29), not by
+-- a permission row — so this migration adds no permission
 
 -- new definitions for the non-sales templates and the team view (inactive, manual until a calculator is approved)
 INSERT INTO kpi_definitions (key, name_ar, name_en, measurement_type, higher_is_better, active) VALUES

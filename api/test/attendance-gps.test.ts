@@ -47,7 +47,7 @@ test('before 099: the punch works exactly as before and the policy endpoints say
   // today's rule: accuracy > 200 m refused, centre outside refused
   assert.equal((await h.call(c.t.e1, 'POST', '/attendance/check-in', fix(IN, 250))).status, 422);
   assert.equal((await h.call(c.t.e1, 'POST', '/attendance/check-in', fix(OUT300, 10))).status, 422);
-  assert.equal(reason(await h.call(c.t.owner, 'PATCH', '/settings', { locationPolicyMode: 'enforce' })), 'not_installed');
+  assert.equal(reason(await h.call(c.t.owner, 'PATCH', '/attendance/location-policy', { locationPolicyMode: 'enforce' })), 'not_installed');
   assert.equal(reason(await h.call(c.t.hr, 'PATCH', `/work-locations/${officeId}`, { polygon: SQUARE })), 'not_installed');
   // install 099 for the rest of the file
   await h.db.query(sql('099_gps_location_policy.sql'));
@@ -59,19 +59,20 @@ test('before 099: the punch works exactly as before and the policy endpoints say
   assert.equal(off.polygon, null, 'the office keeps its circle');
 });
 
-test('office outline: attendance.config only; invalid shapes refused and never stored; audited', async () => {
+test('office outline: owner / administrative officer only (HR with attendance.config is refused); invalid shapes refused and never stored; audited', async () => {
   assert.equal((await h.call(c.t.e1, 'PATCH', `/work-locations/${officeId}`, { polygon: SQUARE })).status, 403);
-  const bow = await h.call(c.t.hr, 'PATCH', `/work-locations/${officeId}`, { polygon: [SQUARE[0], SQUARE[2], SQUARE[1], SQUARE[3]] });
+  assert.equal((await h.call(c.t.hr, 'PATCH', `/work-locations/${officeId}`, { polygon: SQUARE })).status, 403, 'attendance.config alone is not enough');
+  const bow = await h.call(c.t.owner, 'PATCH', `/work-locations/${officeId}`, { polygon: [SQUARE[0], SQUARE[2], SQUARE[1], SQUARE[3]] });
   assert.deepEqual([bow.status, reason(bow)], [400, 'polygon_self_intersecting']);
-  assert.equal(reason(await h.call(c.t.hr, 'PATCH', `/work-locations/${officeId}`, { polygon: SQUARE.slice(0, 2) })), 'polygon_too_few');
+  assert.equal(reason(await h.call(c.t.owner, 'PATCH', `/work-locations/${officeId}`, { polygon: SQUARE.slice(0, 2) })), 'polygon_too_few');
   assert.equal((await h.db.query(`SELECT polygon FROM work_locations`)).rows[0].polygon, null);
   // a name change does not touch the outline
   await h.call(c.t.hr, 'PATCH', `/work-locations/${officeId}`, { name: 'المكتب' });
   assert.equal((await h.db.query(`SELECT polygon FROM work_locations`)).rows[0].polygon, null);
-  const ok = await h.call(c.t.hr, 'PATCH', `/work-locations/${officeId}`, { polygon: SQUARE });
+  const ok = await h.call(c.t.owner, 'PATCH', `/work-locations/${officeId}`, { polygon: SQUARE });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   const row = (await h.db.query(`SELECT polygon, polygon_updated_by FROM work_locations`)).rows[0];
-  assert.equal(row.polygon.length, 4); assert.equal(row.polygon_updated_by, c.ids.hr);
+  assert.equal(row.polygon.length, 4); assert.equal(row.polygon_updated_by, c.ids.owner);
   assert.ok((await h.db.query(`SELECT 1 FROM audit_log WHERE action = 'location.update' AND after->'polygon' IS NOT NULL`)).rows.length);
   const cfg = await h.call(c.t.e1, 'GET', '/tracking/config');
   assert.equal(cfg.body.offices[0].polygon.length, 4, 'the phone gets the outline');
@@ -115,19 +116,20 @@ test('confirmed mock location: refused in both modes; unknown mock status is fla
   assert.equal(ev.location_check.mock, 'not_reported'); assert.ok(ev.flags.includes('mock_unknown'));
 });
 
-test('policy settings: settings.manage only, validated, audited; enforce only when the owner sends it', async () => {
-  assert.equal((await h.call(c.t.e1, 'PATCH', '/settings', { locationPolicyMode: 'enforce' })).status, 403);
-  assert.equal((await h.call(c.t.owner, 'PATCH', '/settings', { locationPolicyMode: 'strict' })).status, 400);
-  assert.equal((await h.call(c.t.owner, 'PATCH', '/settings', { locationMaxAccuracyM: 5 })).status, 400);
-  assert.equal((await h.call(c.t.owner, 'PATCH', '/settings', { locationBoundaryToleranceM: 500 })).status, 400);
+test('policy: its own endpoint (owner / administrative officer — see gps-kpi-governance.test.ts), validated, audited; enforce only when sent', async () => {
+  assert.equal((await h.call(c.t.e1, 'PATCH', '/attendance/location-policy', { locationPolicyMode: 'enforce' })).status, 403);
+  assert.equal(reason(await h.call(c.t.owner, 'PATCH', '/settings', { locationPolicyMode: 'enforce' })), 'location_policy_endpoint', 'not a general setting');
+  assert.equal((await h.call(c.t.owner, 'PATCH', '/attendance/location-policy', { locationPolicyMode: 'strict' })).status, 400);
+  assert.equal((await h.call(c.t.owner, 'PATCH', '/attendance/location-policy', { locationMaxAccuracyM: 5 })).status, 400);
+  assert.equal((await h.call(c.t.owner, 'PATCH', '/attendance/location-policy', { locationBoundaryToleranceM: 500 })).status, 400);
   // another settings change leaves the policy exactly as it is
   await h.call(c.t.owner, 'PATCH', '/settings', { breakMinutes: 30 });
   assert.equal((await h.db.query(`SELECT location_policy_mode FROM company_settings`)).rows[0].location_policy_mode, 'monitor');
-  const r = await h.call(c.t.owner, 'PATCH', '/settings', { locationPolicyMode: 'enforce', locationMaxAccuracyM: 50, locationMaxAgeSeconds: 60 });
+  const r = await h.call(c.t.owner, 'PATCH', '/attendance/location-policy', { locationPolicyMode: 'enforce', locationMaxAccuracyM: 50, locationMaxAgeSeconds: 60 });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.settings.location_policy_mode, 'enforce');
-  const log = (await h.db.query(`SELECT after FROM audit_log WHERE action = 'settings.update' ORDER BY at DESC LIMIT 1`)).rows[0];
-  assert.equal(log.after.location_policy_mode, 'enforce');
+  assert.equal(r.body.policy.mode, 'enforce'); assert.equal(r.body.policy.requireFixTime, false, 'never switched on by itself');
+  const log = (await h.db.query(`SELECT before, after FROM audit_log WHERE action = 'attendance.location_policy_update' ORDER BY at DESC LIMIT 1`)).rows[0];
+  assert.deepEqual([log.before.mode, log.after.mode], ['monitor', 'enforce']);
 });
 
 test('enforce: inside / outside / unclear / stale / impossible times / clock drift each have their own answer', async () => {
@@ -156,7 +158,7 @@ test('check-out is never blocked by the office, even outside and in enforce; its
   const ev = await lastEvent(c.ids.e1);
   assert.equal(ev.state, 'accepted'); assert.equal(ev.location_check.decidedBy, 'not_checked'); assert.equal(ev.location_check.strict, 'outside');
   // back to monitor (the rollout default) for the rest
-  await h.call(c.t.owner, 'PATCH', '/settings', { locationPolicyMode: 'monitor' });
+  await h.call(c.t.owner, 'PATCH', '/attendance/location-policy', { locationPolicyMode: 'monitor' });
 });
 
 test('in-shift tracking: a weak or overlapping reading is never an exit; only a whole circle beyond the office is', async () => {

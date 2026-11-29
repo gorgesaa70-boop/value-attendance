@@ -1,7 +1,7 @@
 /**
- * Monthly KPI closing (proposed migration 100). A month is 'open' until someone with kpi.config closes it; closing
+ * Monthly KPI closing (proposed migration 100). A month is 'open' until the owner or the administrative officer closes it; closing
  * runs the owner-approved calculators one last time (the one engine: marketing.ts runAutoKpis) and freezes the month:
- * the calculator skips it, no result is edited, no new snapshot row is added. Reopening needs kpi.period_reopen and a
+ * the calculator skips it, no result is edited, no new snapshot row is added. Reopening needs the owner or the administrative officer and a
  * written reason. Every close / reopen is a kpi_period_events row (append-only) and an audit entry.
  * Before 100 is installed every month is open (today's behaviour).
  */

@@ -3,7 +3,7 @@ import { ok, type Module } from '../ctx.ts';
 import { one } from '../db.ts';
 import { AppError, forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, date, num, obj, reqStr, str, time, uuid, isUuid } from '../http/validate.ts';
-import { audit, authenticate, has, requirePerm, notSettled } from '../auth/context.ts';
+import { audit, authenticate, has, isOwnerOrAdminOfficer, requireOwnerOrAdminOfficer, requirePerm, notSettled } from '../auth/context.ts';
 import { assertDelegable, assertNoLockout, assertNotOwnProfile } from '../auth/permission-admin.ts';
 import { isRegistered } from '../lib/permission-registry.ts';
 import { validateExitTiers } from '../lib/attendance-policy.ts';
@@ -40,6 +40,17 @@ function publicSettings<T extends Record<string, unknown> | null>(row: T): T {
   const { media_secret: _hidden, ...rest } = row as Record<string, unknown>;
   return rest as T;
 }
+
+/** the GPS location policy fields (proposed 099) — changed only through PATCH /attendance/location-policy */
+const LOCATION_LIMITS: [string, string, number, number][] = [
+  ['locationMaxAccuracyM', 'location_max_accuracy_m', 10, 500], ['locationBoundaryToleranceM', 'location_boundary_tolerance_m', 0, 100],
+  ['locationMaxAgeSeconds', 'location_max_age_seconds', 15, 900], ['locationMaxClockSkewS', 'location_max_clock_skew_s', 30, 600],
+  ['locationMaxNetworkDelayS', 'location_max_network_delay_s', 10, 300]];
+const LOCATION_POLICY_FIELDS = ['locationPolicyMode', 'locationRequireFixTime', ...LOCATION_LIMITS.map((x) => x[0])];
+const locationPolicyOf = (s: Record<string, any>) => ({
+  mode: s.location_policy_mode, maxAccuracyM: s.location_max_accuracy_m, boundaryToleranceM: s.location_boundary_tolerance_m,
+  maxAgeSeconds: s.location_max_age_seconds, maxClockSkewSeconds: s.location_max_clock_skew_s,
+  maxNetworkDelaySeconds: s.location_max_network_delay_s, requireFixTime: s.location_require_fix_time });
 
 export const orgModule: Module = (r, { db }) => {
   // ---------------------------------------------------------------- departments
@@ -202,6 +213,8 @@ export const orgModule: Module = (r, { db }) => {
     let polygon: { set: boolean; value: unknown } = { set: false, value: null };
     if (b.polygon !== undefined) {
       if (!('polygon' in before)) throw new AppError('unprocessable', 'The office outline needs migration 099', { reason: 'not_installed' });
+      // the outline decides who is «inside» once GPS is enforced: the same two approved roles as the policy itself
+      await requireOwnerOrAdminOfficer(db, a);
       if (b.polygon === null) polygon = { set: true, value: null };
       else {
         const v = validatePolygon(b.polygon);
@@ -226,6 +239,35 @@ export const orgModule: Module = (r, { db }) => {
     await authenticate(db, req);
     return ok({ settings: publicSettings(await one(db, `SELECT * FROM company_settings`)) });
   });
+  // ---------------------------------------------------------------- GPS location policy (proposed 099)
+  // Read: whoever manages attendance or settings. Change: ONLY the owner or the administrative officer (approved
+  // 2026-11-29) — server-side, by role key; settings.manage / attendance.config alone are not enough. Only the fields
+  // sent change; the mode stays 'monitor' and «require fix time» stays off unless one of them sends otherwise.
+  r.get('/attendance/location-policy', async (req) => {
+    const a = await authenticate(db, req);
+    if (!(await isOwnerOrAdminOfficer(db, a))) requirePerm(a, 'settings.manage', 'attendance.config');
+    const s = await one(db, `SELECT * FROM company_settings`);
+    if (!('location_policy_mode' in s)) return ok({ installed: false });
+    return ok({ installed: true, canChange: await isOwnerOrAdminOfficer(db, a), policy: locationPolicyOf(s) });
+  });
+  r.patch('/attendance/location-policy', async (req) => {
+    const a = await authenticate(db, req);
+    await requireOwnerOrAdminOfficer(db, a);
+    const b = obj(req.body);
+    const before = await one(db, `SELECT * FROM company_settings`);
+    if (!('location_policy_mode' in before)) throw new AppError('unprocessable', 'The location policy needs migration 099', { reason: 'not_installed' });
+    if (!LOCATION_POLICY_FIELDS.some((f) => b[f] !== undefined)) throw invalid('Nothing to change', { field: 'locationPolicyMode' });
+    const mode = b.locationPolicyMode === undefined ? before.location_policy_mode
+      : b.locationPolicyMode === 'monitor' || b.locationPolicyMode === 'enforce' ? b.locationPolicyMode
+      : (() => { throw invalid('locationPolicyMode: monitor or enforce', { field: 'locationPolicyMode' }); })();
+    const next: Record<string, unknown> = { location_policy_mode: mode, location_require_fix_time: bool(b, 'locationRequireFixTime') ?? before.location_require_fix_time };
+    for (const [f, col, min, max] of LOCATION_LIMITS) next[col] = num(b, f, { optional: true, int: true, min, max }) ?? before[col];
+    const cols = Object.keys(next);
+    const after = await one(db, `UPDATE company_settings SET ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')} RETURNING *`, cols.map((c) => next[c]));
+    await audit(db, a.id, 'attendance.location_policy_update', 'settings', null, locationPolicyOf(before), locationPolicyOf(after));
+    return ok({ policy: locationPolicyOf(after) });
+  });
+
   r.patch('/settings', async (req) => {
     const a = await authenticate(db, req); requirePerm(a, 'settings.manage');
     const b = obj(req.body);
@@ -255,20 +297,11 @@ export const orgModule: Module = (r, { db }) => {
       }
       policy = { mode, hours: hours === null || hours === undefined ? null : Number(hours), exitTiers, exitOn };
     }
-    // the GPS location policy (proposed 099). Only what is sent changes; refused before 099 is installed. The mode
-    // stays 'monitor' unless the owner sends 'enforce' here himself — nothing switches it on by itself.
-    const LOC: [string, string, number, number][] = [
-      ['locationMaxAccuracyM', 'location_max_accuracy_m', 10, 500], ['locationBoundaryToleranceM', 'location_boundary_tolerance_m', 0, 100],
-      ['locationMaxAgeSeconds', 'location_max_age_seconds', 15, 900], ['locationMaxClockSkewS', 'location_max_clock_skew_s', 30, 600],
-      ['locationMaxNetworkDelayS', 'location_max_network_delay_s', 10, 300]];
-    let locPolicy: Record<string, unknown> | null = null;
-    if (['locationPolicyMode', 'locationRequireFixTime', ...LOC.map((x) => x[0])].some((f) => b[f] !== undefined)) {
-      if (!('location_policy_mode' in before)) throw new AppError('unprocessable', 'The location policy needs migration 099', { reason: 'not_installed' });
-      const mode = b.locationPolicyMode === undefined ? before.location_policy_mode
-        : b.locationPolicyMode === 'monitor' || b.locationPolicyMode === 'enforce' ? b.locationPolicyMode
-        : (() => { throw invalid('locationPolicyMode: monitor or enforce', { field: 'locationPolicyMode' }); })();
-      locPolicy = { location_policy_mode: mode, location_require_fix_time: bool(b, 'locationRequireFixTime') ?? before.location_require_fix_time };
-      for (const [f, col, min, max] of LOC) locPolicy[col] = num(b, f, { optional: true, int: true, min, max }) ?? before[col];
+    // the GPS location policy (proposed 099) is not a general setting: it has its own endpoint, open only to the owner
+    // and the administrative officer (PATCH /attendance/location-policy) — refused here, never silently ignored
+    if (LOCATION_POLICY_FIELDS.some((f) => b[f] !== undefined)) {
+      throw new AppError('forbidden', 'The GPS location policy is changed from its own screen by the owner or the administrative officer',
+        { reason: 'location_policy_endpoint' });
     }
     const lateRule = [
       num(b, 'lateFixedAfterMinutes', { optional: true, int: true, min: 0, max: 59 }) ?? before.late_fixed_after_minutes,
@@ -314,10 +347,6 @@ export const orgModule: Module = (r, { db }) => {
     if (policy) {
       s3 = await one(db, `UPDATE company_settings SET absence_threshold_mode = $1, absence_threshold_hours = $2,
           unauthorized_exit_tiers = $3::jsonb, unauthorized_exit_deduction = $4 RETURNING *`, [policy.mode, policy.hours, JSON.stringify(policy.exitTiers), policy.exitOn]);
-    }
-    if (locPolicy) {
-      const cols = Object.keys(locPolicy);
-      s3 = await one(db, `UPDATE company_settings SET ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')} RETURNING *`, cols.map((c) => locPolicy![c]));
     }
     await audit(db, a.id, 'settings.update', 'settings', null, publicSettings(before), publicSettings(s3));
     return ok({ settings: publicSettings(s3) });

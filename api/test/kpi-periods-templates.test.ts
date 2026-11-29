@@ -152,7 +152,7 @@ test('reopening: its own permission and a written reason; the history and the au
   assert.equal((await h.call(c.t.owner, 'POST', '/kpi/auto/run', { period: '2026-02-01' })).body.closed, undefined);
 });
 
-test('role templates: drafts for the six positions with no weights or targets; applying needs kpi.config and the person\'s own weights', async () => {
+test('role templates: drafts for the six positions with no weights or targets; applying needs kpi.config and the person\'s own weights, and never changes a KPI\'s activation', async () => {
   const t = (await h.call(c.t.owner, 'GET', '/kpi/templates')).body.templates;
   assert.deepEqual(t.map((x: any) => x.role_key).sort(), ['accountant', 'admin_officer', 'hr_manager', 'manager', 'sales_employee', 'sales_manager']);
   assert.equal((await h.call(c.t.e1, 'GET', '/kpi/templates')).status, 403);
@@ -166,11 +166,23 @@ test('role templates: drafts for the six positions with no weights or targets; a
   assert.equal((await h.call(c.t.owner, 'POST', `/kpi/templates/${hr.id}/apply`, { items: [{ kpiId: foreign, weight: 100, target: 1 }] })).status, 400);
   assert.equal((await h.call(c.t.owner, 'POST', `/kpi/templates/${hr.id}/apply`, { items: pick.map((k: string) => ({ kpiId: k, weight: 30, target: 100 })) })).status, 400);
   assert.equal((await h.call(c.t.e1, 'POST', `/kpi/templates/${hr.id}/apply`, { items: [] })).status, 403);
+  // «preserve_inactive»: the template's KPIs are inactive (100 inserts them so) — applying refuses and activates nothing
+  const state = async () => (await h.db.query(`SELECT key, active FROM kpi_definitions ORDER BY key`)).rows;
+  const before = await state();
+  const refused = await h.call(c.t.owner, 'POST', `/kpi/templates/${hr.id}/apply`,
+    { items: [{ kpiId: pick[0], weight: 40, target: 100 }, { kpiId: pick[1], weight: 30, target: 95 }, { kpiId: pick[2], weight: 30, target: 90 }] });
+  assert.deepEqual([refused.status, refused.body.error?.details?.reason], [422, 'kpi_inactive'], JSON.stringify(refused.body));
+  assert.deepEqual(await state(), before, 'no KPI activation changed');
+  // the owner activates them through the normal definition screen; applying then changes no activation either
+  for (const k of pick) assert.equal((await h.call(c.t.owner, 'PATCH', `/kpi/definitions/${k}`, { active: true })).status, 200);
+  const mid = await state();
   const ok = await h.call(c.t.owner, 'POST', `/kpi/templates/${hr.id}/apply`,
     { items: [{ kpiId: pick[0], weight: 40, target: 100 }, { kpiId: pick[1], weight: 30, target: 95 }, { kpiId: pick[2], weight: 30, target: 90 }] });
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
   const set = (await h.db.query(`SELECT scope_type, position_key, active FROM kpi_sets WHERE id = $1`, [ok.body.set.id])).rows[0];
   assert.deepEqual(set, { scope_type: 'position', position_key: 'hr_manager', active: true });
+  assert.deepEqual(await state(), mid, 'applying the template changed no KPI activation (active stay active, inactive stay inactive)');
+  assert.ok(mid.some((d: any) => !d.active), 'other template KPIs are still inactive');
   const hrPage = (await h.call(c.t.owner, 'GET', `/kpi/employees/${c.ids.hr}?month=2026-03`)).body;
   assert.deepEqual(hrPage.current.items.map((i: any) => i.kpiId).sort(), [...pick].sort(), 'HR sees HR metrics, not sales ones');
   const sales = (await h.call(c.t.owner, 'GET', `/kpi/employees/${c.ids.e1}?month=2026-03`)).body;

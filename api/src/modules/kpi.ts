@@ -2,7 +2,7 @@ import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
 import { forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, monthParam, num, obj, oneOf, reqStr, str, uuid, isUuid } from '../http/validate.ts';
-import { assertCanRead, audit, authenticate, has, isInTeam, readableIds, requirePerm, type Actor } from '../auth/context.ts';
+import { assertCanRead, audit, authenticate, has, isInTeam, readableIds, requireOwnerOrAdminOfficer, requirePerm, type Actor } from '../auth/context.ts';
 import { addMonths, local } from '../lib/time.ts';
 import { AppError } from '../http/errors.ts';
 import { freshness, isClosed, kpiPeriodsInstalled, periodState } from './kpi-periods.ts';
@@ -294,7 +294,8 @@ export const kpiModule: Module = (r, { db, clock }) => {
     return ok({ installed: true, periods: rows.rows });
   });
   r.post('/kpi/periods/:month/close', async (req) => {
-    const a = await authenticate(db, req); requirePerm(a, 'kpi.config');
+    // approved 2026-11-29: only the owner or the administrative officer (by role key) — kpi.config is not enough
+    const a = await authenticate(db, req); await requireOwnerOrAdminOfficer(db, a);
     const period = monthOf(req.params.month);
     if (!(await kpiPeriodsInstalled(db))) throw new AppError('conflict', 'KPI month closing needs migration 100', { reason: 'migration_pending' });
     if (period >= currentPeriod()) throw new AppError('conflict', 'مينفعش يتقفل الشهر الجاري أو شهر جاي — يتقفل بعد ما يخلص', { reason: 'period_not_over' });
@@ -311,7 +312,7 @@ export const kpiModule: Module = (r, { db, clock }) => {
     return ok({ period, status: 'closed', lastRun: last });
   });
   r.post('/kpi/periods/:month/reopen', async (req) => {
-    const a = await authenticate(db, req); requirePerm(a, 'kpi.period_reopen');
+    const a = await authenticate(db, req); await requireOwnerOrAdminOfficer(db, a);
     const period = monthOf(req.params.month);
     const b = obj(req.body ?? {});
     const reason = reqStr(b, 'reason', { min: 5, max: 500 });
@@ -342,8 +343,8 @@ export const kpiModule: Module = (r, { db, clock }) => {
   /**
    * Apply a template to its job position: the person gives every weight and target (none are invented here); only KPIs
    * of the template may be used; the usual set rules apply (weights total 100, a new version replaces the active set,
-   * past months keep their snapshots). A template KPI that is still inactive is activated — nothing else about any
-   * definition changes, and no calculator is mapped or approved.
+   * past months keep their snapshots). No KPI's activation is changed (an inactive one is refused, named), and no
+   * calculator is mapped or approved.
    */
   r.post('/kpi/templates/:id/apply', async (req) => {
     const a = await authenticate(db, req); requirePerm(a, 'kpi.config');
@@ -354,15 +355,25 @@ export const kpiModule: Module = (r, { db, clock }) => {
       const o = obj(it);
       return { kpiId: uuid(o, 'kpiId')!, weight: num(o, 'weight', { min: 0.01, max: 100 })!, target: num(o, 'target', { min: 0.01, max: 1e12 })! };
     });
+    // the set rules are checked before anything else, so a wrong weight is answered as such
+    const total = Math.round(items.reduce((x: number, i: { weight: number }) => x + i.weight, 0) * 100) / 100;
+    if (total !== 100) throw invalid(`Weights must total 100% (currently ${total}%)`, { field: 'items', total });
     const set = await db.tx(async (q) => {
       const t = await one(q, `SELECT * FROM kpi_templates WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!t) throw notFound();
       const allowed = new Set((await q.query(`SELECT kpi_id FROM kpi_template_items WHERE template_id = $1`, [t.id])).rows.map((x) => x.kpi_id));
       if (items.some((i: { kpiId: string }) => !allowed.has(i.kpiId))) throw invalid('Only KPIs of this template can be used', { field: 'items' });
-      const activated = (await q.query(`UPDATE kpi_definitions SET active = true WHERE id = ANY($1::uuid[]) AND NOT active RETURNING key`,
-        [items.map((i: { kpiId: string }) => i.kpiId)])).rows.map((x) => x.key);
+      // approved 2026-11-29 («preserve_inactive»): applying a template never changes any KPI's activation. A KPI that is
+      // still inactive cannot be part of the set (the set rules need active KPIs): it is named, and stays inactive until
+      // someone activates it through the normal definition screen.
+      const inactive = (await q.query(`SELECT key, name_ar FROM kpi_definitions WHERE id = ANY($1::uuid[]) AND NOT active ORDER BY name_ar`,
+        [items.map((i: { kpiId: string }) => i.kpiId)])).rows;
+      if (inactive.length) {
+        throw new AppError('unprocessable', `مؤشرات غير مفعّلة: ${inactive.map((x) => x.name_ar).join('، ')} — فعّلها الأول من شاشة المؤشرات أو شيلها من القائمة`,
+          { reason: 'kpi_inactive', keys: inactive.map((x) => x.key) });
+      }
       const s = await createSet(q, a, { scopeType: 'position', jobTitle: null, positionKey: t.role_key, employeeId: null,
-        name: str(b, 'name', { optional: true, min: 2, max: 80 }) ?? t.name, items }, { template: t.id, activatedDefinitions: activated });
+        name: str(b, 'name', { optional: true, min: 2, max: 80 }) ?? t.name, items }, { template: t.id });
       await q.query(`UPDATE kpi_templates SET applied_at = now(), applied_by = $2, applied_set_id = $3 WHERE id = $1`, [t.id, a.id, s.id]);
       return s;
     });
