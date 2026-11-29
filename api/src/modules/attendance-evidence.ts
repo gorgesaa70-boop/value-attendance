@@ -110,6 +110,12 @@ export async function withPunchEvidence(db: Db, a: Actor, req: Req, step: Step, 
   const withLocation = (base: string[], check: LocationCheck | null | undefined) => [...base, ...locationFlags(check ?? null).filter((f) => !base.includes(f))];
   try {
     const out = await run();
+    // a wrong phone clock is a review signal only (Phase 2 / D1): the punch is accepted at the server's time and the reply
+    // says the phone's clock was not used, so the app can tell the employee to set it to automatic
+    const driftMs = deviceTime ? receivedAt.getTime() - deviceTime.getTime() : null;
+    if (driftMs !== null && Math.abs(driftMs) > DRIFT_MS && out.reply.json && typeof out.reply.json === 'object') {
+      (out.reply.json as Record<string, unknown>).deviceClock = { driftSeconds: Math.round(driftMs / 1000), used: false, warning: 'device_clock_drift' };
+    }
     await db.query(`UPDATE attendance_events SET state = 'accepted', used_time = $2, flags = $3, reply_status = $4, reply = $5 WHERE id = $1`,
       [eventId, out.usedTime, withLocation(flagsFor(out.usedTime, !!out.overridden), out.locationCheck), out.reply.status ?? 200, JSON.stringify(out.reply.json)]);
     await saveLocation(out.locationCheck);

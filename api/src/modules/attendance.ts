@@ -51,33 +51,27 @@ export async function hrAttendanceDesk(q: Q, exceptId: string): Promise<string[]
   return r.rows.map((x) => x.id);
 }
 
-/** how long after the tap a punch may arrive before it counts as sent later (offline) on the server's own evidence */
-export const OFFLINE_REPLAY_MS = 10 * 60_000;
 export const OFFLINE_REFUSED_AR = 'التسجيل اللي اتعمل من غير نت مش بيتحسب حضور — اتأكد إن النت شغال وسجّل تاني دلوقتي';
 
 /**
  * The time of a check-in / check-out / «I'm back» — always the server's own clock (approved rule, 2026-11-29: an
  * attendance step registered with no internet is never accepted, now or later).
- *  - a request that says it was recorded offline (`offlineAt`, sent by older builds of the app from their queue) is
- *    refused, audited, and the HR attendance desk is told — the employee must register again while connected;
- *  - a request that hides it is caught on the server's evidence: its tap time (`deviceTime`) is more than 10 minutes
- *    old AND this session already talked to the server after that tap (the phone was online and did not send it) —
- *    refused the same way. A tap time that is merely old (a wrong phone clock) is only flagged on the evidence row
- *    (`clock_drift`, 096): the record always gets the server's time, so it can never be back-dated either way.
+ *  - Refused: a request the app marked as recorded offline (`offlineAt`, sent from the offline queue of older builds).
+ *    Audited, the HR attendance desk is told, and the employee must register again while connected.
+ *  - Never refused for the phone's clock (Phase 2, 2026-11-29 — fixes audit defect D1): a request that arrives now is an
+ *    online request, whatever time the phone's clock shows. A wrong phone clock is only a review signal, recorded apart
+ *    from the online / offline classification (`clock_drift` on the evidence row, 096, and `deviceClock` in the reply);
+ *    the phone's time is never used for the record or for ordering — the server's time is, so nothing can be back-dated.
  * Existing records made offline before this rule stay exactly as they are.
  */
 export async function trustedTime(q: Q, a: Actor, body: Record<string, unknown>, now: Date, step: string): Promise<{ at: Date; offline: boolean; overridden?: boolean }> {
   const v = body.offlineAt;
   const declared = v !== undefined && v !== null && v !== '';
-  const tap = typeof body.deviceTime === 'string' ? new Date(body.deviceTime) : null;
-  const tapMs = tap && !Number.isNaN(tap.getTime()) ? tap.getTime() : null;
-  const seen = a.prevSeenAt ? a.prevSeenAt.getTime() : null;
-  const hidden = !declared && tapMs !== null && tapMs < now.getTime() - OFFLINE_REPLAY_MS && seen !== null && seen > tapMs + 60_000;
-  if (!declared && !hidden) return { at: now, offline: false };
-  const claimed = declared ? (typeof v === 'string' ? new Date(v) : new Date(NaN)) : new Date(tapMs!);
+  if (!declared) return { at: now, offline: false };
+  const claimed = typeof v === 'string' ? new Date(v) : new Date(NaN);
   const claimedIso = Number.isNaN(claimed.getTime()) ? null : claimed.toISOString();
   await audit(q, a.id, 'attendance.offline_refused', 'employee', a.id, undefined,
-    { step, claimed: claimedIso, received: now.toISOString(), detectedBy: declared ? 'offline_flag' : 'server_evidence' });
+    { step, claimed: claimedIso, received: now.toISOString(), detectedBy: 'offline_flag' });
   const day = claimedIso ? local(claimed).date : local(now).date;
   for (const id of await hrAttendanceDesk(q, a.id)) {
     await notify(q, { to: id, type: 'offline_attendance', title: `${step} من غير نت اترفض — ${a.fullName}`,
