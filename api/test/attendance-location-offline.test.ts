@@ -7,6 +7,8 @@ import { forgetPermissionKeys } from '../src/auth/context.ts';
 /**
  * Location privacy after migration 066, offline punches included: another employee's location (check-in place,
  * tracking) needs attendance.view_location; attendance.correct lets you correct times but never shows a location.
+ * Since the 2026-11-29 rule a NEW offline punch is refused; a record made offline before it stays as it is (here one is
+ * reproduced the way such a historical record looks: an accepted check-in marked offline).
  */
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
 const OFFICE = { lat: 30.0286, lng: 31.4085 };
@@ -14,16 +16,20 @@ const range = (t: string, id: string) => h.call(t, 'GET', `/attendance/range?emp
 before(async () => {
   h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
   await h.db.query(`INSERT INTO work_locations (name, lat, lng, radius_m) VALUES ('المكتب', $1, $2, 100)`, [OFFICE.lat, OFFICE.lng]);
-  // an OFFLINE punch: recorded on the phone 30 minutes ago, sent now
-  const r = await h.call(c.t.e2, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 12, offlineAt: '2026-03-10T07:30:00Z' });
+  // a NEW offline punch (recorded on the phone 30 minutes ago, sent now): refused, nothing recorded as attendance
+  const off = await h.call(c.t.e2, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 12, offlineAt: '2026-03-10T07:30:00Z' });
+  assert.deepEqual([off.status, off.body.error?.details?.reason], [409, 'offline_not_allowed']);
+  // a historical offline record (made before the rule): kept, shown, never rewritten
+  const r = await h.call(c.t.e2, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 12 });
   assert.equal(r.status, 201, JSON.stringify(r.body));
+  await h.db.query(`UPDATE attendance SET check_in_offline = true WHERE employee_id = $1`, [c.ids.e2]);
   const sql = readFileSync(new URL('../../db/proposed/066_fine_grained_permissions.sql', import.meta.url), 'utf8');
   await h.db.tx(async (q) => { await q.query(sql); });
   forgetPermissionKeys();
 });
 after(async () => { await h.close(); });
 
-test('offline punch: stored as offline with its place; the employee and location readers see it', async () => {
+test('a historical offline punch: still shown as offline with its place; the employee and location readers see it', async () => {
   const own = (await range(c.t.e2, c.ids.e2)).body.days[0];
   assert.equal(own.checkInOffline, true);
   assert.equal(Number(own.checkInLat), OFFICE.lat, 'own location');

@@ -1,3 +1,4 @@
+import { countsByDate, dayBoard, rangeBoard } from './attendance-day.ts';
 import { ok, type Module } from '../ctx.ts';
 import { one, type Db } from '../db.ts';
 import { forbidden } from '../http/errors.ts';
@@ -20,7 +21,7 @@ import { LATE as LEAD_LATE, OPEN_SQL } from './leads.ts';
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const n = (v: unknown) => Number(v ?? 0);
 const ds = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v ?? '')).slice(0, 10);
-const LATE = `((at.check_in_at AT TIME ZONE 'Africa/Cairo')::time > at.schedule_start + make_interval(mins => at.late_grace_minutes))`;
+// «late» / «absent»: attendance-day.ts (one shared calculation) — no SQL copy of the rule here
 const IN_RANGE = (col: string, from: string, to: string) =>
   `${col} >= (${from}::date AT TIME ZONE 'Africa/Cairo') AND ${col} < ((${to}::date + 1) AT TIME ZONE 'Africa/Cairo')`;
 const addDays = (d: string, k: number) => new Date(Date.parse(d + 'T00:00:00Z') + k * 86400000).toISOString().slice(0, 10);
@@ -329,9 +330,9 @@ async function employeesPresence(db: Db, t: string, now: Date) {
 
 async function employeesView(db: Db, t: string, range: number, from: string, now: Date) {
   const month = t.slice(0, 8) + '01';
-  const [today, people, daily, ranked, pending, outs, outDaily, kpi, leaves, holidays, births, forgot] = await Promise.all([
+  const [today, people, pending, outs, outDaily, kpi, leaves, holidays, births, forgot, staff] = await Promise.all([
     one(db, `
-      SELECT count(*)::int AS active, count(at.id)::int AS present, count(at.id) FILTER (WHERE ${LATE})::int AS late,
+      SELECT count(*)::int AS active, count(at.id)::int AS present, 0 AS late, -- late / present: dayBoard below
              count(at.id) FILTER (WHERE at.check_out_at IS NOT NULL)::int AS out_done,
              count(*) FILTER (WHERE at.id IS NULL AND ab.id IS NOT NULL)::int AS on_leave
         FROM employees e
@@ -340,20 +341,11 @@ async function employeesView(db: Db, t: string, range: number, from: string, now
                   AND r.status = 'approved' AND $1 BETWEEN r.start_date AND r.end_date LIMIT 1) ab ON true
        WHERE e.status = 'active' AND NOT e.attendance_exempt AND ${notSettled('e')}`, [t]),
     db.query(`
-      SELECT e.full_name, at.id AS att, (at.id IS NOT NULL AND ${LATE}) AS late,
+      SELECT e.full_name, at.id AS att,
              EXISTS (SELECT 1 FROM requests r WHERE r.employee_id = e.id AND r.type = 'full_day_absence' AND r.status = 'approved'
                       AND $1 BETWEEN r.start_date AND r.end_date) AS on_leave
         FROM employees e LEFT JOIN attendance at ON at.employee_id = e.id AND at.work_date = $1
        WHERE e.status = 'active' AND NOT e.attendance_exempt AND ${notSettled('e')} ORDER BY e.full_name`, [t]),
-    db.query(`
-      SELECT d::date AS day,
-             (SELECT count(*) FROM attendance at JOIN employees e ON e.id = at.employee_id WHERE at.work_date = d::date AND NOT e.attendance_exempt) AS present,
-             (SELECT count(*) FROM attendance at JOIN employees e ON e.id = at.employee_id WHERE at.work_date = d::date AND NOT e.attendance_exempt AND ${LATE}) AS late
-        FROM generate_series($1::date, $2::date, interval '1 day') d ORDER BY 1`, [from, t]),
-    db.query(`
-      SELECT e.id, e.full_name, e.job_title, count(at.id)::int AS days, count(at.id) FILTER (WHERE ${LATE})::int AS late_days
-        FROM employees e LEFT JOIN attendance at ON at.employee_id = e.id AND at.work_date >= $1 AND at.work_date <= $2
-       WHERE e.status = 'active' AND NOT e.attendance_exempt AND ${notSettled('e')} GROUP BY e.id ORDER BY count(at.id) DESC`, [month, t]),
     db.query(`
       (SELECT 'request' AS kind, r.id::text AS id, e.full_name AS title,
               CASE r.type WHEN 'full_day_absence' THEN 'إجازة ' || r.days_count || ' يوم' WHEN 'hourly_permission' THEN 'إذن ساعات' ELSE r.type END AS sub,
@@ -383,9 +375,31 @@ async function employeesView(db: Db, t: string, range: number, from: string, now
     db.query(`SELECT full_name, legacy_fields->>'birthDate' AS b FROM employees WHERE status = 'active' AND legacy_fields ? 'birthDate'`),
     db.query(`SELECT e.full_name FROM attendance at JOIN employees e ON e.id = at.employee_id
                WHERE at.work_date = ($1::date - 1) AND at.check_out_at IS NULL ORDER BY e.full_name`, [t]),
+    db.query(`SELECT e.id, e.full_name, e.job_title FROM employees e WHERE e.status = 'active' AND NOT e.attendance_exempt AND ${notSettled('e')}`),
   ]);
-  const absent = people.rows.filter((p) => !p.att && !p.on_leave).map((p) => p.full_name);
-  const late = people.rows.filter((p) => p.late).map((p) => p.full_name);
+  // late / absent / on leave: the one shared definition (attendance-day.ts — the monthly report's own calculation:
+  // schedule, rest days, holidays, approved leave and missions, hourly permissions, grace). The tile count is exactly
+  // the length of the list its card opens.
+  const day = await dayBoard(db, t, t);
+  // the chart and the month's figures: the same classification, every day of the range / month
+  const span = await rangeBoard(db, from < month ? from : month, t, t);
+  const byDate = countsByDate(span.filter((x) => x.date >= from));
+  const daily = { rows: [] as { day: string; present: number; late: number }[] };
+  for (let d = from; d <= t; d = addDays(d, 1)) daily.rows.push({ day: d, present: byDate.get(d)?.present ?? 0, late: byDate.get(d)?.late ?? 0 });
+  const perEmp = new Map<string, { days: number; late_days: number }>();
+  for (const x of span) {
+    if (x.date < month || (x.status !== 'present' && x.status !== 'late')) continue;
+    const e = perEmp.get(x.employeeId) ?? { days: 0, late_days: 0 };
+    e.days++; if (x.status === 'late') e.late_days++;
+    perEmp.set(x.employeeId, e);
+  }
+  const ranked = { rows: staff.rows.map((e) => ({ ...e, days: perEmp.get(e.id)?.days ?? 0, late_days: perEmp.get(e.id)?.late_days ?? 0 })) };
+  today.present = day.counts.present;
+  const absent = day.rows.filter((p) => p.status === 'absent').map((p) => p.full_name);
+  const late = day.rows.filter((p) => p.status === 'late').map((p) => p.full_name);
+  today.late = day.counts.late;
+  today.on_leave = day.counts.onLeave;
+  void people;
   const pct = today.active ? today.present / today.active : 0;
   const presentSeries = bucket(daily.rows.map((x) => ({ day: ds(x.day), v: n(x.present) })), range, true);
   const lateSeries = bucket(daily.rows.map((x) => ({ day: ds(x.day), v: n(x.late) })), range, true);

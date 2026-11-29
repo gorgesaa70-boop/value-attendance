@@ -5,7 +5,9 @@ import { conflict, invalid, notFound } from '../http/errors.ts';
 import { isUuid, num, obj } from '../http/validate.ts';
 import { audit, authenticate, can, notSettled, readableIds, requireCan, requirePerm } from '../auth/context.ts';
 import { local, timeToMinutes, actionTime } from '../lib/time.ts';
-import { haversineM, punchRefusalOf } from './attendance.ts';
+import { punchRefusalOf } from './attendance.ts';
+import { activeOffices } from './attendance-location.ts';
+import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -251,7 +253,7 @@ async function callPhones(q: Q, employeeId: string, phones: { session_id: string
       ON CONFLICT (recipient_id, dedupe_key) DO NOTHING RETURNING id`,
       [employeeId, title, body, `${type}:${ph.session_id}:${bucket}`, employeeId, type]);
     if (!n.rows[0]) continue;
-    const res = await pushTo(q, employeeId, { id: n.rows[0].id, type, title, body, entityId: employeeId }, { sessionIds: [ph.session_id] });
+    const res = await pushTo(q, employeeId, { id: n.rows[0].id, type, title, body, entity: 'employee', entityId: employeeId }, { sessionIds: [ph.session_id] });
     await audit(q, employeeId, auditAction, 'employee', employeeId, undefined, { device: ph.label, fcm: res.fcm });
   }
 }
@@ -298,8 +300,9 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const localAlarm = b.localAlarm === true;
     const att = await one(db, `SELECT id, check_out_at FROM attendance WHERE employee_id = $1 AND work_date = $2`, [a.id, l.date]);
     if (!att || att.check_out_at) throw conflict('Tracking runs only between check-in and check-out');
-    const locs = (await db.query(`SELECT * FROM work_locations WHERE active`)).rows;
-    const outside = locs.length ? Math.min(...locs.map((x) => haversineM(lat, lng, x.lat, x.lng) - x.radius_m)) : null;
+    // the office outline when one was saved (099), else the circle — the same geometry as check-in (lib/geo.ts)
+    const place = trackingPlace({ lat, lng, accuracyM: acc ?? 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, WEAK_GPS_M);
+    const outside = place.distanceM;
     // poor GPS fixes never count as "left the office"
     // a location from a fake-location app counts as «not in the office» (the alarm runs as for a real exit) and the
     // owners are told once a day per employee
@@ -311,7 +314,9 @@ export const trackingModule: Module = (r, { db, clock }) => {
     }
     // a weak fix (> 200 m) is neither inside nor outside: kept with its accuracy (evidence), never an exit, never a proof of
     // staying — the board shows «unknown» and a run of them warns the watchers (sweep, G2)
-    const inside = mocked ? false : outside === null ? null : isWeakFix(acc) ? null : outside <= cfg.away_margin_m;
+    // and a reading whose accuracy circle still reaches the office (+ margin) is not «outside» either: only a whole circle
+    // beyond it is (a weak or overlapping reading is never reported as an exit)
+    const inside = mocked ? false : place.place === null ? null : place.place === 'inside';
     // every phone of the account is followed on its own: any phone that leaves the office raises the alert
     const dv = await one(db, `
       SELECT COALESCE(s.device_id, '') AS key, d.label,
@@ -360,7 +365,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
               entity: 'employee', entityId: a.id, dedupeKey: `unauthorized_exit:${event}` }));
           }
           const self = await notify(q, { to: a.id, type: 'unauthorized_exit_self', title: 'إنت برة المكتب من غير إذن معتمد',
-            body: `لو خارج لشغل أو مشوار اطلب «معاينة» أو «إذن ساعات» من التطبيق.${onPhone}`, dedupeKey: `unauthorized_exit_self:${event}` });
+            body: `لو خارج لشغل أو مشوار اطلب «معاينة» أو «إذن ساعات» من التطبيق.${onPhone}`, entity: 'employee', entityId: a.id,
+            dedupeKey: `unauthorized_exit_self:${event}` });
           // dispatched → what each push service said (accepted ≠ shown ≠ heard: those happen on the phone)
           await audit(q, a.id, 'tracking.alert_dispatch', 'employee', a.id, undefined,
             { event, recipients: to.length, employee: pushSum([self]), others: pushSum(sent) });
@@ -417,9 +423,10 @@ export const trackingModule: Module = (r, { db, clock }) => {
     // the shift window, holidays and leave decide; check-in / check-out are the app's own start and stop (as before)
     const elig = await trackingEligibility(db, a.id, clock(), { ignoreAttendance: true });
     // office areas so the phone can ring by itself when it leaves them, even with no internet
-    const locs = (await db.query(`SELECT lat, lng, radius_m FROM work_locations WHERE active`)).rows;
+    const locs = await activeOffices(db);
     return ok({ enabled: elig.on, reason: elig.reason, endsInMinutes: elig.endsInMinutes ?? null, startsInMinutes: elig.startsInMinutes ?? null, intervalMinutes: s.tracking_interval_minutes,
-      awayMarginM: s.away_margin_m ?? 0, offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m })) });
+      awayMarginM: s.away_margin_m ?? 0, weakFixM: WEAK_GPS_M,
+      offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l) })) });
   });
 
   /** In-shift follow-up board for HR / owner / sales managers (their team only). */

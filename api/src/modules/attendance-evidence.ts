@@ -3,6 +3,7 @@ import { AppError, invalid } from '../http/errors.ts';
 import type { Req, Reply } from '../http/router.ts';
 import type { Actor } from '../auth/context.ts';
 import { audit } from '../auth/context.ts';
+import { locationFlags, locationPolicyInstalled, type LocationCheck } from './attendance-location.ts';
 
 /**
  * SEC-06 — attendance evidence (migration 096). Every check-in / check-out / «I'm back» leaves one attendance_events
@@ -56,7 +57,7 @@ export function evidenceFlags(p: {
  * and whether the offline claim was overridden; an AppError it throws is recorded as a refusal and re-thrown.
  */
 export async function withPunchEvidence(db: Db, a: Actor, req: Req, step: Step, receivedAt: Date,
-  run: () => Promise<{ reply: Reply & { json: unknown }; usedTime: Date; overridden?: boolean }>): Promise<Reply> {
+  run: () => Promise<{ reply: Reply & { json: unknown }; usedTime: Date; overridden?: boolean; locationCheck?: LocationCheck | null }>): Promise<Reply> {
   const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const clientId = clientIdOf(b);
   const offline = b.offlineAt !== undefined && b.offlineAt !== null && b.offlineAt !== '';
@@ -98,15 +99,27 @@ export async function withPunchEvidence(db: Db, a: Actor, req: Req, step: Step, 
   const flagsFor = (usedTime: Date | null, overridden: boolean) => evidenceFlags({
     offline, deviceTime, receivedAt, usedTime, claimOverridden: overridden, previousUsed: prevUsed ? new Date(prevUsed) : null, mocked,
     accuracyM: acc, hasLocation: lat !== null && lng !== null, deviceChanged: !!(prevDevice && deviceId && prevDevice !== deviceId) });
+  // proposed 099: the fix time and the location decision go on the same row (no second evidence table)
+  const gps = await locationPolicyInstalled(db);
+  const fixTime = timeOrNull(b.fixAt);
+  const saveLocation = async (check: LocationCheck | null | undefined) => {
+    if (!gps) return;
+    await db.query(`UPDATE attendance_events SET fix_time = $2, location_check = $3 WHERE id = $1`,
+      [eventId, fixTime, check ? JSON.stringify(check) : null]);
+  };
+  const withLocation = (base: string[], check: LocationCheck | null | undefined) => [...base, ...locationFlags(check ?? null).filter((f) => !base.includes(f))];
   try {
     const out = await run();
     await db.query(`UPDATE attendance_events SET state = 'accepted', used_time = $2, flags = $3, reply_status = $4, reply = $5 WHERE id = $1`,
-      [eventId, out.usedTime, flagsFor(out.usedTime, !!out.overridden), out.reply.status ?? 200, JSON.stringify(out.reply.json)]);
+      [eventId, out.usedTime, withLocation(flagsFor(out.usedTime, !!out.overridden), out.locationCheck), out.reply.status ?? 200, JSON.stringify(out.reply.json)]);
+    await saveLocation(out.locationCheck);
     return out.reply;
   } catch (e) {
     const why = e instanceof AppError ? String((e.details as any)?.reason ?? e.code) : 'error';
-    await db.query(`UPDATE attendance_events SET state = 'refused', refusal = $2, flags = $3 WHERE id = $1`, [eventId, why.slice(0, 80), flagsFor(null, false)])
+    const check = (e as { locationCheck?: LocationCheck }).locationCheck;
+    await db.query(`UPDATE attendance_events SET state = 'refused', refusal = $2, flags = $3 WHERE id = $1`, [eventId, why.slice(0, 80), withLocation(flagsFor(null, false), check)])
       .catch(() => undefined);
+    await saveLocation(check).catch(() => undefined);
     throw e;
   }
 }
@@ -115,7 +128,7 @@ export async function withPunchEvidence(db: Db, a: Actor, req: Req, step: Step, 
 export async function eventsFor(db: Db, employeeId: string, date: string) {
   return (await db.query(`
     SELECT id, step, state, refusal, device_time, server_received_at, used_time, offline, lat, lng, accuracy_m, mocked,
-           device_id, flags, client_id IS NOT NULL AS has_client_id
+           device_id, flags, client_id IS NOT NULL AS has_client_id${(await locationPolicyInstalled(db)) ? ', fix_time, location_check' : ''}
       FROM attendance_events
      WHERE employee_id = $1 AND (server_received_at AT TIME ZONE 'Africa/Cairo')::date = $2::date
      ORDER BY server_received_at`, [employeeId, date])).rows;

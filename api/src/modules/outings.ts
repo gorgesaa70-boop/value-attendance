@@ -7,7 +7,7 @@ import { cairoInstant, local } from '../lib/time.ts';
 import { gmRecipients, holdersOf, notify } from './notify.ts';
 import { available } from './presence.ts';
 import { escalateUnrouted } from './routing.ts';
-import { assertPunchClient, geofence, tellHrLateOffline, trustedTime } from './attendance.ts';
+import { assertPunchClient, geofence, trustedTime } from './attendance.ts';
 import { withPunchEvidence } from './attendance-evidence.ts';
 
 const KIND_AR: Record<string, string> = { permission: 'إذن ساعات', visit: 'معاينة' };
@@ -241,17 +241,17 @@ export const outingsModule: Module = (r, { db, clock }) => {
     return withPunchEvidence(db, a, req, 'return', clock(), async () => {
     await assertPunchClient(db, a, req, 'رجوع من إذن'); // an office-checked step: the same client rule as check-in (G1)
     const body = obj(req.body ?? {});
-    const { at: now, offline, overridden } = await trustedTime(db, a, body, clock(), 'رجوع من إذن'); const l = local(now);
-    await db.tx(async (q) => {
+    // an «I'm back» registered with no internet is refused like any attendance step (trustedTime)
+    const { at: now, overridden } = await trustedTime(db, a, body, clock(), 'رجوع من إذن'); const l = local(now);
+    const g = await db.tx(async (q) => {
       const x = await activeOuting(q, a.id, l.date, now);
       if (!x) throw new AppError('conflict', 'You are not out on a permission or visit');
-      // "I'm back" counts only from inside the office (when the company uses GPS) — an offline one too: its place was
-      // read on the phone when the button was pressed, and is checked the same way
-      await geofence(q, body);
+      // "I'm back" counts only from inside the office (when the company uses GPS) — the same location policy as check-in
+      const loc = await geofence(q, body, { step: 'return', now });
       await markReturned(q, x, now, a.id, 'button');
-      if (offline) await tellHrLateOffline(q, a, 'رجوع من إذن', now, clock(), x.id);
+      return loc;
     });
-    return { reply: ok({ ok: true, returnedAt: now }), usedTime: now, overridden };
+    return { reply: ok({ ok: true, returnedAt: now }), usedTime: now, overridden, locationCheck: g.check };
     });
   });
 };

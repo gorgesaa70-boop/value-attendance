@@ -88,6 +88,7 @@ export const PERMISSIONS: PermDef[] = [
   P('performance', 'kpi.enter_team', 'إدخال المؤشرات لفريقه', 'إدخال النتائج لموظفي فرقه'),
   P('performance', 'kpi.read_all', 'عرض مؤشرات الكل', 'نتائج المؤشرات لكل الموظفين'),
   P('performance', 'kpi.read_team', 'عرض مؤشرات فريقه', 'نتائج المؤشرات لفرقه'),
+  P('performance', 'kpi.period_reopen', 'إعادة فتح شهر مؤشرات مقفول', 'إعادة فتح شهر مؤشرات اتقفل، بسبب مكتوب يتسجل', { sensitive: true, since: 100 }),
   P('performance', 'evaluation.read_all', 'عرض كل التقييمات', 'تقييمات كل الموظفين'),
   P('performance', 'evaluation.read_team', 'عرض تقييمات فريقه', 'تقييمات موظفي فرقه'),
   P('performance', 'evaluation.write_all', 'تقييم أي موظف', 'كتابة تقييم لأي موظف'),

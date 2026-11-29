@@ -29,9 +29,10 @@ before(async () => {
 });
 after(async () => { await h.close(); });
 
-test('offline attendance from an earlier day: HR and the administrative officer (either key) are told; the accountant and the owner are not', async () => {
+// 2026-11-29 approved rule: an attendance step registered with no internet is refused (never accepted later)
+test('offline attendance from an earlier day: refused; HR and the administrative officer (either key) are told; the accountant and the owner are not', async () => {
   const r = await h.call(c.t.e1, 'POST', '/attendance/check-in', { offlineAt: '2026-03-09T08:00:00Z' });
-  assert.equal(r.status, 409); assert.equal(r.body.error.details.reason, 'offline_other_day');
+  assert.equal(r.status, 409); assert.equal(r.body.error.details.reason, 'offline_not_allowed');
   const told = async (tok: string) => ((await h.call(tok, 'GET', '/notifications')).body.notifications ?? []).some((n: any) => n.type === 'offline_attendance');
   assert.equal(await told(c.t.hr), true, 'HR (as before)');
   assert.equal(await told(t.AO1), true, 'the administrative officer');
@@ -41,13 +42,14 @@ test('offline attendance from an earlier day: HR and the administrative officer 
   assert.equal(await told(c.t.sm1), false);
 });
 
-test('a late offline record (same day): the same HR desk is told', async () => {
+test('an offline record of the same day: refused too, and the same HR desk is told', async () => {
   h.now.value = new Date('2026-03-10T09:30:00Z');
   await h.db.query(`UPDATE sessions SET last_seen_at = '2026-03-09T16:00:00Z' WHERE employee_id = $1`, [c.ids.e2]);
   const r = await h.call(c.t.e2, 'POST', '/attendance/check-in', { offlineAt: '2026-03-10T08:50:00Z' });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.deepEqual([r.status, r.body.error?.details?.reason], [409, 'offline_not_allowed'], JSON.stringify(r.body));
+  assert.equal((await h.db.query(`SELECT count(*)::int n FROM attendance WHERE employee_id = $1`, [c.ids.e2])).rows[0].n, 0, 'no attendance record');
   const late = async (tok: string) => ((await h.call(tok, 'GET', '/notifications')).body.notifications ?? [])
-    .filter((n: any) => n.type === 'offline_attendance' && /بعد 40 دقيقة/.test(n.body)).length;
+    .filter((n: any) => n.type === 'offline_attendance' && /2026-03-10/.test(n.body) && n.entity_id === c.ids.e2).length;
   assert.deepEqual([await late(c.t.hr), await late(t.AO1), await late(t.AO2), await late(c.t.acc), await late(c.t.owner)], [1, 1, 1, 0, 0]);
 });
 

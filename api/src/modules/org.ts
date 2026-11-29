@@ -7,6 +7,7 @@ import { audit, authenticate, has, requirePerm, notSettled } from '../auth/conte
 import { assertDelegable, assertNoLockout, assertNotOwnProfile } from '../auth/permission-admin.ts';
 import { isRegistered } from '../lib/permission-registry.ts';
 import { validateExitTiers } from '../lib/attendance-policy.ts';
+import { validatePolygon } from '../lib/geo.ts';
 
 function dayDivisor(b: Record<string, unknown>) {
   if (b.dayDivisor === undefined) return undefined;
@@ -196,10 +197,26 @@ export const orgModule: Module = (r, { db }) => {
     const b = obj(req.body);
     const before = await one(db, `SELECT * FROM work_locations WHERE id = $1`, [req.params.id]);
     if (!before) throw notFound();
-    const l = await one(db, `UPDATE work_locations SET name=$2, lat=$3, lng=$4, radius_m=$5, active=$6 WHERE id = $1 RETURNING *`, [
+    // the office outline (proposed 099): validated here (3–100 points in order, no crossing, a sensible area); null =
+    // back to the circle. Refused, not ignored, before 099 is installed. Never changed unless it is sent.
+    let polygon: { set: boolean; value: unknown } = { set: false, value: null };
+    if (b.polygon !== undefined) {
+      if (!('polygon' in before)) throw new AppError('unprocessable', 'The office outline needs migration 099', { reason: 'not_installed' });
+      if (b.polygon === null) polygon = { set: true, value: null };
+      else {
+        const v = validatePolygon(b.polygon);
+        if (!v.ok) throw invalid(v.error, { field: 'polygon', reason: v.reason });
+        polygon = { set: true, value: v.vertices };
+      }
+    }
+    let l = await one(db, `UPDATE work_locations SET name=$2, lat=$3, lng=$4, radius_m=$5, active=$6 WHERE id = $1 RETURNING *`, [
       before.id, str(b, 'name', { optional: true, min: 2, max: 80 }) ?? before.name,
       num(b, 'lat', { optional: true, min: -90, max: 90 }) ?? before.lat, num(b, 'lng', { optional: true, min: -180, max: 180 }) ?? before.lng,
       num(b, 'radiusM', { optional: true, int: true, min: 5, max: 5000 }) ?? before.radius_m, bool(b, 'active') ?? before.active]);
+    if (polygon.set) {
+      l = await one(db, `UPDATE work_locations SET polygon = $2::jsonb, polygon_updated_at = now(), polygon_updated_by = $3 WHERE id = $1 RETURNING *`,
+        [l.id, polygon.value === null ? null : JSON.stringify(polygon.value), a.id]);
+    }
     await audit(db, a.id, 'location.update', 'work_location', l.id, before, l);
     return ok({ location: l });
   });
@@ -237,6 +254,21 @@ export const orgModule: Module = (r, { db }) => {
         throw invalid('Add at least one enabled tier before switching the deduction on', { field: 'unauthorizedExitDeduction', reason: 'no_tiers' });
       }
       policy = { mode, hours: hours === null || hours === undefined ? null : Number(hours), exitTiers, exitOn };
+    }
+    // the GPS location policy (proposed 099). Only what is sent changes; refused before 099 is installed. The mode
+    // stays 'monitor' unless the owner sends 'enforce' here himself — nothing switches it on by itself.
+    const LOC: [string, string, number, number][] = [
+      ['locationMaxAccuracyM', 'location_max_accuracy_m', 10, 500], ['locationBoundaryToleranceM', 'location_boundary_tolerance_m', 0, 100],
+      ['locationMaxAgeSeconds', 'location_max_age_seconds', 15, 900], ['locationMaxClockSkewS', 'location_max_clock_skew_s', 30, 600],
+      ['locationMaxNetworkDelayS', 'location_max_network_delay_s', 10, 300]];
+    let locPolicy: Record<string, unknown> | null = null;
+    if (['locationPolicyMode', 'locationRequireFixTime', ...LOC.map((x) => x[0])].some((f) => b[f] !== undefined)) {
+      if (!('location_policy_mode' in before)) throw new AppError('unprocessable', 'The location policy needs migration 099', { reason: 'not_installed' });
+      const mode = b.locationPolicyMode === undefined ? before.location_policy_mode
+        : b.locationPolicyMode === 'monitor' || b.locationPolicyMode === 'enforce' ? b.locationPolicyMode
+        : (() => { throw invalid('locationPolicyMode: monitor or enforce', { field: 'locationPolicyMode' }); })();
+      locPolicy = { location_policy_mode: mode, location_require_fix_time: bool(b, 'locationRequireFixTime') ?? before.location_require_fix_time };
+      for (const [f, col, min, max] of LOC) locPolicy[col] = num(b, f, { optional: true, int: true, min, max }) ?? before[col];
     }
     const lateRule = [
       num(b, 'lateFixedAfterMinutes', { optional: true, int: true, min: 0, max: 59 }) ?? before.late_fixed_after_minutes,
@@ -282,6 +314,10 @@ export const orgModule: Module = (r, { db }) => {
     if (policy) {
       s3 = await one(db, `UPDATE company_settings SET absence_threshold_mode = $1, absence_threshold_hours = $2,
           unauthorized_exit_tiers = $3::jsonb, unauthorized_exit_deduction = $4 RETURNING *`, [policy.mode, policy.hours, JSON.stringify(policy.exitTiers), policy.exitOn]);
+    }
+    if (locPolicy) {
+      const cols = Object.keys(locPolicy);
+      s3 = await one(db, `UPDATE company_settings SET ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')} RETURNING *`, cols.map((c) => locPolicy![c]));
     }
     await audit(db, a.id, 'settings.update', 'settings', null, publicSettings(before), publicSettings(s3));
     return ok({ settings: publicSettings(s3) });

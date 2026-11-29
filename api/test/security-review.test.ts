@@ -30,27 +30,36 @@ test('the key that signs media links never leaves the server (settings, audit)',
   assert.ok(!JSON.stringify(aud).includes('media_secret'), 'not in the audit log');
 });
 
-test('offline check-in back-dated by an employee whose phone was online after that time → the server time is used', async () => {
+// approved rule 2026-11-29: an attendance step registered with no internet is never accepted — declared or hidden
+test('offline check-in back-dated by an employee whose phone was online after that time → refused (declared or hidden)', async () => {
   // E1 «checks in at 08:55 offline» at 10:00 — but his phone talked to the server at 09:40
   at('2026-03-10T10:00:00Z');
   await seen('E1', '2026-03-10T09:40:00Z');
   const r = await h.call(c.t.e1, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, offlineAt: '2026-03-10T08:55:00Z' });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.equal(new Date(r.body.attendance.checkIn).toISOString(), '2026-03-10T10:00:00.000Z', 'the claim is ignored');
-  assert.equal((await h.db.query(`SELECT count(*)::int AS n FROM audit_log WHERE action = 'attendance.offline_time_refused'`)).rows[0].n, 1);
+  assert.deepEqual([r.status, r.body.error?.details?.reason], [409, 'offline_not_allowed'], JSON.stringify(r.body));
+  // the same punch with the offline mark removed: the tap time is 65 minutes old and the phone was online since → refused
+  await seen('E1', '2026-03-10T09:40:00Z');
+  const hidden = await h.call(c.t.e1, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, deviceTime: '2026-03-10T08:55:00Z' });
+  assert.deepEqual([hidden.status, hidden.body.error?.details?.reason], [409, 'offline_not_allowed'], JSON.stringify(hidden.body));
+  const log = (await h.db.query(`SELECT after FROM audit_log WHERE action = 'attendance.offline_refused' ORDER BY id`)).rows.map((x) => x.after.detectedBy);
+  assert.deepEqual(log, ['offline_flag', 'server_evidence']);
+  assert.equal((await h.db.query(`SELECT count(*)::int AS n FROM attendance WHERE employee_id = $1`, [c.ids.e1])).rows[0].n, 0);
+  // registering now, connected, works (the server's time)
+  const now = await h.call(c.t.e1, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, deviceTime: '2026-03-10T10:00:00Z' });
+  assert.equal(now.status, 201, JSON.stringify(now.body));
+  assert.equal(new Date(now.body.attendance.checkIn).toISOString(), '2026-03-10T10:00:00.000Z');
 });
 
-test('a real offline check-in keeps its time; when it arrives late HR is told (who, claimed time, arrival time)', async () => {
+test('a real offline check-in is refused too; HR is told (who, which day) and the employee must register again', async () => {
   // E2's phone was last online yesterday: offline at 08:50, back online at 09:30
   at('2026-03-10T09:30:00Z');
   await seen('E2', '2026-03-09T16:00:00Z');
   const r = await h.call(c.t.e2, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, offlineAt: '2026-03-10T08:50:00Z' });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.equal(new Date(r.body.attendance.checkIn).toISOString(), '2026-03-10T08:50:00.000Z');
-  const n = (await h.call(c.t.hr, 'GET', '/notifications')).body.notifications.find((x: any) => x.type === 'offline_attendance');
+  assert.deepEqual([r.status, r.body.error?.details?.reason], [409, 'offline_not_allowed'], JSON.stringify(r.body));
+  const n = (await h.call(c.t.hr, 'GET', '/notifications')).body.notifications.find((x: any) => x.type === 'offline_attendance' && /موظف ٢/.test(x.title));
   assert.ok(n, 'HR told');
-  assert.match(n.title, /موظف ٢/);
-  assert.match(n.body, /بعد 40 دقيقة/);
+  assert.match(n.body, /2026-03-10/);
+  assert.equal(n.entity, 'employee'); assert.equal(n.entity_id, c.ids.e2);
 });
 
 test('fake GPS: a check-in from a mock location is refused; a tracking point from it raises the alarm and tells the owners', async () => {

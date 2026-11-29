@@ -8,6 +8,7 @@ import type { Req } from '../http/router.ts';
 import { hasBackupToken } from '../lib/backup-token.ts';
 import { unseal } from '../lib/secretbox.ts';
 import { graph } from './meta_sync.ts';
+import { isClosed } from './kpi-periods.ts';
 import { Budget, eachWithin, passComplete, SCHEDULED_BUDGET_MS } from '../lib/meta-sync-limits.ts';
 import { grantedScopes, insightsGranted, isPermissionError, isRateLimited, safeMetaError } from '../lib/meta-oauth.ts';
 import { costPer, dayComplete, insightsPath, readInsightsPage, sumOrNull, type InsightDay } from '../lib/meta-insights.ts';
@@ -141,6 +142,9 @@ export async function runInsightsClaimed(db: Db, now: Date, pass: (db: Db, now: 
  */
 interface Calculator { label: string; formula: string; sql: string }
 const IN_MONTH = (col: string) => `${col} >= ($2::date::timestamp AT TIME ZONE 'Africa/Cairo') AND ${col} < (($2::date + interval '1 month')::timestamp AT TIME ZONE 'Africa/Cairo')`;
+const VALID_UNIT = `u.contracted_at IS NOT NULL AND (u.status = 'contracted' OR (u.status = 'cancel_pending' AND u.previous_status = 'contracted'))`;
+const VALID_BROKERAGE = `b.status IN ('approved', 'collected') AND b.decided_at IS NOT NULL`;
+const TEAM = `SELECT e.id FROM employees e LEFT JOIN teams t ON t.id = e.team_id WHERE (t.manager_id = $1 OR e.sales_manager_id = $1) AND e.id <> $1`;
 export const KPI_CALCULATORS: Record<string, Calculator> = {
   lead_actions: { label: 'كل الإجراءات اليدوية على الليدز', formula: 'count(lead_actions) by the employee, not automatic, in the month',
     sql: `SELECT count(*)::int n FROM lead_actions WHERE by_id = $1 AND NOT auto AND ${IN_MONTH('created_at')}` },
@@ -152,6 +156,31 @@ export const KPI_CALCULATORS: Record<string, Calculator> = {
     sql: `SELECT count(*)::int n FROM lead_actions WHERE by_id = $1 AND stage = 'reservation' AND ${IN_MONTH('created_at')}` },
   deals_won: { label: 'صفقات تمت', formula: "count(lead_actions) by the employee moving a lead to stage 'done_deal', in the month",
     sql: `SELECT count(*)::int n FROM lead_actions WHERE by_id = $1 AND stage = 'done_deal' AND ${IN_MONTH('created_at')}` },
+  // 2026-11-29 (proposed 100 templates) — candidates like the rest: used only once the owner maps AND approves them.
+  // A valid closed sale: an exclusive-project unit contracted in the month that is still a contract ('contracted', or a
+  // cancellation still awaiting its decision from 'contracted') — a unit whose cancellation was approved is excluded; plus
+  // a brokerage deal (resale or rental) the employee closed (closer), approved or collected, dated by its decision.
+  // Value: the unit price + the resale price; a rental's monthly rent is not a sale value.
+  valid_closed_deals: { label: 'صفقات مغلقة صحيحة (بدون الوحدات الملغاة + صفقات الوساطة المعتمدة)',
+    formula: "count(ex_units sold by the employee, contracted in the month, status contracted or cancel_pending from contracted) + count(brokerage_deals closed by the employee, approved or collected, decided in the month)",
+    sql: `SELECT (SELECT count(*) FROM ex_units u WHERE u.sales_id = $1 AND ${VALID_UNIT} AND ${IN_MONTH('u.contracted_at')})
+               + (SELECT count(*) FROM brokerage_deals b WHERE b.closer_id = $1 AND ${VALID_BROKERAGE} AND ${IN_MONTH('b.decided_at')}) AS n` },
+  valid_sales_value: { label: 'قيمة المبيعات الصحيحة (وحدات غير ملغاة + إعادة بيع معتمدة)',
+    formula: 'sum(unit_price of the valid units above) + sum(price_egp of the resale deals above); rentals add no value',
+    sql: `SELECT (SELECT COALESCE(sum(u.unit_price), 0) FROM ex_units u WHERE u.sales_id = $1 AND ${VALID_UNIT} AND ${IN_MONTH('u.contracted_at')})
+               + (SELECT COALESCE(sum(b.price_egp), 0) FROM brokerage_deals b WHERE b.closer_id = $1 AND b.kind = 'resale' AND ${VALID_BROKERAGE} AND ${IN_MONTH('b.decided_at')}) AS n` },
+  team_valid_closed_deals: { label: 'صفقات الفريق الصحيحة (بدون صفقات المدير الشخصية)',
+    formula: 'valid_closed_deals summed over the manager\'s team members (team manager or sales manager), the manager excluded',
+    sql: `SELECT (SELECT count(*) FROM ex_units u WHERE u.sales_id IN (${TEAM}) AND ${VALID_UNIT} AND ${IN_MONTH('u.contracted_at')})
+               + (SELECT count(*) FROM brokerage_deals b WHERE b.closer_id IN (${TEAM}) AND ${VALID_BROKERAGE} AND ${IN_MONTH('b.decided_at')}) AS n` },
+  team_valid_sales_value: { label: 'قيمة مبيعات الفريق الصحيحة (بدون مبيعات المدير الشخصية)',
+    formula: 'valid_sales_value summed over the manager\'s team members, the manager excluded',
+    sql: `SELECT (SELECT COALESCE(sum(u.unit_price), 0) FROM ex_units u WHERE u.sales_id IN (${TEAM}) AND ${VALID_UNIT} AND ${IN_MONTH('u.contracted_at')})
+               + (SELECT COALESCE(sum(b.price_egp), 0) FROM brokerage_deals b WHERE b.closer_id IN (${TEAM}) AND b.kind = 'resale' AND ${VALID_BROKERAGE} AND ${IN_MONTH('b.decided_at')}) AS n` },
+  tasks_on_time: { label: 'نسبة المهام المنجزة في موعدها',
+    formula: 'tasks assigned to the employee (not cancelled) due in the month and already due: done on or before due_at ÷ all × 100; none due = no value',
+    sql: `SELECT CASE WHEN count(*) = 0 THEN NULL ELSE round(100.0 * count(*) FILTER (WHERE t.status = 'done' AND t.done_at <= t.due_at) / count(*), 1) END AS n
+            FROM tasks t WHERE t.assigned_to = $1 AND t.status <> 'cancelled' AND t.due_at <= now() AND ${IN_MONTH('t.due_at')}` },
   qualified_leads: { label: 'ليدز اتصنفت مؤهلة', formula: "count(distinct leads assigned to the employee whose quality became 'qualified' in the month)",
     sql: `SELECT count(DISTINCT e.lead_id)::int n FROM lead_quality_events e JOIN leads l ON l.id = e.lead_id
            WHERE l.assigned_to = $1 AND e.to_q = 'qualified' AND ${IN_MONTH('e.at')}` },
@@ -163,6 +192,8 @@ export const KPI_CALCULATORS: Record<string, Calculator> = {
  * Each value carries its formula, the calculator and the moment it was calculated.
  */
 export async function runAutoKpis(db: Db, period: string, now: Date) {
+  // a closed month (proposed 100) is frozen: never recalculated
+  if (await isClosed(db, period)) return { definitions: 0, updated: 0, closed: true };
   const defs = (await db.query(`SELECT id, key, calc_source FROM kpi_definitions WHERE calc_source IS NOT NULL AND calc_approved_at IS NOT NULL`)).rows
     .filter((d) => KPI_CALCULATORS[d.calc_source]);
   let updated = 0;
@@ -171,7 +202,10 @@ export async function runAutoKpis(db: Db, period: string, now: Date) {
     const rows = (await db.query(`SELECT id, employee_id FROM kpi_results WHERE kpi_id = $1 AND period = $2 AND state <> 'completed'
         AND (source = 'auto' OR (actual IS NULL AND entered_by IS NULL))`, [d.id, period])).rows;
     for (const r of rows) {
-      const n = (await one(db, calc.sql, [r.employee_id, period]))?.n ?? null;
+      const raw = (await one(db, calc.sql, [r.employee_id, period]))?.n ?? null;
+      // no value (e.g. no task was due): the row stays as it is — missing data is never written as zero
+      if (raw === null) continue;
+      const n = Number(raw);
       const u = await db.query(`UPDATE kpi_results SET actual = $2, state = 'in_progress', source = 'auto', calculated_at = $3, evidence = $4, updated_at = $3
           WHERE id = $1 AND state <> 'completed' AND (source = 'auto' OR (actual IS NULL AND entered_by IS NULL))`,
         [r.id, n, now, JSON.stringify({ calculator: d.calc_source, formula: calc.formula, period, value: n })]);
