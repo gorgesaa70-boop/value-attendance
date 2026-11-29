@@ -5,7 +5,7 @@ import { bool, monthParam, num, obj, oneOf, reqStr, str, uuid, isUuid } from '..
 import { assertCanRead, audit, authenticate, has, isInTeam, readableIds, requireOwnerOrAdminOfficer, requirePerm, type Actor } from '../auth/context.ts';
 import { addMonths, local } from '../lib/time.ts';
 import { AppError } from '../http/errors.ts';
-import { freshness, isClosed, kpiPeriodsInstalled, periodState } from './kpi-periods.ts';
+import { freshness, isClosed, isClosedForWrite, kpiPeriodsInstalled, periodState } from './kpi-periods.ts';
 
 const MEASURES = ['count', 'percent', 'amount_egp', 'score'] as const;
 
@@ -251,7 +251,7 @@ export const kpiModule: Module = (r, { db, clock }) => {
         throw forbidden();
       }
       const rp = typeof row.period === 'string' ? row.period : local(row.period).date.slice(0, 7) + '-01';
-      if (await isClosed(q, rp)) throw new AppError('conflict', 'الشهر ده اتقفل — لازم يتفتح الأول عشان يتعدل', { reason: 'period_closed' });
+      if (await isClosedForWrite(q, rp)) throw new AppError('conflict', 'الشهر ده اتقفل — لازم يتفتح الأول عشان يتعدل', { reason: 'period_closed' });
       await q.query(`UPDATE kpi_results SET actual = $2, state = $3, entered_by = $4, source = 'manual', calculated_at = NULL, updated_at = now() WHERE id = $1`, [row.id, actual, state, a.id]);
       await audit(q, a.id, 'kpi.result_update', 'kpi_result', row.id, { actual: row.actual, state: row.state }, { actual, state });
     });
@@ -288,7 +288,7 @@ export const kpiModule: Module = (r, { db, clock }) => {
     if (!(await kpiPeriodsInstalled(db))) return ok({ installed: false, periods: [] });
     const rows = await db.query(`
       SELECT p.period::text AS period, p.status, p.closed_at, c.full_name AS closed_by_name,
-             (SELECT json_agg(json_build_object('action', x.action, 'at', x.at, 'by', b.full_name, 'reason', x.reason) ORDER BY x.at)
+             (SELECT json_agg(json_build_object('action', x.action, 'at', x.at, 'by', COALESCE(b.full_name, x.by_name), 'reason', x.reason) ORDER BY x.at)
                 FROM kpi_period_events x LEFT JOIN employees b ON b.id = x.by_id WHERE x.period = p.period) AS history
         FROM kpi_periods p LEFT JOIN employees c ON c.id = p.closed_by ORDER BY p.period DESC LIMIT 36`);
     return ok({ installed: true, periods: rows.rows });
@@ -299,15 +299,19 @@ export const kpiModule: Module = (r, { db, clock }) => {
     const period = monthOf(req.params.month);
     if (!(await kpiPeriodsInstalled(db))) throw new AppError('conflict', 'KPI month closing needs migration 100', { reason: 'migration_pending' });
     if (period >= currentPeriod()) throw new AppError('conflict', 'مينفعش يتقفل الشهر الجاري أو شهر جاي — يتقفل بعد ما يخلص', { reason: 'period_not_over' });
-    if (await isClosed(db, period)) throw new AppError('conflict', 'الشهر ده مقفول بالفعل', { reason: 'period_closed' });
-    // the owner-approved calculators run one last time, then the month is frozen
     const { runAutoKpis } = await import('./marketing.ts');
-    const last = await runAutoKpis(db, period, clock());
-    await db.tx(async (q) => {
-      await q.query(`INSERT INTO kpi_periods (period, status, closed_at, closed_by, updated_at) VALUES ($1::date, 'closed', $2, $3, $2)
-                     ON CONFLICT (period) DO UPDATE SET status = 'closed', closed_at = $2, closed_by = $3, updated_at = $2`, [period, clock(), a.id]);
+    // one transaction holding the month's row lock: a racing close / reopen waits, then sees the new state — exactly one
+    // close event and one audit entry, never two contradictory ones
+    const last = await db.tx(async (q) => {
+      await q.query(`INSERT INTO kpi_periods (period, status, updated_at) VALUES ($1::date, 'open', $2) ON CONFLICT (period) DO NOTHING`, [period, clock()]);
+      const cur = await one(q, `SELECT status FROM kpi_periods WHERE period = $1::date FOR UPDATE`, [period]);
+      if (cur.status === 'closed') throw new AppError('conflict', 'الشهر ده مقفول بالفعل', { reason: 'period_closed' });
+      // the owner-approved calculators run one last time (under the lock), then the month is frozen
+      const run = await runAutoKpis(q, period, clock());
+      await q.query(`UPDATE kpi_periods SET status = 'closed', closed_at = $2, closed_by = $3, updated_at = $2 WHERE period = $1::date`, [period, clock(), a.id]);
       await q.query(`INSERT INTO kpi_period_events (period, action, by_id, at) VALUES ($1::date, 'close', $2, $3)`, [period, a.id, clock()]);
-      await audit(q, a.id, 'kpi.period_close', 'kpi_period', null, undefined, { period, lastRun: last });
+      await audit(q, a.id, 'kpi.period_close', 'kpi_period', null, undefined, { period, lastRun: run });
+      return run;
     });
     return ok({ period, status: 'closed', lastRun: last });
   });
@@ -317,8 +321,9 @@ export const kpiModule: Module = (r, { db, clock }) => {
     const b = obj(req.body ?? {});
     const reason = reqStr(b, 'reason', { min: 5, max: 500 });
     if (!(await kpiPeriodsInstalled(db))) throw new AppError('conflict', 'KPI month closing needs migration 100', { reason: 'migration_pending' });
-    if (!(await isClosed(db, period))) throw new AppError('conflict', 'الشهر ده مش مقفول', { reason: 'period_open' });
     await db.tx(async (q) => {
+      const cur = await one(q, `SELECT status FROM kpi_periods WHERE period = $1::date FOR UPDATE`, [period]);
+      if (cur?.status !== 'closed') throw new AppError('conflict', 'الشهر ده مش مقفول', { reason: 'period_open' });
       await q.query(`UPDATE kpi_periods SET status = 'open', updated_at = $2 WHERE period = $1::date`, [period, clock()]);
       await q.query(`INSERT INTO kpi_period_events (period, action, by_id, at, reason) VALUES ($1::date, 'reopen', $2, $3, $4)`, [period, a.id, clock(), reason]);
       await audit(q, a.id, 'kpi.period_reopen', 'kpi_period', null, { status: 'closed' }, { period, status: 'open', reason });

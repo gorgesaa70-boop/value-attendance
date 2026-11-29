@@ -191,7 +191,7 @@ export const KPI_CALCULATORS: Record<string, Calculator> = {
  * automatic already or still empty (no value, nobody entered one); never a completed row; never a manual entry.
  * Each value carries its formula, the calculator and the moment it was calculated.
  */
-export async function runAutoKpis(db: Db, period: string, now: Date) {
+export async function runAutoKpis(db: Q, period: string, now: Date) {
   // a closed month (proposed 100) is frozen: never recalculated
   if (await isClosed(db, period)) return { definitions: 0, updated: 0, closed: true };
   const defs = (await db.query(`SELECT id, key, calc_source FROM kpi_definitions WHERE calc_source IS NOT NULL AND calc_approved_at IS NOT NULL`)).rows

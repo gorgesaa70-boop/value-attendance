@@ -24,6 +24,13 @@ export async function isClosed(q: Q, period: string): Promise<boolean> {
   return (await periodState(q, period)).status === 'closed';
 }
 
+/** isClosed inside a write transaction: the month's row is share-locked, so a concurrent close waits for this write
+ *  (or this write waits for the close and then sees the month closed) */
+export async function isClosedForWrite(q: Q, period: string): Promise<boolean> {
+  if (!(await kpiPeriodsInstalled(q))) return false;
+  return (await one(q, `SELECT status FROM kpi_periods WHERE period = $1::date FOR SHARE`, [period]))?.status === 'closed';
+}
+
 /** when the month's automatic values were last calculated, and how many of its results are automatic / manual / empty */
 export async function freshness(q: Q, period: string, employeeIds: string[] | null) {
   const r = await one(q, `

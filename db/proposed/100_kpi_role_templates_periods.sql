@@ -15,7 +15,8 @@
 --    past months untouched). Templates carry NO weights and NO targets — those are the owner's to set. Applying a
 --    template never changes a KPI's activation (approved «preserve_inactive»).
 --  • new KPI definitions the templates need, inserted INACTIVE, with no calculator mapped (calc_source NULL): each one
---    stays manual until the owner maps a calculator to it and approves it (092's flow).
+--    stays manual until the owner maps a calculator to it and approves it (092's flow). The ones actually created here
+--    are listed in kpi_m100_owned_definitions, so the rollback can never remove a definition that existed before.
 -- Existing data: no row is deleted or rewritten; existing definitions, sets, results, targets and weights are untouched.
 
 CREATE TABLE IF NOT EXISTS kpi_periods (
@@ -32,31 +33,61 @@ CREATE TABLE IF NOT EXISTS kpi_period_events (
   period    date NOT NULL REFERENCES kpi_periods(period),
   action    text NOT NULL CHECK (action IN ('close', 'reopen')),
   by_id     uuid REFERENCES employees(id) ON DELETE SET NULL ON UPDATE CASCADE,
+  -- who, kept as written: the history survives the employee row (by_id may become NULL, the name stays)
+  by_name   text,
   at        timestamptz NOT NULL DEFAULT now(),
   reason    text,
   CHECK (action <> 'reopen' OR (reason IS NOT NULL AND length(btrim(reason)) BETWEEN 5 AND 500))
 );
 CREATE INDEX IF NOT EXISTS kpi_period_events_period ON kpi_period_events (period, at DESC);
 
+ALTER TABLE kpi_period_events ADD COLUMN IF NOT EXISTS by_name text;
+
+-- append-only. The one change allowed is the employee reference itself (ON DELETE SET NULL / ON UPDATE CASCADE from
+-- employees): every other column, the snapshot name included, must stay exactly as written.
 CREATE OR REPLACE FUNCTION kpi_period_events_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.id = OLD.id AND NEW.period = OLD.period AND NEW.action = OLD.action AND NEW.at = OLD.at
+     AND NEW.reason IS NOT DISTINCT FROM OLD.reason AND NEW.by_name IS NOT DISTINCT FROM OLD.by_name THEN
+    RETURN NEW;
+  END IF;
   RAISE EXCEPTION 'KPI period history cannot be changed' USING ERRCODE = '42501';
 END $$;
 DROP TRIGGER IF EXISTS kpi_period_events_immutable ON kpi_period_events;
 CREATE TRIGGER kpi_period_events_immutable BEFORE UPDATE OR DELETE ON kpi_period_events
   FOR EACH ROW EXECUTE FUNCTION kpi_period_events_immutable();
 
--- a closed month's results cannot change, whoever writes (the API refuses first; this is the last line). UPDATE only:
--- the API adds no row to a closed month itself, and the owner-only data reset keeps working.
-CREATE OR REPLACE FUNCTION kpi_results_period_frozen() RETURNS trigger LANGUAGE plpgsql AS $$
+-- a new event: the name is snapshotted, and the sequence must alternate (first a close; never close after close or
+-- reopen after reopen) — a second, contradictory event can not be written even by a racing request
+CREATE OR REPLACE FUNCTION kpi_period_events_append() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE closes int; reopens int;
 BEGIN
-  IF EXISTS (SELECT 1 FROM kpi_periods WHERE period IN (OLD.period, NEW.period) AND status = 'closed') THEN
-    RAISE EXCEPTION 'This KPI month is closed — reopen it first' USING ERRCODE = '42501';
+  IF NEW.by_name IS NULL AND NEW.by_id IS NOT NULL THEN
+    NEW.by_name := (SELECT full_name FROM employees WHERE id = NEW.by_id);
+  END IF;
+  SELECT count(*) FILTER (WHERE action = 'close'), count(*) FILTER (WHERE action = 'reopen') INTO closes, reopens
+    FROM kpi_period_events WHERE period = NEW.period;
+  IF (NEW.action = 'close' AND closes <> reopens) OR (NEW.action = 'reopen' AND closes <> reopens + 1) THEN
+    RAISE EXCEPTION 'KPI period % is already %', NEW.period, CASE NEW.action WHEN 'close' THEN 'closed' ELSE 'open' END USING ERRCODE = '23505';
   END IF;
   RETURN NEW;
 END $$;
+DROP TRIGGER IF EXISTS kpi_period_events_append ON kpi_period_events;
+CREATE TRIGGER kpi_period_events_append BEFORE INSERT ON kpi_period_events
+  FOR EACH ROW EXECUTE FUNCTION kpi_period_events_append();
+
+-- a closed month's results cannot be added, changed or removed, whoever writes (the API refuses first; this is the last
+-- line). Row level: the owner-only data reset (TRUNCATE) keeps working.
+CREATE OR REPLACE FUNCTION kpi_results_period_frozen() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM kpi_periods WHERE status = 'closed' AND period IN (
+       CASE WHEN TG_OP <> 'INSERT' THEN OLD.period END, CASE WHEN TG_OP <> 'DELETE' THEN NEW.period END)) THEN
+    RAISE EXCEPTION 'This KPI month is closed — reopen it first' USING ERRCODE = '42501';
+  END IF;
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END $$;
 DROP TRIGGER IF EXISTS kpi_results_period_frozen ON kpi_results;
-CREATE TRIGGER kpi_results_period_frozen BEFORE UPDATE ON kpi_results
+CREATE TRIGGER kpi_results_period_frozen BEFORE INSERT OR UPDATE OR DELETE ON kpi_results
   FOR EACH ROW EXECUTE FUNCTION kpi_results_period_frozen();
 
 CREATE TABLE IF NOT EXISTS kpi_templates (
@@ -82,7 +113,14 @@ CREATE TABLE IF NOT EXISTS kpi_template_items (
 -- who may close / reopen a month is decided in the API by role key (owner + admin_officer, approved 2026-11-29), not by
 -- a permission row — so this migration adds no permission
 
--- new definitions for the non-sales templates and the team view (inactive, manual until a calculator is approved)
+-- which definitions THIS migration created (the rollback removes only these, never a definition that existed before)
+CREATE TABLE IF NOT EXISTS kpi_m100_owned_definitions (
+  kpi_id uuid PRIMARY KEY REFERENCES kpi_definitions(id) ON DELETE CASCADE
+);
+
+-- new definitions for the non-sales templates and the team view (inactive, manual until a calculator is approved);
+-- a key that already exists is left exactly as it is and is not recorded as created here
+WITH created AS (
 INSERT INTO kpi_definitions (key, name_ar, name_en, measurement_type, higher_is_better, active) VALUES
   ('valid_closed_deals',     'الصفقات المغلقة الصحيحة',      'Valid closed deals',             'count',      true,  false),
   ('valid_sales_value',      'قيمة المبيعات الصحيحة',         'Valid sales value',              'amount_egp', true,  false),
@@ -96,7 +134,9 @@ INSERT INTO kpi_definitions (key, name_ar, name_en, measurement_type, higher_is_
   ('reporting_accuracy',     'دقة وانتظام التقارير',          'Reporting accuracy',             'score',      true,  false),
   ('procedure_compliance',   'الالتزام بالإجراءات المعتمدة',  'Procedure compliance',           'score',      true,  false),
   ('management_followup',    'المتابعة الإدارية',              'Management follow-up',           'score',      true,  false)
-  ON CONFLICT (key) DO NOTHING;
+  ON CONFLICT (key) DO NOTHING
+  RETURNING id)
+INSERT INTO kpi_m100_owned_definitions (kpi_id) SELECT id FROM created ON CONFLICT DO NOTHING;
 
 DO $$
 DECLARE t uuid;
