@@ -4,19 +4,19 @@ import 'package:jph_real_estate_hr/jph/services/api_service.dart';
 
 void main() {
   test('a leave / holiday / absence day is shown, not hidden', () {
-    expect(ApiService.calendarDayLabel({'status': 'approved_absence'}), 'إجازة');
-    expect(ApiService.calendarDayLabel({'status': 'approved_absence', 'absenceType': 'sick'}), 'إجازة مرضية');
-    expect(ApiService.calendarDayLabel({'status': 'unpaid_absence'}), 'إجازة بدون راتب');
-    expect(ApiService.calendarDayLabel({'status': 'holiday', 'holidayName': 'عيد'}), 'عطلة رسمية — عيد');
-    expect(ApiService.calendarDayLabel({'status': 'absent'}), 'غياب');
-    expect(ApiService.calendarDayLabel({'status': 'future'}), isNull);
+    expect(JphRouter.calendarDayLabel({'status': 'approved_absence'}), 'إجازة');
+    expect(JphRouter.calendarDayLabel({'status': 'approved_absence', 'absenceType': 'sick'}), 'إجازة مرضية');
+    expect(JphRouter.calendarDayLabel({'status': 'unpaid_absence'}), 'إجازة بدون راتب');
+    expect(JphRouter.calendarDayLabel({'status': 'holiday', 'holidayName': 'عيد'}), 'عطلة رسمية — عيد');
+    expect(JphRouter.calendarDayLabel({'status': 'absent'}), 'غياب');
+    expect(JphRouter.calendarDayLabel({'status': 'future'}), isNull);
   });
 
   test('a late day with an approved permission is «متأخر بإذن»', () {
-    expect(ApiService.lateWithPermission({'isLate': true}, {'hourlyPermissionMinutes': 60}), isTrue);
-    expect(ApiService.lateWithPermission({'isLate': true, 'outings': [{'kind': 'permission'}]}, null), isTrue);
-    expect(ApiService.lateWithPermission({'isLate': true, 'outings': [{'kind': 'visit'}]}, {'hourlyPermissionMinutes': 0}), isFalse);
-    expect(ApiService.lateWithPermission({'isLate': false}, {'hourlyPermissionMinutes': 60}), isFalse);
+    expect(JphRouter.lateWithPermission({'isLate': true}, {'hourlyPermissionMinutes': 60}), isTrue);
+    expect(JphRouter.lateWithPermission({'isLate': true, 'outings': [{'kind': 'permission'}]}, null), isTrue);
+    expect(JphRouter.lateWithPermission({'isLate': true, 'outings': [{'kind': 'visit'}]}, {'hourlyPermissionMinutes': 0}), isFalse);
+    expect(JphRouter.lateWithPermission({'isLate': false}, {'hourlyPermissionMinutes': 60}), isFalse);
   });
 
   test('each monthly box opens its own days', () {

@@ -673,7 +673,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
           safeToInt: safeToInt,
           formatMoney: formatMoney,
           formatOvertime: formatOvertime,
-          onFilter: _openFilter,
+          onFilter: _openDayFilter,
         ),
       );
     } else {
@@ -702,7 +702,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
   }
 
   /// a monthly box → the daily report of that month, showing only the days of its kind
-  void _openFilter(String kind) {
+  void _openDayFilter(String kind) {
     final first = DateTime(selYear, selMonth, 1);
     final last = DateTime(selYear, selMonth + 1, 0);
     final today = DateTime.now();
