@@ -6,6 +6,7 @@ import { migrate } from '../src/migrate-core.ts';
 import { buildRouter } from '../src/app.ts';
 import { createHandler } from '../src/http/router.ts';
 import { hashPassword } from '../src/auth/password.ts';
+import { traceDb } from '../src/lib/domain-trace.ts';
 
 /**
  * Every test file gets its own real PostgreSQL database, cloned from a migrated template.
@@ -105,7 +106,9 @@ export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrati
   // TEST_APP_ROLE=1: the API under test connects as a least-privilege runtime role (the production valunivo_app grants,
   // WITHOUT CREATE); test setup / assertions keep the admin connection (h.db)
   const appDb = process.env.TEST_APP_ROLE === '1' ? await appRoleDb(dbName) : null;
-  const router = buildRouter({ db: appDb ?? db, clock: () => now.value });
+  // TEST_DOMAIN_TRACE=<file>: records which of the 4 databases each statement / transaction of the API touches
+  const apiDb = process.env.TEST_DOMAIN_TRACE ? traceDb(appDb ?? db, process.env.TEST_DOMAIN_TRACE) : (appDb ?? db);
+  const router = buildRouter({ db: apiDb, clock: () => now.value });
   const server = createServer(createHandler(router, { corsOrigins: ['http://ok.test'], log: (o) => console.error(o) }));
   await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()));
   const port = (server.address() as any).port;

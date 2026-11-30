@@ -48,7 +48,6 @@ import { mailEnabled } from './lib/mail.ts';
 import { hasBackupToken } from './lib/backup-token.ts';
 
 export function buildRouter(input: CtxInput): Router {
-  if (input.dbs && input.dbs.core !== input.db) throw new Error('buildRouter: db must be dbs.core');
   const ctx: Ctx = { ...input, dbs: input.dbs ?? singleDbs(input.db) };
   const r = new Router();
   r.get('/healthz', async () => ({ json: { ok: true } }));

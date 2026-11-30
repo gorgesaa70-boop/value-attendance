@@ -1,0 +1,58 @@
+import { appendFileSync } from 'node:fs';
+import type { Db, Q } from '../db.ts';
+import { TABLE_DOMAIN } from '../db-domains.ts';
+import { route } from '../db-router.ts';
+
+/**
+ * Test-only diagnostics (TEST_DOMAIN_TRACE=<file>): wraps a Db and appends one JSON line per statement outside a
+ * transaction and per transaction, with the domains of the tables it touched and the module that ran it. Finds the
+ * work that crosses databases at run time — what a static scan of the SQL cannot see (helpers, audit, notifications).
+ */
+const REF = /\b(?:from|join|into|update|table|truncate)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)/gi;
+export function tablesOf(sql: string): string[] {
+  const s = new Set<string>(); let m: RegExpExecArray | null; REF.lastIndex = 0;
+  while ((m = REF.exec(sql))) { const t = m[1].toLowerCase(); if (TABLE_DOMAIN.has(t)) s.add(t); }
+  return [...s];
+}
+function caller(): string {
+  const st = (new Error().stack ?? '').split('\n').map((l) => l.trim());
+  const f = st.find((l) => /src\/(modules|auth|lib)\//.test(l) && !/domain-trace/.test(l));
+  return f ? f.replace(/^at\s+/, '').replace(/.*\/src\//, 'src/').replace(/\)$/, '') : '?';
+}
+export function traceDb(db: Db, file: string): Db {
+  const write = (o: object) => appendFileSync(file, JSON.stringify(o) + '\n');
+  const record = (tables: string[], kind: string, where: string) => {
+    const domains = [...new Set(tables.map((t) => TABLE_DOMAIN.get(t)!))].sort();
+    if (tables.length) write({ kind, where, domains, tables: [...new Set(tables)].sort() });
+  };
+  // what the split router would do (db-router.ts): refused = it would refuse this statement / transaction
+  const WR = /^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i;
+  return {
+    async query(t, v) {
+      const r = route(t); const where = caller();
+      if (r.domains.length > 1) write({ kind: 'refused-stmt', where, domains: r.domains, sql: t.replace(/\s+/g, ' ').slice(0, 200) });
+      record(tablesOf(t), 'stmt', where); return db.query(t, v);
+    },
+    async tx(fn) {
+      const seen: string[] = []; const where = caller();
+      let dom: string | null = null; let wrote = false; let refused: string | null = null; let at = '';
+      const out = await db.tx(async (q: Q) => fn({ query: (t: string, v?: unknown[]) => {
+        seen.push(...tablesOf(t));
+        const r = route(t);
+        if (!refused) {
+          if (r.domains.length > 1) { refused = 'stmt:' + r.domains.join('+'); at = caller(); }
+          else if (r.domains[0]) {
+            if (dom === null) { if (wrote && r.domains[0] !== 'core') { refused = 'tx:core+' + r.domains[0]; at = caller(); } dom = r.domains[0]; }
+            else if (dom !== r.domains[0]) { refused = 'tx:' + dom + '+' + r.domains[0]; at = caller(); }
+          }
+          if (WR.test(t)) wrote = true;
+        }
+        return q.query(t, v);
+      } } as Q));
+      if (refused) write({ kind: 'refused-tx', where, at, why: refused });
+      record(seen, 'tx', where);
+      return out;
+    },
+    end: () => db.end(),
+  };
+}

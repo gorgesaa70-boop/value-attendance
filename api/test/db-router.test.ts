@@ -1,0 +1,66 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRouterDb, route, CrossDatabaseError } from '../src/db-router.ts';
+import { createDbs } from '../src/db-split.ts';
+import type { Db, Q } from '../src/db.ts';
+
+/** Phase 1: the router sends each statement to its database and refuses anything that would span two. */
+function fakeDbs() {
+  const log: string[] = [];
+  const make = (name: string): Db => ({
+    query: async (t) => { log.push(`${name}: ${t}`); return { rows: [], rowCount: 0 }; },
+    async tx(fn) {
+      log.push(`${name}: BEGIN`);
+      try { const out = await fn({ query: async (t: string) => { log.push(`${name}: ${t}`); return { rows: [], rowCount: 0 }; } } as Q); log.push(`${name}: COMMIT`); return out; }
+      catch (e) { log.push(`${name}: ROLLBACK`); throw e; }
+    },
+    end: async () => {},
+  });
+  return { log, dbs: createDbs({ core: 'c', crm: 'r', finance: 'f', realestate: 'e' }, (u) => make({ c: 'core', r: 'crm', f: 'finance', e: 'realestate' }[u]!)) };
+}
+
+test('route: domains, replicas and per-database tables', () => {
+  assert.deepEqual(route('SELECT * FROM cash_receipts r JOIN employees e ON e.id = r.created_by').domains, ['finance'], 'replica read floats');
+  assert.deepEqual(route('SELECT * FROM unit_sales u JOIN sale_installments i ON i.sale_id = u.id').domains, ['finance']);
+  assert.deepEqual(route('SELECT * FROM cash_receipts r JOIN ex_units u ON u.id = r.ex_unit_id').domains, ['finance', 'realestate']);
+  assert.deepEqual(route(`UPDATE employees SET full_name = $1 WHERE id = $2`).domains, ['core'], 'replica writes belong to core');
+  assert.deepEqual(route(`INSERT INTO audit_log (actor) VALUES ($1)`).domains, [], 'per-database table floats');
+  assert.equal(route('SELECT 1').floating, true);
+});
+
+test('single-database mode: everything on core, unchanged', async () => {
+  const { dbs } = fakeDbs();
+  assert.equal(createRouterDb(dbs, false), dbs.core);
+});
+
+test('split: statements go to their database; a two-database statement is refused and sent nowhere', async () => {
+  const { dbs, log } = fakeDbs(); const db = createRouterDb(dbs, true);
+  await db.query('SELECT * FROM leads');
+  await db.query('SELECT * FROM cash_receipts');
+  await assert.rejects(db.query('SELECT * FROM cash_receipts r JOIN ex_units u ON true'), CrossDatabaseError);
+  assert.deepEqual(log, ['crm: SELECT * FROM leads', 'finance: SELECT * FROM cash_receipts']);
+});
+
+test('split: a transaction stays on one database; mixing rolls the whole of it back', async () => {
+  const { dbs, log } = fakeDbs(); const db = createRouterDb(dbs, true);
+  await db.tx(async (q) => {
+    await q.query('SELECT * FROM role_permissions');                // auth check (replica) before anything else
+    await q.query('INSERT INTO cash_receipts (x) VALUES (1)');
+    await q.query('INSERT INTO audit_log (x) VALUES (1)');          // per-database: same database as the money row
+  });
+  assert.deepEqual(log.filter((l) => l.startsWith('finance')), ['finance: BEGIN', 'finance: INSERT INTO cash_receipts (x) VALUES (1)', 'finance: INSERT INTO audit_log (x) VALUES (1)', 'finance: COMMIT']);
+  log.length = 0;
+  await assert.rejects(db.tx(async (q) => {
+    await q.query('INSERT INTO cash_receipts (x) VALUES (2)');
+    await q.query('UPDATE ex_units SET sold = true');
+  }), CrossDatabaseError);
+  assert.deepEqual(log, ['finance: BEGIN', 'finance: INSERT INTO cash_receipts (x) VALUES (2)', 'finance: ROLLBACK'], 'nothing half written');
+});
+
+test('split: a transaction that WROTE on core cannot continue on another database', async () => {
+  const { dbs } = fakeDbs(); const db = createRouterDb(dbs, true);
+  await assert.rejects(db.tx(async (q) => {
+    await q.query(`INSERT INTO audit_log (x) VALUES (1)`);   // written where the tx started (core)
+    await q.query(`INSERT INTO leads (x) VALUES (1)`);
+  }), CrossDatabaseError);
+});

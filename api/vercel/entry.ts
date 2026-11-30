@@ -42,9 +42,9 @@ export function pooledUrl(raw: string | undefined): string | undefined {
 
 /** the real API: loaded once per instance, only when the guard allows it */
 async function loadApi(): Promise<Handler> {
-  const [{ createDb }, { buildRouter }, { createHandler }, { systemClock }, { resolveDomainUrls, createDbs }] = await Promise.all([
+  const [{ createDb }, { buildRouter }, { createHandler }, { systemClock }, { resolveDomainUrls, createDbs, SPLIT_ENABLED }, { createRouterDb }] = await Promise.all([
     import('../src/db.ts'), import('../src/app.ts'), import('../src/http/router.ts'), import('../src/lib/time.ts'),
-    import('../src/db-split.ts'),
+    import('../src/db-split.ts'), import('../src/db-router.ts'),
   ]);
   // the 4 domain databases (db-split.ts): until the split is enabled in code, all four are DATABASE_URL
   let resolved: ReturnType<typeof resolveDomainUrls>;
@@ -78,7 +78,7 @@ async function loadApi(): Promise<Handler> {
   if (resolved.ignored.length)
     log({ level: 'warn', msg: 'single-database build: domain database variables are set but not used yet', ignored: resolved.ignored });
   const dbs = createDbs(resolved.urls, (direct) => resilientDb(pooledUrl(direct)!, direct));
-  return createHandler(buildRouter({ db: dbs.core, dbs, clock: systemClock }), { corsOrigins, log });
+  return createHandler(buildRouter({ db: createRouterDb(dbs, SPLIT_ENABLED), dbs, clock: systemClock }), { corsOrigins, log });
 }
 
 let api: Promise<Handler> | null = null;
