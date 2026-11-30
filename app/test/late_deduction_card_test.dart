@@ -96,7 +96,8 @@ void main() {
     addTearDown(tester.view.reset);
     final errors = <String>[];
     final old = FlutterError.onError;
-    FlutterError.onError = (d) => errors.add('${d.exceptionAsString()}\n${d.stack.toString().split('\n').take(12).join('\n')}');
+    FlutterError.onError = (d) => errors.add('${d.exceptionAsString().split('\n').first}\n'
+        '${d.toString().split('\n').where((l) => l.contains('creator') || l.contains('←') || l.contains('error-causing') || l.contains('.dart:')).take(25).join('\n')}');
     Future<void> settle() async {
       for (var i = 0; i < 30; i++) {
         await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
@@ -107,11 +108,13 @@ void main() {
     try {
       await tester.pumpWidget(host(const AttendanceReportPage(uid: 'E1', name: 'موظف', role: 'owner')));
       await settle();
+      errors.add('--- after the monthly report');
       final box = find.text('خصم التأخير').evaluate().isNotEmpty ? find.text('خصم التأخير') : find.text('late_deduction');
       boxes = box.evaluate().length;
       if (boxes > 0) {
         await tester.tap(box.first, warnIfMissed: false);
         await settle();
+        errors.add('--- after the «خصم التأخير» box');
       }
       listed = find.text(ymd(1)).evaluate().length;
       if (listed > 0) {
@@ -122,9 +125,9 @@ void main() {
     } finally {
       FlutterError.onError = old;
     }
-    final real = errors.where((e) => !e.contains('overflowed')).toList();
     // ignore: avoid_print
-    for (final e in real) print('PAGE ERROR: $e');
+    for (final e in errors) print('PAGE: $e');
+    final real = errors.where((e) => !e.contains('overflowed') && !e.startsWith('---')).toList();
     expect(real, isEmpty);
     expect([boxes > 0, listed > 0, opened], [true, true, 1]);
   }, timeout: const Timeout(Duration(minutes: 2)));
