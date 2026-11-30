@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'office_geofence.dart';
+import 'office_wifi.dart';
 import 'ring_alert.dart';
 import 'shift_service.dart';
 
@@ -54,6 +55,7 @@ class ShiftTracker {
   ({double lat, double lng, DateTime at})? _trusted;
   DateTime? _pendingOut;
   bool _urgent = false;
+  ({String bssid, String? ssid})? _wifi;
 
   Future<bool> _checkOffice(Position pos) async {
     // the server's rule (office_geofence.dart): the saved outline when there is one, else the circle; a weak reading
@@ -63,7 +65,9 @@ class ShiftTracker {
     final now = DateTime.now();
     final frozen = seenBefore(_recent, pos.latitude, pos.longitude);
     _recent = remember(_recent, pos.latitude, pos.longitude);
-    final ev = exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now);
+    final ev = !pos.isMocked && OfficeWifi.onOffice(_wifi?.bssid, _offices)
+        ? Evidence.inside
+        : exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now);
     if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
     final c = confirmExit(ev, now, _pendingOut, strong: strongOutside(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM));
     _pendingOut = c.pendingSince;
@@ -181,6 +185,7 @@ class ShiftTracker {
   }
 
   Future<void> _send(Position pos) async {
+    _wifi = await OfficeWifi.current();
     final rang = await _checkOffice(pos);
     if (!running) return; // switched off for this employee: stopped, nothing sent
     final now = DateTime.now();
@@ -194,7 +199,8 @@ class ShiftTracker {
       await _api?.flushQueue();
       // no internet: the point is kept with its time and sent later (offline tracking)
       final r = await _api?.postOrQueue('/tracking/ping',
-          {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true}, label: 'موقع');
+          {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
+            if (_wifi != null) 'wifiBssid': _wifi!.bssid}, label: 'موقع');
       // following was turned off for this employee (or the company): stop
       if (r != null && r['tracking'] == false) {
         final p = await SharedPreferences.getInstance();

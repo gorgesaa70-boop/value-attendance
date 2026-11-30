@@ -4,6 +4,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 import '../../../core/location_fix.dart';
+import '../../../core/office_wifi.dart';
 import '../../services/api_service.dart';
 import '../../widgets/glass_ui.dart';
 
@@ -106,7 +107,10 @@ class _GpsDiagnosticsPageState extends State<GpsDiagnosticsPage> {
         if (r != null)
           Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(children: [
             _row('النتيجة', r.state.message,
-                c: r.state == FixState.verified || r.state == FixState.noOffice ? Ar.green : Ar.amber),
+                c: r.state == FixState.verified || r.state == FixState.noOffice || r.state == FixState.wifi ? Ar.green : Ar.amber),
+            _row('الواي فاي', r.wifiBssid == null
+                ? 'مش متصل (أو مش متاح)'
+                : '${r.wifiSsid ?? 'شبكة'} — ${OfficeWifi.onOffice(r.wifiBssid, r.policy.offices) ? 'واي فاي المكتب ✅' : 'مش من شبكات المكتب'}'),
             _row('عدد القراءات', f == null ? '${r.samples.length}' : '${f.samples} مقبولة · ${f.dropped} مستبعدة (شاذة)'),
             _row('أفضل دقة', m(r.samples.isEmpty ? null : r.samples.map((s) => s.accuracyM).reduce((a, b) => a < b ? a : b))),
             _row('دقة الموقع النهائي', m(f?.accuracyM)),

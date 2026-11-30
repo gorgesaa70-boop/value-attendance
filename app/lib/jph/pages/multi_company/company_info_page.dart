@@ -11,6 +11,7 @@ import '../../widgets/glass_ui_widgets.dart';
 import '../../services/api_service.dart';
 import '../../widgets/glass_ui.dart';
 import 'office_map.dart';
+import '../../../core/office_wifi.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// Company information & office location — same glass UI as the original company screen,
@@ -228,6 +229,9 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
                       _row('حدود المكتب', 'مرسومة على الخريطة (${officePolygon(o)!.length} نقط)')
                     else
                       _row('حدود المكتب', 'دايرة نصف قطرها ${o['radius_m']} متر'),
+                    _row('واي فاي المكتب', ((o['wifi_networks'] as List?) ?? const []).isEmpty
+                        ? 'مش متسجل'
+                        : ((o['wifi_networks'] as List).map((w) => '${(w as Map)['ssid'] ?? w['bssid']}').toSet().join('، '))),
                   ]),
                 ),
               )),
@@ -290,6 +294,11 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
     // the circle stays as the fallback for an office without an outline
     bool outline = saved != null || o == null;
     final corners = <LatLng>[...?saved];
+    // the office Wi-Fi access points (103): connected to one of them = in the office, next to the location
+    final wifi = <Map<String, dynamic>>[
+      for (final w in ((o?['wifi_networks'] as List?) ?? const [])) if (w is Map) {'bssid': '${w['bssid']}', 'ssid': w['ssid']},
+    ];
+    final wifiBefore = wifi.map((w) => w['bssid']).join(',');
     await showAppSheet(
       context: context,
       isScrollControlled: true,
@@ -388,6 +397,39 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
               onChanged: (_) => set(() {}),
             ),
           ],
+          const SizedBox(height: 14),
+          const Text('واي فاي المكتب', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+          Text('الموبايل المتصل بشبكة من دول يتحسب جوه المكتب، جنب الـ GPS (مفيد جوه المبنى لما الـ GPS يضعف). '
+              'اتصل بواي فاي المكتب من موبايلك ودوس «ضيف الشبكة اللي أنا متصل بيها»، وكرّرها لكل راوتر / أكسس بوينت.',
+              style: TextStyle(color: AppColors.onSurfaceVariantLight, height: 1.4)),
+          for (final w in wifi)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.wifi_rounded),
+              title: Text('${w['ssid'] ?? 'شبكة'}'),
+              subtitle: Text('${w['bssid']}', textDirection: TextDirection.ltr),
+              trailing: IconButton(icon: const Icon(Icons.delete_outline_rounded), onPressed: () => set(() => wifi.remove(w))),
+            ),
+          TextButton.icon(
+            icon: const Icon(Icons.add_rounded),
+            label: const Text('ضيف الشبكة اللي أنا متصل بيها'),
+            onPressed: () async {
+              final c = await OfficeWifi.current();
+              if (!ctx.mounted) return;
+              if (c == null) {
+                ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(
+                    content: Text('مش قادرين نقرا الواي فاي — اتأكد إنك متصل بواي فاي المكتب، والموقع (GPS) شغال ومسموح للتطبيق (من موبايل أندرويد)'),
+                    backgroundColor: Ar.red));
+                return;
+              }
+              if (wifi.any((w) => w['bssid'] == c.bssid)) {
+                ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('الشبكة دي متضافة قبل كده')));
+                return;
+              }
+              set(() => wifi.add({'bssid': c.bssid, 'ssid': c.ssid}));
+            },
+          ),
           if (o != null) SwitchListTile(contentPadding: EdgeInsets.zero, value: active, title: const Text('المكتب شغال'), onChanged: (v) => set(() => active = v)),
           const SizedBox(height: 12),
           _saveButton(ctx, () async {
@@ -413,6 +455,7 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
             final res = await ApiService.post({
               'action': 'save_office', if (o != null) 'id': o['id'], 'name': name.text.trim(),
               'lat': center!.latitude, 'lng': center.longitude, 'radiusM': rm, if (o != null) 'active': active,
+              if (wifi.map((w) => w['bssid']).join(',') != wifiBefore) 'wifi': wifi,
               if (outline) 'polygon': [for (final c in corners) {'lat': c.latitude, 'lng': c.longitude}]
               else if (saved != null) 'polygon': null,
             });

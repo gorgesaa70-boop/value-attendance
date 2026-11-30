@@ -74,10 +74,12 @@ class _GateDialogState extends State<_GateDialog> {
   bool _ok(FixReport r) =>
       r.state == FixState.verified ||
       r.state == FixState.noOffice ||
+      r.state == FixState.wifi ||
       (widget.checkOut && (r.state == FixState.outside || r.state == FixState.uncertain));
 
   (IconData, Color) _look(FixState s) => switch (s) {
         FixState.verified || FixState.noOffice => (Icons.verified_rounded, Ar.green),
+        FixState.wifi => (Icons.wifi_rounded, Ar.green),
         FixState.improving => (Icons.gps_not_fixed_rounded, Ar.info),
         FixState.weak || FixState.unstable || FixState.uncertain => (Icons.gps_not_fixed_rounded, Ar.amber),
         FixState.approximate => (Icons.location_searching_rounded, Ar.amber),
@@ -108,7 +110,7 @@ class _GateDialogState extends State<_GateDialog> {
           : Column(mainAxisSize: MainAxisSize.min, children: [
               Icon(_look(r.state).$1, color: _look(r.state).$2, size: 54),
               const SizedBox(height: 10),
-              Text(_ok(r) && r.state != FixState.verified && r.state != FixState.noOffice ? 'تم أخذ الموقع ✅' : r.state.message,
+              Text(_ok(r) && r.state != FixState.verified && r.state != FixState.noOffice && r.state != FixState.wifi ? 'تم أخذ الموقع ✅' : r.state.message,
                   textAlign: TextAlign.center, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
               if (r.fix != null) ...[
                 const SizedBox(height: 8),

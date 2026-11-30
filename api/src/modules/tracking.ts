@@ -10,6 +10,7 @@ import { punchRefusalOf } from './attendance.ts';
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
+import { officeByWifi } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -362,10 +363,14 @@ export const trackingModule: Module = (r, { db, clock }) => {
                          AND z.at > $3::timestamptz - interval '14 days') AS frozen`,
         [a.id, deviceKey, now, lat, lng, PENDING_MAX_MIN]);
       const trusted = hist?.trusted ? { lat: Number(hist.trusted.lat), lng: Number(hist.trusted.lng), at: new Date(hist.trusted.at), inside: hist.trusted.inside === true } : null;
-      const ev = mocked ? { evidence: 'outside' as Evidence, why: 'mocked' } : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
+      // connected to the office Wi-Fi: in the office, whatever the GPS says indoors (a fake location still is an exit)
+      const viaWifi = !mocked && !!(await officeByWifi(q, b.wifiBssid));
+      const ev = mocked ? { evidence: 'outside' as Evidence, why: 'mocked' }
+        : viaWifi ? { evidence: 'inside' as Evidence, why: 'office_wifi' }
+        : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
       const dec = mocked
         ? { state: false, exitAt: wasInside === false ? null : now, returned: false, recheckSeconds: null }
-        : decide({ state: wasInside, evidence: ev.evidence, reading, distanceM: distAll, marginM,
+        : decide({ state: wasInside, evidence: ev.evidence, reading: viaWifi ? { ...reading, acc: 0 } : reading, distanceM: distAll, marginM,
             pendingSince: hist?.pending_since ? new Date(hist.pending_since) : null,
             prevEvidence: hist?.prev_evidence === true ? 'inside' : hist?.prev_evidence === false ? 'outside' : null });
       recheckSeconds = dec.recheckSeconds;
@@ -465,7 +470,9 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const locs = await activeOffices(db);
     return ok({ enabled: elig.on, reason: elig.reason, endsInMinutes: elig.endsInMinutes ?? null, startsInMinutes: elig.startsInMinutes ?? null, intervalMinutes: s.tracking_interval_minutes,
       awayMarginM: s.away_margin_m ?? 0, weakFixM: WEAK_GPS_M,
-      offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l) })) });
+      // + the office Wi-Fi access points: connected to one of them = in the office (103)
+      offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),
+        wifi: (l.wifi_networks ?? []).map((w) => w.bssid) })) });
   });
 
   /** In-shift follow-up board for HR / owner / sales managers (their team only). */

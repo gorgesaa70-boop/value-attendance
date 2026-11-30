@@ -1,0 +1,19 @@
+name: valunivo_wifi
+description: The Wi-Fi access point the phone is connected to (Android) — VALUNIVO office Wi-Fi next to the location.
+version: 0.0.1
+publish_to: none
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+  flutter: ">=3.3.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.jph.valunivo_wifi
+        pluginClass: ValunivoWifiPlugin

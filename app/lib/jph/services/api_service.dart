@@ -310,6 +310,14 @@ class JphRouter {
               return _fail('اتحفظ مكان المكتب والدايرة، لكن حدود المكتب ماتحفظتش: ${_message(e)}');
             }
           }
+          // the office Wi-Fi access points (owner / administrative officer only), also on their own
+          if (p['wifi'] is List && id.isNotEmpty) {
+            try {
+              await _api.patch('/work-locations/$id', {'wifi': p['wifi']});
+            } on ApiException catch (e) {
+              return _fail('اتحفظ المكتب، لكن شبكات الواي فاي ماتحفظتش: ${_message(e)}');
+            }
+          }
           return _ok({'message': p['polygon'] is List ? 'تم حفظ حدود المكتب ✅' : 'تم حفظ موقع المكتب'});
         case 'get_work_locations':
           final r = await _api.get('/work-locations');

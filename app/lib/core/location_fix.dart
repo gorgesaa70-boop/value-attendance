@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
 import 'office_geofence.dart';
+import 'office_wifi.dart';
 
 /// The attendance location system (one pipeline, used by check-in and check-out):
 ///  1. fresh fix + high accuracy: a live GPS stream, never a cached / last-known position;
@@ -111,7 +112,8 @@ enum FixState {
   outside('الموقع خارج المكتب'),
   uncertain('مش متأكدين إنك جوه المكتب — قرّب من نص المكتب واستنى ثواني'),
   verified('تم التحقق ✅'),
-  noOffice('تم أخذ الموقع ✅');
+  noOffice('تم أخذ الموقع ✅'),
+  wifi('متصل بواي فاي المكتب ✅');
 
   final String message;
   const FixState(this.message);
@@ -168,7 +170,10 @@ class FixReport {
   final int rounds;
   final FixPolicy policy;
   final DateTime finishedAt;
-  FixReport({required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
+
+  /// the Wi-Fi access point the phone was connected to at the check (sent next to the location)
+  final String? wifiBssid, wifiSsid;
+  FixReport({this.wifiBssid, this.wifiSsid, required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
       required this.stable, required this.precise, required this.took, required this.rounds, required this.policy})
       : finishedAt = DateTime.now().toUtc();
 
@@ -186,6 +191,7 @@ class FixReport {
       'fixSamples': f.samples, 'fixSpreadM': double.parse(f.spreadM.toStringAsFixed(1)), 'fixStable': stable,
       if (!precise) 'approximate': true,
       if (f.frozen) 'fixFrozen': true,
+      if (wifiBssid != null) 'wifiBssid': wifiBssid,
     };
   }
 
@@ -281,10 +287,18 @@ class LocationFix {
     final fix = fuse(samples)!;
     final stable = samples.length >= 3 ? isStable(samples, targetM: math.max(target, fix.accuracyM)) : false;
     var j = judgeFix(fix, policy, stable: stable);
+    // connected to the office Wi-Fi: it stands in for a GPS fix that is weak / unsettled / on the edge / bounced
+    // outside indoors (the server applies the same rule) — never for a fake or approximate location
+    final wifi = await OfficeWifi.current();
+    if (OfficeWifi.onOffice(wifi?.bssid, policy.offices) &&
+        const [FixState.weak, FixState.unstable, FixState.uncertain, FixState.outside].contains(j.state)) {
+      j = (state: FixState.wifi, distanceM: j.distanceM, confidence: 1);
+    }
     // a reduced-accuracy (approximate) location can never prove presence
     if (!precise && j.state != FixState.mocked) j = (state: FixState.approximate, distanceM: j.distanceM, confidence: j.confidence);
     final r = FixReport(state: j.state, fix: fix, samples: samples, distanceM: j.distanceM, confidence: j.confidence,
-        stable: stable, precise: precise, took: DateTime.now().difference(started), rounds: rounds, policy: policy);
+        stable: stable, precise: precise, took: DateTime.now().difference(started), rounds: rounds, policy: policy,
+        wifiBssid: wifi?.bssid, wifiSsid: wifi?.ssid);
     progress.value = null;
     return last = r;
   }

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jph_real_estate_hr/core/office_geofence.dart';
+import 'package:jph_real_estate_hr/core/office_wifi.dart';
 
 void main() {
   // office: circle of 100 m, margin 50 m; ~111 m per 0.001° of latitude
@@ -43,5 +44,15 @@ void main() {
       r = remember(r, 30 + i / 1e5, 29);
     }
     expect(r.length, 60);
+  });
+
+  test('the office Wi-Fi: matched by access point, the «no permission» placeholder never matches', () {
+    final offices = [
+      {'lat': 30.0286, 'lng': 31.4085, 'radiusM': 100, 'wifi': ['a4:2b:b0:11:22:33']},
+    ];
+    expect(OfficeWifi.onOffice('A4-2B-B0-11-22-33', offices), isTrue);
+    expect(OfficeWifi.onOffice('11:22:33:44:55:66', offices), isFalse);
+    expect(OfficeWifi.onOffice('02:00:00:00:00:00', [{'wifi': ['02:00:00:00:00:00']}]), isFalse);
+    expect(OfficeWifi.onOffice(null, offices), isFalse);
   });
 }
