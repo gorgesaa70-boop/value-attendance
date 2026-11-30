@@ -9,6 +9,7 @@ import { local, timeToMinutes, actionTime } from '../lib/time.ts';
 import { punchRefusalOf } from './attendance.ts';
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
+import { decide, evidenceOf, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -319,7 +320,10 @@ export const trackingModule: Module = (r, { db, clock }) => {
     // staying — the board shows «unknown» and a run of them warns the watchers (sweep, G2)
     // and a reading whose accuracy circle still reaches the office (+ margin) is not «outside» either: only a whole circle
     // beyond it is (a weak or overlapping reading is never reported as an exit)
-    const inside = mocked ? false : place.place === null ? null : place.place === 'inside';
+    // the Confidence Engine (lib/tracking-confidence.ts): what this reading is evidence of — a network «frozen point»,
+    // an impossible jump, a weak or edge reading is evidence of nothing; a confirmed exit needs a strong reading or two
+    const distAll = trackingPlace({ lat, lng, accuracyM: 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, Infinity).distanceM;
+    const reading = { lat, lng, acc, at: now };
     // every phone of the account is followed on its own: any phone that leaves the office raises the alert
     const dv = await one(db, `
       SELECT COALESCE(s.device_id, '') AS key, d.label,
@@ -330,6 +334,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const deviceLabel: string | null = dv?.label ?? null;
     const onPhone = (dv?.phones ?? 0) > 1 && deviceLabel ? ` (من جهاز: ${deviceLabel})` : '';
     let departure = false; // this ping opened a new «left the office» event (its record already says localAlarm)
+    let inside: boolean | null = null, evidence: Evidence = null, evidenceWhy: string | null = null, recheckSeconds: number | null = null;
     await db.tx(async (q) => {
       const prev = await one(q, `SELECT * FROM tracking_state WHERE employee_id = $1 AND device_key = $2 FOR UPDATE`, [a.id, deviceKey]);
       if (offline && prev && new Date(prev.last_ping_at) > now) {
@@ -341,12 +346,39 @@ export const trackingModule: Module = (r, { db, clock }) => {
       const sameDay = prev && prev.work_date === l.date;
       let awaySince: Date | null = sameDay && prev.away_since ? new Date(prev.away_since) : null;
       let awayMinutes = sameDay ? prev.away_minutes : 0;
-      const wasInside = sameDay ? prev.inside : true;
+      const wasInside: boolean | null = sameDay ? prev.inside : null;
+      const marginM = cfg.away_margin_m ?? 0;
+      // the readings of this device today: the last trusted one, the previous evidence, the start of an outside run
+      const hist = await one(q, `
+        SELECT (SELECT json_build_object('lat', lat, 'lng', lng, 'at', at, 'inside', inside) FROM tracking_pings
+                 WHERE employee_id = $1 AND device_key = $2 AND inside IS NOT NULL AND at < $3 AND at > $3::timestamptz - interval '30 minutes'
+                 ORDER BY at DESC LIMIT 1) AS trusted,
+               (SELECT inside FROM tracking_pings WHERE employee_id = $1 AND device_key = $2 AND at < $3 AND at > $3::timestamptz - interval '30 minutes'
+                 ORDER BY at DESC LIMIT 1) AS prev_evidence,
+               (SELECT min(at) FROM tracking_pings x WHERE x.employee_id = $1 AND x.device_key = $2 AND x.inside = false AND x.at < $3
+                   AND x.at > $3::timestamptz - make_interval(mins => $6)
+                   AND x.at > COALESCE((SELECT max(at) FROM tracking_pings y WHERE y.employee_id = $1 AND y.device_key = $2 AND y.inside = true AND y.at < $3), '-infinity')) AS pending_since,
+               EXISTS (SELECT 1 FROM tracking_pings z WHERE z.employee_id = $1 AND z.lat = $4 AND z.lng = $5 AND z.at < $3::timestamptz - interval '30 seconds'
+                         AND z.at > $3::timestamptz - interval '14 days') AS frozen`,
+        [a.id, deviceKey, now, lat, lng, PENDING_MAX_MIN]);
+      const trusted = hist?.trusted ? { lat: Number(hist.trusted.lat), lng: Number(hist.trusted.lng), at: new Date(hist.trusted.at), inside: hist.trusted.inside === true } : null;
+      const ev = mocked ? { evidence: 'outside' as Evidence, why: 'mocked' } : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
+      const dec = mocked
+        ? { state: false, exitAt: wasInside === false ? null : now, returned: false, recheckSeconds: null }
+        : decide({ state: wasInside, evidence: ev.evidence, reading, distanceM: distAll, marginM,
+            pendingSince: hist?.pending_since ? new Date(hist.pending_since) : null,
+            prevEvidence: hist?.prev_evidence === true ? 'inside' : hist?.prev_evidence === false ? 'outside' : null });
+      recheckSeconds = dec.recheckSeconds;
+      inside = dec.state;
+      evidence = ev.evidence;
+      // the reading itself, for the review: what it was evidence of, and why not when it was not
+      evidenceWhy = ev.why;
       const outing = await activeOuting(q, a.id, l.date, now);
       const authorized = !!outing && new Date(outing.expected_return_at) > now;
       const hhmm = (d: Date) => { const m = local(d).minutes; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
-      if (inside === false && wasInside !== false) {
-        awaySince = now;
+      if (dec.exitAt) {
+        // confirmed: the exit started at the first outside reading of the run
+        awaySince = dec.exitAt;
         departure = true;
         // stages (location-free): departure detected → eligibility verified (above) → permission checked
         const stages = { departure: true, eligible: true, permission: authorized ? 'approved' : outing ? 'expired' : 'none', localAlarm, device: deviceLabel };
@@ -374,7 +406,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
           await audit(q, a.id, 'tracking.alert_dispatch', 'employee', a.id, undefined,
             { event, recipients: to.length, employee: pushSum([self]), others: pushSum(sent) });
         }
-      } else if (inside === false && wasInside === false && outing && !authorized) {
+      } else if (evidence === 'outside' && wasInside === false && outing && !authorized) {
         // 2026-11-26: he left on an approved permission / visit and its return time passed while he is still outside →
         // normal geofence enforcement resumes: this ping (the first outside one with no valid permission) is the verified
         // unauthorized exit. One open incident per employee — later pings, replays and his other phones add nothing.
@@ -384,7 +416,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
           await audit(q, a.id, 'tracking.unauthorized_exit', 'employee', a.id, undefined,
             { at: now, lat, lng, acc, outsideM: outside === null ? null : Math.round(outside), permission: 'expired', after: 'outing_expired', outingId: outing.id, device: deviceLabel });
         }
-      } else if (inside === true && wasInside === false && awaySince) {
+      } else if (dec.returned && awaySince) {
         // back inside: an open unauthorized-exit incident ends now (unless another of his phones is still outside)
         const stillOut = await one(q, `SELECT 1 FROM tracking_state WHERE employee_id = $1 AND device_key <> $2 AND work_date = $3
                                          AND inside = false AND last_ping_at > $4::timestamptz - interval '15 minutes'`, [a.id, deviceKey, l.date, now]);
@@ -396,7 +428,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
       }
       // back inside while out on a permission / visit → it is closed automatically — unless another of his
       // phones is still outside right now (a tablet left at the desk must not end a visit)
-      if (inside === true && outing) {
+      if (evidence === 'inside' && inside === true && outing) {
         const otherOut = await one(q, `SELECT 1 FROM tracking_state WHERE employee_id = $1 AND device_key <> $2 AND work_date = $3
                                          AND inside = false AND last_ping_at > $4::timestamptz - interval '15 minutes'`, [a.id, deviceKey, l.date, now]);
         if (!otherOut) await markReturned(q, outing, now, null, 'geofence');
@@ -409,13 +441,17 @@ export const trackingModule: Module = (r, { db, clock }) => {
           inside = COALESCE(EXCLUDED.inside, tracking_state.inside), distance_m = EXCLUDED.distance_m,
           away_since = EXCLUDED.away_since, away_minutes = EXCLUDED.away_minutes`,
         [a.id, l.date, now, lat, lng, acc, inside ?? (sameDay ? prev.inside : null), outside === null ? null : Math.max(0, Math.round(outside)), awaySince, awayMinutes, deviceKey, deviceLabel]);
-      await q.query(`INSERT INTO tracking_pings (employee_id, at, lat, lng, accuracy_m, inside, offline, device_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [a.id, now, lat, lng, acc, inside, offline, deviceKey]);
+      await q.query(`INSERT INTO tracking_pings (employee_id, at, lat, lng, accuracy_m, inside, offline, device_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [a.id, now, lat, lng, acc, evidence === null ? null : evidence === 'inside', offline, deviceKey]);
       await q.query(`DELETE FROM tracking_pings WHERE at < $1::timestamptz - interval '14 days'`, [now]);
     });
     // a ring the phone did by itself that did not open a new event here (e.g. the server already knew him outside)
     if (localAlarm && !departure) await audit(db, a.id, 'tracking.local_alarm', 'employee', a.id, undefined, { at: now, device: deviceLabel, inside });
     await sweep(db, clock());
-    return ok({ tracking: true, inside, intervalMinutes: cfg.tracking_interval_minutes });
+    // `inside`: what this reading says (null = it proves nothing); `state`: the confirmed place of this phone
+    return ok({ tracking: true, inside: evidence === null ? null : evidence === 'inside', state: inside, evidenceWhy,
+      intervalMinutes: cfg.tracking_interval_minutes,
+      // an outside reading not confirmed yet: send the next one soon (the exit is confirmed or dropped quickly)
+      ...(recheckSeconds ? { recheckSeconds } : {}) });
   });
 
   /** Tracking settings the app needs (any signed-in user). */
