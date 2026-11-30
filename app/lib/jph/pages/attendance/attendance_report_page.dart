@@ -681,7 +681,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 120),
         child: AttendanceExpandableCards(
           days: _dayFilter == null ? daily : daily.where((d) => dayMatches(_dayFilter!, '${d['status'] ?? ''}', lateMinutes: int.tryParse('${d['lateMinutes'] ?? 0}') ?? 0,
-              lateDeduction: (d['lateDeduction'] as num?) ?? 0)).toList(),
+              lateDeduction: lateDeductionOf(d))).toList(),
           header: _dayFilter == null
               ? null
               : Padding(

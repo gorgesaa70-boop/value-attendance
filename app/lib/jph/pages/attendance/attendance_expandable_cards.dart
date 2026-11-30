@@ -509,14 +509,14 @@ class AttendanceExpandableCard extends StatelessWidget {
                       ),
 
                     // a late arrival that was deducted: the deduction instead of the working hours
-                    if (((dayData['lateDeduction'] as num?) ?? 0) > 0)
+                    if (lateDeductionOf(dayData) > 0)
                       _buildSection(
                         title: 'خصم التأخير',
                         items: [
                           _buildDetailItem(
                             icon: Icons.money_off_rounded,
                             label: 'مبلغ الخصم',
-                            value: '${_money(dayData['lateDeduction'] as num)} ج.م',
+                            value: '${_money(lateDeductionOf(dayData))} ج.م',
                             valueColor: Ar.red,
                           ),
                         ],
@@ -576,6 +576,9 @@ class AttendanceExpandableCard extends StatelessWidget {
 }
 
 /// the daily statuses a monthly box opens (work · unpaid · leave · sick · absent · late)
+/// the late deduction of a day card — a number, or its text (the report keeps some values as text): never a cast
+num lateDeductionOf(Map<String, dynamic> day) => num.tryParse('${day['lateDeduction'] ?? 0}') ?? 0;
+
 String _money(num v) => v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 
 /// `lateMinutes`: a late day whose card says «بدون انصراف» still belongs to the late days.
