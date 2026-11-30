@@ -479,12 +479,12 @@ class JphRouter {
           return _ok({'message': 'تم تعديل المواعيد ✅'});
         case 'cash_get':
           final cg = '${p['path'] ?? ''}';
-          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances', '/finance/', '/insights/', '/payroll/employee/', '/forms/', '/payouts', '/commissions/', '/custody', '/exclusive/', '/marketing-companies', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/dashboard/presence'].any(cg.startsWith)) return _fail('bad path');
+          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances', '/finance/', '/insights/', '/payroll/employee/', '/forms/', '/payouts', '/commissions/', '/custody', '/exclusive/', '/marketing-companies', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/dashboard/presence', '/wallet/'].any(cg.startsWith)) return _fail('bad path');
           final cq = ((p['query'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', v == null || '$v'.isEmpty ? null : '$v'));
           return _ok((await _api.get(cg, cq.cast<String, String?>())).cast<String, dynamic>());
         case 'cash_post':
           final cp = '${p['path'] ?? ''}';
-          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances/', '/payouts/', '/forms/', '/finance/adjustments', '/custody', '/exclusive/', '/marketing-companies', '/commissions/projects', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/'].any(cp.startsWith)) return _fail('bad path');
+          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances/', '/payouts/', '/forms/', '/finance/adjustments', '/custody', '/exclusive/', '/marketing-companies', '/commissions/projects', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/wallet/'].any(cp.startsWith)) return _fail('bad path');
           final cr2 = p['method'] == 'delete' && cp.startsWith('/forms/')
               ? await _api.delete(cp)
               : p['method'] == 'patch'
@@ -740,6 +740,8 @@ class JphRouter {
         return 'قفل الشهور لسه مش متفعّل على السيرفر';
       case 'not_installed':
         return 'سياسة الموقع لسه مش متفعّلة على السيرفر';
+      case 'wallet_not_installed':
+        return 'المحفظة الداخلية لسه مش متفعّلة على السيرفر';
     }
     if (e.status == 401) return 'انتهت الجلسة، سجّل الدخول مرة أخرى';
     if (e.details?['reason'] == 'device_mismatch') return 'الحساب ده متسجل على موبايل تاني. كلّم الإدارة تفك الربط';

@@ -125,7 +125,9 @@ class ApiClient {
   /// flight are still shared, and the per-person offline copy still answers when there is no connection.
   static const _money = ['/cash', '/payouts', '/finance', '/payroll', '/advances', '/sales', '/commissions', '/insights', '/custody',
     // resale / rental deals (PR #9): amounts, approvals, collections — money too
-    '/brokerage'];
+    '/brokerage',
+    // المحفظة الداخلية: balances between coworkers change with the other person's confirmation
+    '/wallet'];
   final Map<String, (Map<String, dynamic>, DateTime)> _mem = {};
   final Map<String, Future<Map<String, dynamic>>> _inflight = {};
 
