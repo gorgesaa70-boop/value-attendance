@@ -1,0 +1,21 @@
+{
+  "about": "Shared by api/test/geo.test.ts and app/test/geo_test.dart: the attendance place rule. d = signed distance from the reading's centre to the office boundary in metres (negative inside), acc = reported accuracy radius.",
+  "strict": [
+    { "name": "deep inside, precise",          "d": -20, "acc": 10,  "maxAcc": 50, "tol": 0,  "status": "inside" },
+    { "name": "inside, circle crosses",        "d": -5,  "acc": 10,  "maxAcc": 50, "tol": 0,  "status": "uncertain", "reason": "location_uncertain" },
+    { "name": "inside, within tolerance",      "d": -5,  "acc": 10,  "maxAcc": 50, "tol": 5,  "status": "inside" },
+    { "name": "inside, too weak",              "d": -20, "acc": 60,  "maxAcc": 50, "tol": 0,  "status": "uncertain", "reason": "accuracy_insufficient" },
+    { "name": "5 m out, ±150 m",               "d": 5,   "acc": 150, "maxAcc": 50, "tol": 0,  "status": "uncertain", "reason": "accuracy_insufficient" },
+    { "name": "5 m out, ±10 m",                "d": 5,   "acc": 10,  "maxAcc": 50, "tol": 0,  "status": "uncertain", "reason": "location_uncertain" },
+    { "name": "30 m out, ±10 m",               "d": 30,  "acc": 10,  "maxAcc": 50, "tol": 0,  "status": "outside",   "reason": "outside_office" },
+    { "name": "far and weak: still outside",   "d": 500, "acc": 300, "maxAcc": 50, "tol": 0,  "status": "outside",   "reason": "outside_office" },
+    { "name": "on the boundary, ±8 m",         "d": 0,   "acc": 8,   "maxAcc": 50, "tol": 0,  "status": "uncertain", "reason": "location_uncertain" },
+    { "name": "on the boundary, tolerance 10", "d": 0,   "acc": 8,   "maxAcc": 50, "tol": 10, "status": "inside" }
+  ],
+  "legacy": [
+    { "name": "5 m out, ±150 m",  "d": 5,  "acc": 150, "status": "uncertain", "reason": "location_uncertain" },
+    { "name": "30 m out, ±10 m",  "d": 30, "acc": 10,  "status": "outside",   "reason": "outside_office" },
+    { "name": "inside, ±150 m",   "d": -1, "acc": 150, "status": "inside" },
+    { "name": "inside, ±201 m",   "d": -1, "acc": 201, "status": "uncertain", "reason": "accuracy_insufficient" }
+  ]
+}

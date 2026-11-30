@@ -210,6 +210,9 @@ class ApiClient {
     await clearOfflineReads();
     try {
       final p = await SharedPreferences.getInstance();
+      // a queued attendance step — anyone's, an untagged one from an old version too — is kept (moved to the held
+      // list), never deleted by a sign-out
+      await _holdQueuedPunches(p, all: true);
       for (final key in [_queueKey, _failedKey]) {
         final keep = _readList(p, key).where((i) => _taggedOwner(i) && !_mine(i)).toList();
         keep.isEmpty ? await p.remove(key) : await p.setString(key, jsonEncode(keep));
@@ -238,7 +241,8 @@ class ApiClient {
 
   /// A write that must not be lost: sent now when online; with no connection it is saved on the
   /// phone with the time it happened (`offlineAt`) and sent automatically when the internet is back.
-  /// Returns the server reply, or `{'queued': true}`.
+  /// Returns the server reply, or `{'queued': true}`. Attendance steps ([isPunchPath]) are the exception: they are
+  /// sent now or not at all — with no connection the network error is thrown to the caller.
   Future<Map<String, dynamic>> postOrQueue(String path, Map<String, dynamic> body, {required String label}) async {
     // SEC-06: a punch carries one id from the tap on (the same id online and in the offline queue, so a retry or a
     // second send is never a second punch) and the phone's clock at the tap (evidence only — the server keeps its own)
@@ -246,7 +250,8 @@ class ApiClient {
     try {
       return await post(path, body);
     } on ApiException catch (e) {
-      if (!e.isNetwork) rethrow;
+      // an attendance step is never saved for later (approved rule 2026-11-29): with no internet it is not registered
+      if (!e.isNetwork || isPunchPath(path)) rethrow;
       final p = await SharedPreferences.getInstance();
       final q = _readList(p, _queueKey);
       q.add({'path': path, 'body': {...body, 'offlineAt': DateTime.now().toUtc().toIso8601String()}, 'label': label,
@@ -278,8 +283,31 @@ class ApiClient {
     }
   }
 
+  /// Attendance steps saved with no internet by an older build of the app are never sent later as attendance (approved
+  /// rule 2026-11-29). Each one is moved here exactly as it was saved, wrapped with the time it was held — kept on the
+  /// phone for diagnosis, never deleted by the app — and the person is told to register again while connected.
+  static const _heldKey = 'offline_attendance_held';
+
+  /// the attendance steps the last [flushQueue] held back (for the screen that tells the person)
+  static List<Map<String, dynamic>> lastHeld = const [];
+
+  /// Moves this person's queued attendance steps (or, with [all], everyone's) from the queue to the held list.
+  Future<List<Map<String, dynamic>>> _holdQueuedPunches(SharedPreferences p, {bool all = false}) async {
+    final q = _readList(p, _queueKey);
+    final move = q.where((i) => isPunchPath('${i['path']}') && (all || _mine(i))).toList();
+    if (move.isEmpty) return const [];
+    final heldAt = DateTime.now().toUtc().toIso8601String();
+    final held = _readList(p, _heldKey)..addAll(move.map((i) => {'item': i, 'heldAt': heldAt}));
+    await p.setString(_heldKey, jsonEncode(held));
+    final rest = q.where((i) => !move.contains(i)).toList();
+    await p.setString(_queueKey, jsonEncode(rest));
+    pending.value = rest.where(_mine).length;
+    return move;
+  }
+
   /// Send what was saved offline, oldest first. Stops at the first connection failure.
-  /// Items the server refuses (e.g. already done, too old) move to a "failed" list with the reason.
+  /// Items the server refuses (e.g. already done, too old) move to a "failed" list with the reason. Attendance steps
+  /// are never sent: they are held ([_heldKey], [lastHeld]).
   Future<({int sent, int important, List<Map<String, dynamic>> failed})> flushQueue() async {
     if (_flushing || token == null) return (sent: 0, important: 0, failed: const <Map<String, dynamic>>[]);
     _flushing = true;
@@ -287,6 +315,7 @@ class ApiClient {
     final failed = <Map<String, dynamic>>[];
     try {
       final p = await SharedPreferences.getInstance();
+      lastHeld = await _holdQueuedPunches(p);
       var q = _readList(p, _queueKey);
       pending.value = q.where(_mine).length;
       // only this person's actions are sent (with this person's session); anyone else's wait for their owner

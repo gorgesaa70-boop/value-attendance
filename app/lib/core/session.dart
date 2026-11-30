@@ -45,6 +45,12 @@ class Session extends ChangeNotifier {
   bool get canUsePin => allowPin && (role == 'sales_employee' || role == 'sales_manager');
 
   bool get isOwner => role == 'owner';
+  String get positionKey => me?['position_key']?.toString() ?? '';
+  /// the owner or the administrative officer («مسؤول إداري») by stable role key — the server's isOwnerOrAdminOfficer
+  /// (COALESCE(position_key, role_key)). Only decides whether a menu entry is worth showing: each of those screens
+  /// then asks the server what this person may actually do, and the server refuses anyone else.
+  bool get ownerOrAdminOfficer =>
+      !settled && me?['partner'] != true && (isOwner || (positionKey.isNotEmpty ? positionKey : role) == 'admin_officer');
   bool get canApprove => has('request.approve_manager') || has('request.approve_hr');
   bool get seesTeam => has('employee.read_all') || has('employee.read_team');
   bool get seesReports => has('report.read_all') || has('report.read_team');

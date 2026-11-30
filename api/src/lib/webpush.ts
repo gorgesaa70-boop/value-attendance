@@ -81,7 +81,7 @@ export function encryptPayload(payload: Buffer, uaPublic: Buffer, authSecret: Bu
 }
 
 /** Send to every web subscription of an employee; dead ones are removed. Never throws. */
-export async function webPushTo(q: Q, employeeId: string, m: { id: string; type: string; title: string; body: string; entityId?: string | null; ring?: boolean }) {
+export async function webPushTo(q: Q, employeeId: string, m: { id: string; type: string; title: string; body: string; entity?: string | null; entityId?: string | null; ring?: boolean }) {
   const out = { devices: 0, sent: 0, failed: 0, removed: 0 } as { devices: number; sent: number; failed: number; removed: number; off?: boolean };
   if (!vapidKeys()) return { ...out, off: true };
   try {
@@ -91,7 +91,7 @@ export async function webPushTo(q: Q, employeeId: string, m: { id: string; type:
     out.devices = subs.rows.length;
     await Promise.all(subs.rows.map(async (s) => {
       try {
-        const payload = Buffer.from(JSON.stringify({ id: m.id, type: m.type, title: m.title, body: m.body, entityId: m.entityId ?? '', ring: m.ring === true }));
+        const payload = Buffer.from(JSON.stringify({ v: '1', id: m.id, type: m.type, title: m.title, body: m.body, entity: m.entity ?? '', entityId: m.entityId ?? '', ring: m.ring === true }));
         const r = await fetch(s.endpoint, {
           method: 'POST',
           headers: { authorization: vapidAuth(s.endpoint), 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream',

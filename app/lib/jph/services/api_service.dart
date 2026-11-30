@@ -1,7 +1,6 @@
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show visibleForTesting, defaultTargetPlatform, TargetPlatform, kIsWeb;
+import 'dart:convert' show base64Encode;
 import 'package:geolocator/geolocator.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:convert';
 import '../../core/api.dart';
 import '../../core/platform_info.dart';
 import 'jph_bridge.dart';
@@ -24,6 +23,8 @@ class ApiService {
   static Future<void> signOut() => JphBridge.session.logout();
   /// Permission check for screens (e.g. the owner-only "no attendance" switch).
   static bool can(String p) => JphRouter.can(p);
+  /// owner / administrative officer by role key (menu visibility only — the server decides every action)
+  static bool get ownerOrAdminOfficer => JphBridge.session.ownerOrAdminOfficer;
 }
 
 class JphRouter {
@@ -233,8 +234,13 @@ class JphRouter {
           return _ok({'outing': r['outing'], 'message': p['parentId'] != null ? 'تم إرسال طلب التمديد للموافقة' : 'تم إرسال الطلب للموافقة'});
         case 'outing_return':
           // "I'm back" is checked against the office location on the server
-          final rr = await _api.postOrQueue('/outings/return', await _gps(), label: 'تسجيل الرجوع');
-          return _ok({'message': rr['queued'] == true ? 'اتسجل رجوعك على الموبايل 📴 — هيتبعت أول ما النت يرجع' : 'تم تسجيل رجوعك'});
+          try {
+            await _api.postOrQueue('/outings/return', await _gps(), label: 'تسجيل الرجوع');
+          } on ApiException catch (e) {
+            if (e.isNetwork) return _fail(noInternetForAttendance);
+            rethrow;
+          }
+          return _ok({'message': 'تم تسجيل رجوعك'});
         case 'outing_cancel':
           await _api.post('/outings/${p['id']}/cancel', {});
           return _ok({'message': 'تم إلغاء الطلب'});
@@ -316,6 +322,25 @@ class JphRouter {
         case 'set_position_permissions':
           await _api.put('/roles/${p['key']}/permissions', {'permissions': p['permissions']});
           return _ok({'message': 'تم حفظ الصلاحيات'});
+
+        // ---- GPS attendance policy (proposed 099): the server answers who may change it (canChange) and refuses others
+        case 'gps_policy_get':
+          return _ok((await _api.get('/attendance/location-policy')).cast<String, dynamic>());
+        case 'gps_policy_save':
+          final saved = await _api.patch('/attendance/location-policy', {
+            for (final k in gpsPolicyFields) if (p[k] != null) k: p[k],
+          });
+          return _ok({...saved, 'message': 'تم حفظ سياسة الموقع'});
+
+        // ---- KPI month closing (proposed 100): the server locks the month and answers who may close / reopen (canManage)
+        case 'kpi_periods':
+          return _ok((await _api.get('/kpi/periods')).cast<String, dynamic>());
+        case 'kpi_period_close':
+          final closed = await _api.post('/kpi/periods/${p['month']}/close', const <String, dynamic>{});
+          return _ok({...closed, 'message': 'تم قفل الشهر'});
+        case 'kpi_period_reopen':
+          await _api.post('/kpi/periods/${p['month']}/reopen', {'reason': p['reason']});
+          return _ok({'message': 'تم فتح الشهر'});
 
         // ---- position-based KPIs + evaluations (Phase 4)
         case 'kpi_setup':
@@ -673,8 +698,32 @@ class JphRouter {
   @visibleForTesting
   static String messageFor(ApiException e) => _message(e);
 
+  static const _serverWorded = {
+    'offline_not_allowed', 'location_required', 'location_invalid', 'location_uncertain', 'accuracy_insufficient',
+    'outside_office', 'location_stale', 'location_time_invalid', 'location_time_missing', 'device_clock_mismatch',
+    'submission_delayed', 'app_update_required',
+  };
+
+  /// the GPS policy fields the server accepts on PATCH /attendance/location-policy
+  static const gpsPolicyFields = ['locationPolicyMode', 'locationRequireFixTime', 'locationMaxAccuracyM', 'locationBoundaryToleranceM',
+    'locationMaxAgeSeconds', 'locationMaxClockSkewS', 'locationMaxNetworkDelayS'];
+
   static String _message(ApiException e) {
     if (e.isNetwork) return kNetworkErrorMessage;
+    // KPI month closing / GPS policy (proposed 099 / 100): the server's answer is the truth (another person may have
+    // closed or reopened the month a moment ago)
+    switch (e.details?['reason']) {
+      case 'period_closed':
+        return 'الشهر ده مقفول بالفعل';
+      case 'period_open':
+        return 'الشهر ده مفتوح بالفعل';
+      case 'period_not_over':
+        return 'مينفعش يتقفل الشهر الجاري أو شهر جاي — يتقفل بعد ما يخلص';
+      case 'migration_pending':
+        return 'قفل الشهور لسه مش متفعّل على السيرفر';
+      case 'not_installed':
+        return 'سياسة الموقع لسه مش متفعّلة على السيرفر';
+    }
     if (e.status == 401) return 'انتهت الجلسة، سجّل الدخول مرة أخرى';
     if (e.details?['reason'] == 'device_mismatch') return 'الحساب ده متسجل على موبايل تاني. كلّم الإدارة تفك الربط';
     if (e.details?['reason'] == 'device_pending') return 'الجهاز ده جديد على حسابك 📱 — اتبعت طلب للمدير العام / المسؤول الإداري، وأول ما يوافق تقدر تدخل منه';
@@ -682,6 +731,8 @@ class JphRouter {
     if (e.details?['reason'] == 'selfie_required') return 'لازم صورة سيلفي عشان تسجل حضور';
     if (e.details?['reason'] == 'mock_location') return 'الموقع جاي من برنامج تغيير الموقع (Fake GPS) — اقفله وجرّب تاني';
     if (e.details?['reason'] == 'offline_other_day') return 'ده تسجيل من غير نت ليوم فات — اتبعت للـ HR يصححه من سجل الحضور';
+    // the attendance location policy and the no-offline rule: the server's own Arabic message (one wording everywhere)
+    if (_serverWorded.contains(e.details?['reason'])) return e.message;
     if (e.details?['reason'] == 'duplicate_payout') return 'نفس الصرف ده اتعمل من شوية — راجع القائمة قبل ما تصرف تاني';
     if (e.details?['distanceOutsideM'] != null) return 'إنت بعيد عن المكتب بحوالي ${e.details!['distanceOutsideM']} متر';
     if (e.details?['reason'] == 'pending_exists') {
@@ -916,10 +967,33 @@ class JphRouter {
       if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return {};
       final p = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 15)));
-      return {'lat': p.latitude, 'lng': p.longitude, 'accuracyM': p.accuracy, if (p.isMocked) 'mocked': true};
+      return _fixBody(p);
     } catch (_) {
       return {};
     }
+  }
+
+  /// One GPS fix as the server's location policy reads it (proposed 099): the place, its accuracy, when the fix was
+  /// taken (`fixAt`, the phone's clock), what the phone can tell about mock locations, and `locationSchema: 2` = this
+  /// build always sends the times. The tap time (`deviceTime`) is added by the API client for every attendance step.
+  static Map<String, dynamic> _fixBody(Position p) => {
+        'lat': p.latitude, 'lng': p.longitude, 'accuracyM': p.accuracy,
+        if (p.isMocked) 'mocked': true,
+        'fixAt': p.timestamp.toUtc().toIso8601String(),
+        // Android reports mock locations; elsewhere the phone cannot tell — recorded as unknown, never as clean
+        'mockDetection': p.isMocked ? 'mocked' : (defaultTargetPlatform == TargetPlatform.android && !kIsWeb ? 'clean' : 'unavailable'),
+        'locationSchema': 2,
+      };
+
+  /// shown when an attendance step is tried with no internet (it is not saved for later)
+  static const noInternetForAttendance =
+      'مفيش نت — الحضور والانصراف والرجوع لازم يتسجلوا وإنت متصل بالنت، ومش بيتحفظوا على الموبايل. اتأكد من النت وسجّل تاني.';
+
+  /// the location to send with a punch: a fresh fix taken now (the photo may have been taken minutes ago); the photo's
+  /// own reading only when no fresh fix can be had
+  static Future<Map<String, dynamic>> _punchLocation(Object? photoLocation) async {
+    final fresh = await _gps();
+    return fresh.isNotEmpty ? fresh : _loc(photoLocation);
   }
 
   /// location from the original camera service: "lat,lng" or "lat,lng,accuracy"
@@ -929,58 +1003,14 @@ class JphRouter {
     return {'lat': parts[0], 'lng': parts[1], 'accuracyM': parts.length > 2 && parts[2] != null ? parts[2] : 50};
   }
 
-  // ---- offline punches: kept on the phone (with the real time) until the internet is back
-  static String _localDate() {
-    final n = DateTime.now();
-    return '${n.year}-${_two(n.month)}-${_two(n.day)}';
-  }
-
-  // filed under the signed-in employee: a punch recorded by one person is never shown as another person's
-  static String? get _punchKey {
-    final who = JphBridge.session.id;
-    return who.isEmpty ? null : 'offline_punch:$who';
-  }
-
-  static Future<Map<String, dynamic>> _offlinePunch() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      if (p.containsKey('offline_punch')) await p.remove('offline_punch'); // old untagged copy: owner unknown
-      final k = _punchKey;
-      final s = k == null ? null : p.getString(k);
-      return s == null ? {} : (jsonDecode(s) as Map).cast<String, dynamic>();
-    } catch (_) {
-      return {};
-    }
-  }
-
-  static Future<void> _setOfflinePunch(Map<String, dynamic>? v) async {
-    final k = _punchKey;
-    if (k == null) return;
-    final p = await SharedPreferences.getInstance();
-    v == null ? await p.remove(k) : await p.setString(k, jsonEncode(v));
-  }
-
-  /// Today's attendance = the server's (or its offline copy) + any punch still waiting on the phone.
+  /// Today's attendance: the server's (or its offline copy, marked `_offline`). Attendance registered with no internet
+  /// is not kept on the phone any more (approved rule 2026-11-29), so nothing local is merged in — an attempt that did
+  /// not reach the server is never shown as a recorded check-in.
   static Future<Map<String, dynamic>> _todayMerged() async {
     final r = Map<String, dynamic>.from(await _api.get('/attendance/today'));
-    final d = _localDate();
+    final n = DateTime.now();
+    final d = '${n.year}-${_two(n.month)}-${_two(n.day)}';
     if (r['date'] != null && r['date'] != d) { r['attendance'] = null; r['date'] = d; } // offline copy from another day
-    final local = await _offlinePunch();
-    if (local['date'] == d) {
-      var a = (r['attendance'] as Map?)?.cast<String, dynamic>();
-      final serverHasIt = r['_offline'] != true && a != null && (local['out'] == null || a['checkOut'] != null);
-      if (serverHasIt) {
-        await _setOfflinePunch(null);
-      } else {
-        a = {...?a};
-        a['checkIn'] ??= local['in'];
-        if (local['out'] != null) a['checkOut'] = local['out'];
-        a['offline'] = true;
-        r['attendance'] = a;
-      }
-    } else if (local.isNotEmpty) {
-      await _setOfflinePunch(null);
-    }
     return r;
   }
 
@@ -998,17 +1028,18 @@ class JphRouter {
     final a = today['attendance'] as Map?;
     if (a != null && a['checkOut'] != null) return _fail('إنت سجلت انصراف النهارده خلاص');
     if (a != null) return _checkOut(p);
-    final body = <String, dynamic>{..._loc(p['location'])};
+    final body = <String, dynamic>{...await _punchLocation(p['location'])};
     final img = (p['image'] ?? '').toString();
     if (img.isNotEmpty) {
       body['selfie'] = img.replaceFirst(RegExp(r'^data:image/[a-z]+;base64,'), '');
       body['selfieMime'] = 'image/jpeg';
     }
-    final r = await _api.postOrQueue('/attendance/check-in', body, label: 'تسجيل حضور');
-    if (r['queued'] == true) {
-      final now = DateTime.now().toUtc().toIso8601String();
-      await _setOfflinePunch({'date': _localDate(), 'in': now});
-      return _ok({'message': 'اتسجل حضورك ${_time(now)} على الموبايل 📴 — هيتبعت للسيستم أول ما النت يرجع'});
+    final Map<String, dynamic> r;
+    try {
+      r = await _api.postOrQueue('/attendance/check-in', body, label: 'تسجيل حضور');
+    } on ApiException catch (e) {
+      if (e.isNetwork) return _fail(noInternetForAttendance);
+      rethrow;
     }
     final at = (r['attendance'] as Map).cast<String, dynamic>();
     final late = (at['lateMinutes'] ?? 0) as num;
@@ -1017,12 +1048,12 @@ class JphRouter {
 
   static Future<Map<String, dynamic>> _checkOut(Map<String, dynamic> p) async {
     if (PlatformInfo.isWindows) return _fail('تسجيل الحضور والانصراف من تطبيق الموبايل بس — مش من برنامج الكمبيوتر');
-    final r = await _api.postOrQueue('/attendance/check-out', _loc(p['location']), label: 'تسجيل انصراف');
-    if (r['queued'] == true) {
-      final now = DateTime.now().toUtc().toIso8601String();
-      final local = await _offlinePunch();
-      await _setOfflinePunch({'date': _localDate(), 'in': local['date'] == _localDate() ? local['in'] : null, 'out': now});
-      return _ok({'message': 'اتسجل انصرافك ${_time(now)} على الموبايل 📴 — هيتبعت للسيستم أول ما النت يرجع'});
+    final Map<String, dynamic> r;
+    try {
+      r = await _api.postOrQueue('/attendance/check-out', await _punchLocation(p['location']), label: 'تسجيل انصراف');
+    } on ApiException catch (e) {
+      if (e.isNetwork) return _fail(noInternetForAttendance);
+      rethrow;
     }
     final at = (r['attendance'] as Map).cast<String, dynamic>();
     return _ok({'message': 'تم تسجيل الانصراف ${_time(at['checkOut'])} 👋'});

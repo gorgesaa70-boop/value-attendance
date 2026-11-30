@@ -1,10 +1,11 @@
 import { ok, type Module } from '../ctx.ts';
 import { eventsFor, withPunchEvidence } from './attendance-evidence.ts';
 import { one, type Q } from '../db.ts';
-import { AppError, conflict, forbidden, invalid, notFound, unprocessable } from '../http/errors.ts';
+import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { date, imageType, monthParam, num, obj, reqStr, time, uuid, isUuid } from '../http/validate.ts';
 import { assertCanRead, audit, authenticate, can, has, notSettled, readableIds, requirePerm, type Actor } from '../auth/context.ts';
-import { cairoInstant, local, actionTime } from '../lib/time.ts';
+import { cairoInstant, local } from '../lib/time.ts';
+import { checkPunchLocation } from './attendance-location.ts';
 import { computeMonth, metrics } from './attendance-calc.ts';
 import { notify } from './notify.ts';
 import { effectiveSql } from '../auth/permission-admin.ts';
@@ -38,15 +39,6 @@ export async function assertPunchClient(q: Q, a: Actor, req: Req, step: string) 
 }
 
 /**
- * The time of a check-in / check-out / «I'm back» — with an offline record's own time (`offlineAt`) trusted only when
- * the server has no sign the phone was online after it:
- *  - this session talked to the server after the claimed time (+5 min) but well before this record (−5 min) → the phone
- *    was online and did not send it: the claim is ignored and the server's time is used (audited);
- *  - a record of an earlier day → refused, HR is told (corrects it from the attendance log);
- *  - a record that reaches the server more than 5 minutes after its claimed time → HR is told (who, which step, the time
- *    claimed and the time it arrived), so a back-dated record is always seen.
- */
-/**
  * Who is told about offline attendance records: the HR desk that corrects attendance — whoever holds both «تصحيح الحضور»
  * (attendance.correct) and the HR approval stage (request.approve_hr), by his position's grant or an individual one: HR,
  * the administrative officer, any position given both. The owner keeps not being told (as before); the person himself never.
@@ -59,66 +51,44 @@ export async function hrAttendanceDesk(q: Q, exceptId: string): Promise<string[]
   return r.rows.map((x) => x.id);
 }
 
+export const OFFLINE_REFUSED_AR = 'التسجيل اللي اتعمل من غير نت مش بيتحسب حضور — اتأكد إن النت شغال وسجّل تاني دلوقتي';
+
+/**
+ * The time of a check-in / check-out / «I'm back» — always the server's own clock (approved rule, 2026-11-29: an
+ * attendance step registered with no internet is never accepted, now or later).
+ *  - Refused: a request the app marked as recorded offline (`offlineAt`, sent from the offline queue of older builds).
+ *    Audited, the HR attendance desk is told, and the employee must register again while connected.
+ *  - Never refused for the phone's clock (Phase 2, 2026-11-29 — fixes audit defect D1): a request that arrives now is an
+ *    online request, whatever time the phone's clock shows. A wrong phone clock is only a review signal, recorded apart
+ *    from the online / offline classification (`clock_drift` on the evidence row, 096, and `deviceClock` in the reply);
+ *    the phone's time is never used for the record or for ordering — the server's time is, so nothing can be back-dated.
+ * Existing records made offline before this rule stay exactly as they are.
+ */
 export async function trustedTime(q: Q, a: Actor, body: Record<string, unknown>, now: Date, step: string): Promise<{ at: Date; offline: boolean; overridden?: boolean }> {
-  const t = actionTime(body, now);
-  if (!t.offline) return t;
-  // an offline record belongs to today: a day already over is corrected by HR (who is told), never by the phone's clock —
-  // otherwise yesterday's absence could be turned into a full day by two back-dated records
-  if (local(t.at).date !== local(now).date) {
-    for (const id of await hrAttendanceDesk(q, a.id)) {
-      await notify(q, { to: id, type: 'offline_attendance', title: `${step} من غير نت ليوم فات — ${a.fullName}`,
-        body: `متسجل بتاريخ ${local(t.at).date} ووصل النهارده — اترفض، صححه من سجل الحضور لو صحيح`,
-        entity: 'employee', entityId: a.id, dedupeKey: `offline_old:${a.id}:${step}:${local(t.at).date}` });
-    }
-    await audit(q, a.id, 'attendance.offline_old_refused', 'employee', a.id, undefined, { step, claimed: t.at.toISOString() });
-    throw new AppError('conflict', 'An offline record from an earlier day is not accepted — HR corrects it', { reason: 'offline_other_day' });
-  }
-  const seen = a.prevSeenAt ? a.prevSeenAt.getTime() : null;
-  if (seen !== null && seen > t.at.getTime() + 5 * 60_000 && seen < now.getTime() - 5 * 60_000) {
-    await audit(q, a.id, 'attendance.offline_time_refused', 'employee', a.id, undefined,
-      { step, claimed: t.at.toISOString(), seenOnline: a.prevSeenAt!.toISOString(), used: now.toISOString() });
-    return { at: now, offline: false, overridden: true };
-  }
-  return t;
-}
-
-/** an offline record that arrived late: HR is told (once per record) */
-export async function tellHrLateOffline(q: Q, a: Actor, step: string, at: Date, now: Date, entityId: string) {
-  const lateMin = Math.round((now.getTime() - at.getTime()) / 60_000);
-  if (lateMin < 5) return;
-  const hhmm = (d: Date) => { const m = local(d).minutes; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+  const v = body.offlineAt;
+  const declared = v !== undefined && v !== null && v !== '';
+  if (!declared) return { at: now, offline: false };
+  const claimed = typeof v === 'string' ? new Date(v) : new Date(NaN);
+  const claimedIso = Number.isNaN(claimed.getTime()) ? null : claimed.toISOString();
+  await audit(q, a.id, 'attendance.offline_refused', 'employee', a.id, undefined,
+    { step, claimed: claimedIso, received: now.toISOString(), detectedBy: 'offline_flag' });
+  const day = claimedIso ? local(claimed).date : local(now).date;
   for (const id of await hrAttendanceDesk(q, a.id)) {
-    await notify(q, { to: id, type: 'offline_attendance', title: `${step} من غير نت — ${a.fullName}`,
-      body: `متسجل بتوقيت ${hhmm(at)} ووصل للسيستم ${hhmm(now)} (بعد ${lateMin} دقيقة) — راجعه لو محتاج`,
-      entity: 'employee', entityId: a.id, dedupeKey: `offline_att:${entityId}:${step}` });
+    await notify(q, { to: id, type: 'offline_attendance', title: `${step} من غير نت اترفض — ${a.fullName}`,
+      body: `محاولة ${step} اتسجلت على الموبايل من غير نت${claimedIso ? ` (${day})` : ''} ووصلت ${local(now).date} — اترفضت، والموظف اتطلب منه يسجل تاني وهو متصل. لو محتاجة تصحيح يتعمل من سجل الحضور.`,
+      entity: 'employee', entityId: a.id, dedupeKey: `offline_refused:${a.id}:${step}:${day}` });
   }
+  throw new AppError('conflict', OFFLINE_REFUSED_AR, { reason: 'offline_not_allowed' });
 }
 
-export function haversineM(lat1: number, lng1: number, lat2: number, lng2: number) {
-  const R = 6371000, rad = Math.PI / 180;
-  const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
-  const x = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(x));
-}
+export { haversineM } from '../lib/geo.ts';
 
-const MAX_ACCURACY_M = 200;
-
-export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean } = {}) {
-  const s = await one(q, `SELECT gps_required FROM company_settings`);
-  const lat = num(body, 'lat', { optional: true, min: -90, max: 90 });
-  const lng = num(body, 'lng', { optional: true, min: -180, max: 180 });
-  const acc = num(body, 'accuracyM', { optional: true, min: 0, max: 100000 });
-  if (!s.gps_required) return { status: 'not_required' as const, lat: lat ?? null, lng: lng ?? null, acc: acc ?? null };
-  const locs = (await q.query(`SELECT * FROM work_locations WHERE active`)).rows;
-  // no office saved yet, or a step that only records the place (check-out): never blocks
-  if (!locs.length || opts.enforce === false) return { status: 'not_required' as const, lat: lat ?? null, lng: lng ?? null, acc: acc ?? null };
-  if (lat === undefined || lng === undefined || acc === undefined) throw invalid('Location is required to record attendance', { field: 'lat' });
-  // the phone itself says the location comes from a fake-location app (Android «mock location»)
-  if (body.mocked === true) throw new AppError('unprocessable', 'The location comes from a fake-location app — turn it off and try again', { reason: 'mock_location' });
-  if (acc > MAX_ACCURACY_M) throw unprocessable('Location signal is too weak. Move near a window and try again');
-  const nearest = Math.min(...locs.map((l) => haversineM(lat, lng, l.lat, l.lng) - l.radius_m));
-  if (nearest > 0) throw new AppError('unprocessable', 'You are outside the office area', { distanceOutsideM: Math.round(nearest) });
-  return { status: 'inside' as const, lat, lng, acc };
+/**
+ * The office check of a punch (lib/geo.ts + modules/attendance-location.ts): polygon or circle, monitor / enforce. Kept
+ * under its old name for the callers; `enforce: false` (check-out) only records the place.
+ */
+export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean; step?: string; now?: Date } = {}) {
+  return checkPunchLocation(q, body, { step: opts.step ?? 'check_in', enforce: opts.enforce !== false, now: opts.now ?? new Date() });
 }
 
 export async function scheduleFor(q: Q, employeeId: string) {
@@ -226,7 +196,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       if (dup) throw conflict('You already checked in today');
       const s = await scheduleFor(q, a.id);
       if (s.attendance_exempt) throw new AppError('unprocessable', 'This account does not use check-in / check-out', { reason: 'attendance_exempt' });
-      const g = await geofence(q, b);
+      const g = await geofence(q, b, { step: 'check_in', now });
       const cfg = await one(q, `SELECT selfie_required, selfie_retention_days FROM company_settings`);
       if (s.emp_selfie_required && !selfie) throw new AppError('unprocessable', 'A selfie is required to check in', { reason: 'selfie_required' });
       const inserted = await one(q, `
@@ -243,13 +213,13 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       // retention: old selfies are removed as part of normal use (no scheduler needed on the free plan)
       await q.query(`DELETE FROM attendance_selfies WHERE taken_at < $1::timestamptz - make_interval(days => $2)`, [clock(), cfg.selfie_retention_days]);
       await audit(q, a.id, 'attendance.check_in', 'attendance', inserted.id, undefined, { at: now, geofence: g.status, selfie: !!selfie, offline });
-      if (offline) await tellHrLateOffline(q, a, 'حضور', now, clock(), inserted.id);
-      return inserted;
+      return { ...inserted, _locationCheck: g.check };
     });
     // the account open on other phones too: they ring like a call so each is opened and followed
     const { ringOtherPhonesAtCheckIn } = await import('./tracking.ts');
     await ringOtherPhonesAtCheckIn(db, a.id, a.sessionId, l.date, now);
-    return { reply: ok({ attendance: shape(row, l.date) }, 201), usedTime: now, overridden };
+    const { _locationCheck, ...att } = row;
+    return { reply: ok({ attendance: shape(att, l.date) }, 201), usedTime: now, overridden, locationCheck: _locationCheck };
     });
   });
 
@@ -266,17 +236,18 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       const onBreak = await one(q, `SELECT 1 FROM attendance_breaks WHERE attendance_id = $1 AND ended_at IS NULL`, [open.id]);
       if (onBreak) throw conflict('End your break before checking out');
       if (now <= new Date(open.check_in_at)) throw conflict('Check-out must be after check-in');
-      const g = await geofence(q, b, { enforce: false }); // check-out records the place; only check-in is tied to the office
+      // check-out never depends on the office; under «enforce» it needs a valid, fresh GPS reading (attendance-location.ts)
+      const g = await geofence(q, b, { enforce: false, step: 'check_out', now });
       const updated = await one(q, `UPDATE attendance SET check_out_at = $2, original_check_out_at = $2,
           check_out_lat = $3, check_out_lng = $4, check_out_accuracy_m = $5, check_out_offline = $6 WHERE id = $1 RETURNING *`,
         [open.id, now, g.lat, g.lng, g.acc, offline]);
       await audit(q, a.id, 'attendance.check_out', 'attendance', open.id, undefined, { at: now, offline });
       // an open unauthorized-exit incident ends at the check-out (capped at the scheduled shift end)
       await (await import('./exit-incidents.ts')).closeIncident(q, a.id, now, 'checked_out');
-      if (offline) await tellHrLateOffline(q, a, 'انصراف', now, clock(), open.id);
-      return updated;
+      return { ...updated, _locationCheck: g.check };
     });
-    return { reply: ok({ attendance: shape(row, l.date) }), usedTime: now, overridden };
+    const { _locationCheck, ...att } = row;
+    return { reply: ok({ attendance: shape(att, l.date) }), usedTime: now, overridden, locationCheck: _locationCheck };
     });
   });
 

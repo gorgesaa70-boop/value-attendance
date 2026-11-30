@@ -42,19 +42,23 @@ test('#1 media links: the leaked database key alone signs nothing; a link can no
   assert.ok(!JSON.stringify((await h.call(c.t.owner, 'GET', '/audit')).body).includes(leaked));
 });
 
-test('#2 offline: yesterday can not be filled in from the phone (HR is told); a small back-dating is reported to HR', async () => {
+// approved rule 2026-11-29: no offline attendance at all — yesterday and today alike are refused and HR is told
+test('#2 offline: yesterday can not be filled in from the phone, nor a back-dated punch today (HR is told)', async () => {
   at('2026-03-11T09:00:00Z');
   await h.call(c.t.e1, 'GET', '/me'); // the reviewer's bypass: be "seen" just before
   const y = await h.call(c.t.e1, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, offlineAt: '2026-03-10T06:00:00Z' });
   assert.equal(y.status, 409, JSON.stringify(y.body));
-  assert.equal(y.body.error.details.reason, 'offline_other_day');
-  // 14 minutes back on the same day: accepted (it may be real) but HR sees it
+  assert.equal(y.body.error.details.reason, 'offline_not_allowed');
+  // 14 minutes back on the same day: refused too (before 2026-11-29 it was accepted and reported)
   await h.call(c.t.e2, 'GET', '/me');
   const r = await h.call(c.t.e2, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, offlineAt: '2026-03-11T08:46:00Z' });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.deepEqual([r.status, r.body.error?.details?.reason], [409, 'offline_not_allowed'], JSON.stringify(r.body));
   const hr = (await h.call(c.t.hr, 'GET', '/notifications')).body.notifications.filter((x: any) => x.type === 'offline_attendance');
   assert.ok(hr.some((x: any) => /موظف ١/.test(x.title)), 'yesterday refused → HR told');
-  assert.ok(hr.some((x: any) => /موظف ٢/.test(x.title) && /بعد 14 دقيقة/.test(x.body)), 'small back-dating told');
+  assert.ok(hr.some((x: any) => /موظف ٢/.test(x.title) && /اترفض/.test(x.title)), 'today\'s back-dated punch refused → HR told');
+  // registered again while connected: the server's time
+  const again = await h.call(c.t.e2, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10 });
+  assert.equal(again.status, 201, JSON.stringify(again.body));
 });
 
 test('#3 login: 40 parallel wrong passwords lock the account (no burst past the lock)', async () => {
@@ -65,7 +69,7 @@ test('#3 login: 40 parallel wrong passwords lock the account (no burst past the 
   assert.equal(right.status, 423, 'locked even with the right password');
 });
 
-test('#4 «I\'m back» from 20 km away is refused, offline or not', async () => {
+test('#4 «I\'m back» from 20 km away is refused, offline or not; offline is refused anywhere', async () => {
   at('2026-03-11T10:00:00Z');
   at('2026-03-11T08:00:00Z');
   await h.call(c.t.e3, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10 });
@@ -77,9 +81,10 @@ test('#4 «I\'m back» from 20 km away is refused, offline or not', async () => 
   const online = await h.call(c.t.e3, 'POST', '/outings/return', far);
   const offline = await h.call(c.t.e3, 'POST', '/outings/return', { ...far, offlineAt: '2026-03-11T09:59:00Z' });
   assert.equal(online.status, 422, JSON.stringify(online.body));
-  assert.equal(offline.status, 422, `offline from outside: ${JSON.stringify(offline.body)}`);
-  // from the office it works
-  assert.equal((await h.call(c.t.e3, 'POST', '/outings/return', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, offlineAt: '2026-03-11T09:59:00Z' })).status, 200);
+  assert.equal(offline.status, 409, `offline from outside: ${JSON.stringify(offline.body)}`);
+  // an offline «I'm back» is refused even from the office (approved rule 2026-11-29); online from the office works
+  assert.equal((await h.call(c.t.e3, 'POST', '/outings/return', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10, offlineAt: '2026-03-11T09:59:00Z' })).status, 409);
+  assert.equal((await h.call(c.t.e3, 'POST', '/outings/return', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10 })).status, 200);
 });
 
 test('#5 a month\'s salary is never paid twice (صرف الراتب then the approved sheet\'s line)', async () => {

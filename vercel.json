@@ -20,7 +20,8 @@
       "security/remediation-2026-11-26": false,
       "fix/partner-device-approval": false,
       "fix/partner-campaigns": false,
-      "fix/partner-campaign-active": false
+      "fix/partner-campaign-active": false,
+      "release-prep/2026-11-29-gps-kpi-native": false
     }
   }
 }

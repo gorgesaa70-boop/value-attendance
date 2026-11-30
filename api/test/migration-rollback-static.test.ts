@@ -45,6 +45,15 @@ for (const { rollback, forward } of PAIRS) {
   });
 }
 
+test('100 rollback: removes only the KPI definitions 100 recorded as its own (never a pre-existing one by key)', () => {
+  const rb = strip(read('100_rollback.sql')); const fw = strip(read('100_kpi_role_templates_periods.sql'));
+  assert.match(fw, /INSERT INTO kpi_m100_owned_definitions[^;]*FROM created/i, '100 records each definition it creates');
+  const deletes = [...rb.matchAll(/\bDELETE\s+FROM\s+kpi_definitions\b([^;]*);/gi)];
+  assert.equal(deletes.length, 1);
+  assert.match(deletes[0][1], /USING\s+kpi_m100_owned_definitions/i, 'the delete is driven by the ownership table');
+  assert.doesNotMatch(deletes[0][1], /\bkey\s+IN\b/i, 'never by key');
+});
+
 test('no test file executes (or even names) a rollback script — only this static check reads them', () => {
   const tests = new URL('./', import.meta.url);
   const offenders = readdirSync(tests).filter((f) => f.endsWith('.ts') && f !== 'migration-rollback-static.test.ts')

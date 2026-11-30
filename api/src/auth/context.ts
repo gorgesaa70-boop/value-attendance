@@ -230,6 +230,27 @@ export function effectivePermissions(a: Actor): string[] {
   return [...out].sort();
 }
 
+/** stable role key of «مسؤول إداري» (migration 057; production verified 2026-11-29) */
+export const ADMIN_OFFICER_ROLE = 'admin_officer';
+
+/**
+ * The Owner or the Administrative Officer («مسؤول إداري») — the two roles the owner approved on 2026-11-29 for switching
+ * GPS enforcement and for closing / reopening a KPI month. Decided by the stable role keys (`owner`; position-or-role
+ * `admin_officer`, resolved the way permissions are), never by a display name and never by a permission row: no role
+ * permission, individual grant or general key (settings.manage, kpi.config …) can widen it. A settled account, a
+ * marketing company and a missing employee row are refused.
+ */
+export async function isOwnerOrAdminOfficer(q: Q, a: Actor): Promise<boolean> {
+  if (a.partner || a.settled) return false;
+  if (isOwner(a)) return true;
+  const r = await one(q, `SELECT COALESCE(position_key, role_key) = $2 AS ok FROM employees WHERE id = $1`, [a.id, ADMIN_OFFICER_ROLE]);
+  return r?.ok === true;
+}
+
+export async function requireOwnerOrAdminOfficer(q: Q, a: Actor) {
+  if (!(await isOwnerOrAdminOfficer(q, a))) throw forbidden('Only the owner or the administrative officer can do this');
+}
+
 export function requirePerm(a: Actor, ...anyOf: string[]) {
   if (!anyOf.some((p) => has(a, p))) throw forbidden();
 }

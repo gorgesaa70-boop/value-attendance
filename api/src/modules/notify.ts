@@ -43,7 +43,7 @@ export async function notify(q: Q, n: {
     [n.to, n.type, n.title, n.body ?? '', n.entity ?? null, n.entityId ?? null, n.dedupeKey]);
   // new notification → phone push (rings even when the app is closed); a duplicate never re-rings
   if (!r.rows[0]) return null;
-  return pushTo(q, n.to, { id: r.rows[0].id, type: n.type, title: n.title, body: n.body ?? '', entityId: n.entityId });
+  return pushTo(q, n.to, { id: r.rows[0].id, type: n.type, title: n.title, body: n.body ?? '', entity: n.entity ?? null, entityId: n.entityId ?? null });
 }
 
 /** Active holders of a permission (e.g. every HR approver). */

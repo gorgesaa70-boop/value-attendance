@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
+import 'office_geofence.dart';
 import 'ring_alert.dart';
 import 'shift_service.dart';
 
@@ -30,14 +30,8 @@ class ShiftTracker {
   // ---- leaving the office is detected on the phone itself (rings even with no internet)
   List<Map<String, dynamic>> _offices = [];
   double _marginM = 0;
+  double _weakFixM = defaultWeakFixM;
   bool _ringedOutside = false;
-
-  static double _dist(double lat1, double lng1, double lat2, double lng2) {
-    const r = 6371000.0, rad = math.pi / 180;
-    final dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
-    final x = math.pow(math.sin(dLat / 2), 2) + math.cos(lat1 * rad) * math.cos(lat2 * rad) * math.pow(math.sin(dLng / 2), 2);
-    return 2 * r * math.asin(math.sqrt(x));
-  }
 
   /// The approved permission / visit right now (kept on the phone so it also works offline).
   Future<bool> _allowedOut() async {
@@ -57,11 +51,11 @@ class ShiftTracker {
 
   /// true when the phone just rang for leaving the office (the server is told at once, not at the next interval).
   Future<bool> _checkOffice(Position pos) async {
-    if (_offices.isEmpty || pos.accuracy > 200) return false; // weak GPS never counts as leaving
-    final outside = _offices.every((o) =>
-        _dist(pos.latitude, pos.longitude, (o['lat'] as num).toDouble(), (o['lng'] as num).toDouble()) >
-        (o['radiusM'] as num).toDouble() + _marginM);
-    if (!outside) {
+    // the server's rule (office_geofence.dart): the saved outline when there is one, else the circle; a weak reading
+    // or one whose accuracy circle still touches the office + margin is never an exit
+    final place = trackingPlace(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, weakFixM: _weakFixM);
+    if (place == OfficePlace.unknown) return false;
+    if (place == OfficePlace.inside) {
       _ringedOutside = false;
       return false;
     }
@@ -89,13 +83,15 @@ class ShiftTracker {
     if (cfg != null && cfg['offices'] is List) {
       _offices = (cfg['offices'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       _marginM = ((cfg['awayMarginM'] ?? 0) as num).toDouble();
-      await p.setString('offices_cache', jsonEncode({'offices': _offices, 'margin': _marginM}));
+      _weakFixM = ((cfg['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
+      await p.setString('offices_cache', jsonEncode({'offices': _offices, 'margin': _marginM, 'weakFixM': _weakFixM}));
     } else {
       final c = p.getString('offices_cache');
       if (c != null) {
         final j = jsonDecode(c) as Map<String, dynamic>;
         _offices = ((j['offices'] as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
         _marginM = ((j['margin'] ?? 0) as num).toDouble();
+        _weakFixM = ((j['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
       }
     }
   }

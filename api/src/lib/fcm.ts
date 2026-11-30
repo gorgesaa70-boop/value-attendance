@@ -57,7 +57,14 @@ export interface PushResult {
 }
 
 /** Push one notification to every live device of an employee. Never throws (push is best-effort). */
-export async function pushTo(q: Q, employeeId: string, m: { id: string; type: string; title: string; body: string; entityId?: string | null },
+/**
+ * The push payload contract (v1): v · id (the notification row) · type · entity (what kind of record) · entityId
+ * (which one). Strings only (FCM data). Additive: the current app reads id / type / entityId as before and ignores the
+ * rest; a future in-app router may use `entity` to open the record.
+ */
+export interface PushMessage { id: string; type: string; title: string; body: string; entity?: string | null; entityId?: string | null }
+
+export async function pushTo(q: Q, employeeId: string, m: PushMessage,
   only?: { sessionIds: string[] }): Promise<PushResult> {
   // [only]: just those signed-in phones (a phone of the account that is not being followed) — never the browser
   if (only) return { fcm: await fcmTo(q, employeeId, m, only.sessionIds), web: { devices: 0, sent: 0, failed: 0, removed: 0 } };
@@ -65,7 +72,7 @@ export async function pushTo(q: Q, employeeId: string, m: { id: string; type: st
   return { fcm, web };
 }
 
-async function fcmTo(q: Q, employeeId: string, m: { id: string; type: string; title: string; body: string; entityId?: string | null },
+async function fcmTo(q: Q, employeeId: string, m: PushMessage,
   sessionIds: string[] | null = null): Promise<PushResult['fcm']> {
   const out: PushResult['fcm'] = { devices: 0, sent: 0, failed: 0, removed: 0 };
   const a = sa();
@@ -83,11 +90,11 @@ async function fcmTo(q: Q, employeeId: string, m: { id: string; type: string; ti
         method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
         body: JSON.stringify({ message: RING_TYPES.has(m.type)
           // ring: data-only, so the app itself shows a full-screen ringing alert (even closed / locked)
-          ? { token, data: { id: m.id, type: m.type, entityId: m.entityId ?? '', title: m.title, body: m.body, ring: '1' },
+          ? { token, data: { v: '1', id: m.id, type: m.type, entity: m.entity ?? '', entityId: m.entityId ?? '', title: m.title, body: m.body, ring: '1' },
               android: { priority: 'HIGH', ttl: '600s' } }
           // normal notification: shown by the system with the default sound
           : { token, notification: { title: m.title, body: m.body },
-              data: { id: m.id, type: m.type, entityId: m.entityId ?? '' },
+              data: { v: '1', id: m.id, type: m.type, entity: m.entity ?? '', entityId: m.entityId ?? '' },
               android: { priority: 'HIGH', notification: { channel_id: 'general_channel', default_sound: true, default_vibrate_timings: true } } } }),
         signal: AbortSignal.timeout(5000),
       }).catch(() => null);

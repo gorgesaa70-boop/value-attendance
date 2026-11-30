@@ -64,27 +64,29 @@ test('timestamp manipulation: the client cannot set the server time; drift is fl
   assert.equal(new Date(e.used_time).toISOString(), '2026-03-10T12:00:00.000Z');
   assert.equal(new Date(e.device_time).toISOString(), '2026-03-10T12:30:00.000Z', 'the phone claim is kept as a claim');
   assert.ok(e.flags.includes('clock_drift'));
-  // offline punch sent 40 minutes late: the device time is used (existing rule), offline + late_arrival flagged
+  // offline punch sent 40 minutes late: refused (approved rule 2026-11-29 — no offline attendance), on record with
+  // offline + late_arrival flagged and no time given
   at('2026-03-10T08:50:00Z');
   const sm = await h.call(c.t.sm1, 'POST', '/attendance/check-in', { ...here, clientId: randomUUID(), offlineAt: '2026-03-10T08:10:00Z' });
-  assert.equal(sm.status, 201, JSON.stringify(sm.body));
+  assert.deepEqual([sm.status, sm.body.error?.details?.reason], [409, 'offline_not_allowed'], JSON.stringify(sm.body));
   const o = (await events(c.ids.sm1)).at(-1);
-  assert.deepEqual([o.offline, new Date(o.used_time).toISOString()], [true, '2026-03-10T08:10:00.000Z']);
+  assert.deepEqual([o.state, o.offline, o.used_time, o.refusal], ['refused', true, null, 'offline_not_allowed']);
   assert.ok(o.flags.includes('offline') && o.flags.includes('late_arrival'), JSON.stringify(o.flags));
-  // a future claim is refused (existing rule) and the refusal is on record
+  assert.equal((await h.db.query(`SELECT count(*)::int n FROM attendance WHERE employee_id = $1`, [c.ids.sm1])).rows[0].n, 0);
+  // a future claim is refused too, and the refusal is on record
   const f = await h.call(c.t.sm2, 'POST', '/attendance/check-in', { ...here, clientId: randomUUID(), offlineAt: '2026-03-10T10:00:00Z' });
-  assert.equal(f.status, 400);
+  assert.equal(f.status, 409);
   const fr = (await events(c.ids.sm2)).at(-1);
   assert.equal(fr.state, 'refused'); assert.equal(fr.used_time, null);
 });
 
-test('offline sync of yesterday stays refused (HR corrects) and is recorded; a refused punch may be sent again with its id', async () => {
+test('offline sync of yesterday is refused (HR corrects) and recorded; a refused punch may be sent again with its id while online', async () => {
   at('2026-03-11T09:00:00Z');
   const id = randomUUID();
   const y = await h.call(c.t.solo, 'POST', '/attendance/check-in', { ...here, clientId: id, offlineAt: '2026-03-10T08:00:00Z' });
-  assert.equal(y.status, 409); assert.equal(y.body.error.details.reason, 'offline_other_day');
+  assert.equal(y.status, 409); assert.equal(y.body.error.details.reason, 'offline_not_allowed');
   let ev = (await events(c.ids.solo)).at(-1);
-  assert.deepEqual([ev.state, ev.refusal], ['refused', 'offline_other_day']);
+  assert.deepEqual([ev.state, ev.refusal], ['refused', 'offline_not_allowed']);
   const now = await h.call(c.t.solo, 'POST', '/attendance/check-in', { ...here, clientId: id });
   assert.equal(now.status, 201, 'the same id after a refusal: allowed');
   ev = (await events(c.ids.solo)).at(-1);

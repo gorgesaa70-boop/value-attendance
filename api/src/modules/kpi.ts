@@ -2,8 +2,10 @@ import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
 import { forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, monthParam, num, obj, oneOf, reqStr, str, uuid, isUuid } from '../http/validate.ts';
-import { assertCanRead, audit, authenticate, has, isInTeam, readableIds, requirePerm, type Actor } from '../auth/context.ts';
+import { assertCanRead, audit, authenticate, has, isInTeam, isOwnerOrAdminOfficer, readableIds, requireOwnerOrAdminOfficer, requirePerm, type Actor } from '../auth/context.ts';
 import { addMonths, local } from '../lib/time.ts';
+import { AppError } from '../http/errors.ts';
+import { freshness, isClosed, isClosedForWrite, kpiPeriodsInstalled, periodState } from './kpi-periods.ts';
 
 const MEASURES = ['count', 'percent', 'amount_egp', 'score'] as const;
 
@@ -50,6 +52,7 @@ async function activeSetFor(q: Q, employeeId: string) {
 
 /** Snapshot the applicable set into result rows for a period (idempotent). Past snapshots are never touched. */
 export async function ensurePeriod(q: Q, employeeId: string, period: string) {
+  if (await isClosed(q, period)) return; // a closed month (proposed 100) gets no new snapshot rows
   const exists = await one(q, `SELECT 1 FROM kpi_results WHERE employee_id = $1 AND period = $2 LIMIT 1`, [employeeId, period]);
   if (exists) return;
   const set = await activeSetFor(q, employeeId);
@@ -75,6 +78,7 @@ export async function loadPeriod(q: Q, employeeId: string, period: string) {
  */
 export async function ensurePeriods(q: Q, employeeIds: string[], period: string) {
   if (!employeeIds.length) return;
+  if (await isClosed(q, period)) return; // a closed month (proposed 100) gets no new snapshot rows
   await q.query(`
     WITH missing AS (
       SELECT e.id, e.position_key, e.role_key, e.job_title FROM employees e
@@ -109,6 +113,28 @@ async function canEnter(q: Q, a: Actor, employeeId: string) {
   if (employeeId === a.id) return false;
   if (has(a, 'kpi.enter_all')) return true;
   return has(a, 'kpi.enter_team') && await isInTeam(q, a.id, employeeId);
+}
+
+/** a KPI set (or a new version replacing the active one for the same scope) — shared by POST /kpi/sets and template apply */
+async function createSet(q: Q, a: Actor, x: { scopeType: 'job_title' | 'employee' | 'position'; jobTitle: string | null; positionKey: string | null;
+  employeeId: string | null; name: string; items: { kpiId: string; weight: number; target: number }[] }, extra: Record<string, unknown> = {}) {
+  const { scopeType, jobTitle, positionKey, employeeId, name, items } = x;
+  if (!items.length || items.length > 20) throw invalid('items must list 1–20 KPIs', { field: 'items' });
+  if (new Set(items.map((i) => i.kpiId)).size !== items.length) throw invalid('A KPI appears twice', { field: 'items' });
+  const total = Math.round(items.reduce((t, i) => t + i.weight, 0) * 100) / 100;
+  if (total !== 100) throw invalid(`Weights must total 100% (currently ${total}%)`, { field: 'items', total });
+  const defs = await q.query(`SELECT id FROM kpi_definitions WHERE id = ANY($1::uuid[]) AND active`, [items.map((i) => i.kpiId)]);
+  if (defs.rowCount !== items.length) throw invalid('Every KPI must exist and be active', { field: 'items' });
+  if (employeeId && !(await one(q, `SELECT 1 FROM employees WHERE id = $1`, [employeeId]))) throw invalid('Employee not found', { field: 'employeeId' });
+  if (positionKey && !(await one(q, `SELECT 1 FROM roles WHERE key = $1 AND active`, [positionKey]))) throw invalid('Job position not found', { field: 'positionKey' });
+  const prev = await one(q, `SELECT * FROM kpi_sets WHERE active AND scope_type = $1
+                               AND (job_title = $2 OR employee_id = $3 OR position_key = $4) FOR UPDATE`, [scopeType, jobTitle, employeeId, positionKey]);
+  if (prev) await q.query(`UPDATE kpi_sets SET active = false, retired_at = now() WHERE id = $1`, [prev.id]);
+  const s = await one(q, `INSERT INTO kpi_sets (name, scope_type, job_title, employee_id, position_key, version, created_by)
+                          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [name, scopeType, jobTitle, employeeId, positionKey, (prev?.version ?? 0) + 1, a.id]);
+  for (const it of items) await q.query(`INSERT INTO kpi_set_items (set_id, kpi_id, weight, target) VALUES ($1,$2,$3,$4)`, [s.id, it.kpiId, it.weight, it.target]);
+  await audit(q, a.id, prev ? 'kpi.set_new_version' : 'kpi.set_create', 'kpi_set', s.id, prev ? { previous: prev.id } : undefined, { name, scopeType, jobTitle, employeeId, positionKey, items, ...extra });
+  return s;
 }
 
 export const kpiModule: Module = (r, { db, clock }) => {
@@ -175,23 +201,7 @@ export const kpiModule: Module = (r, { db, clock }) => {
       const o = obj(it);
       return { kpiId: uuid(o, 'kpiId')!, weight: num(o, 'weight', { min: 0.01, max: 100 })!, target: num(o, 'target', { min: 0.01, max: 1e12 })!, i };
     });
-    if (new Set(items.map((x: any) => x.kpiId)).size !== items.length) throw invalid('A KPI appears twice', { field: 'items' });
-    const total = Math.round(items.reduce((s: number, x: any) => s + x.weight, 0) * 100) / 100;
-    if (total !== 100) throw invalid(`Weights must total 100% (currently ${total}%)`, { field: 'items', total });
-    const set = await db.tx(async (q) => {
-      const defs = await q.query(`SELECT id FROM kpi_definitions WHERE id = ANY($1::uuid[]) AND active`, [items.map((x: any) => x.kpiId)]);
-      if (defs.rowCount !== items.length) throw invalid('Every KPI must exist and be active', { field: 'items' });
-      if (employeeId && !(await one(q, `SELECT 1 FROM employees WHERE id = $1`, [employeeId]))) throw invalid('Employee not found', { field: 'employeeId' });
-      if (positionKey && !(await one(q, `SELECT 1 FROM roles WHERE key = $1 AND active`, [positionKey]))) throw invalid('Job position not found', { field: 'positionKey' });
-      const prev = await one(q, `SELECT * FROM kpi_sets WHERE active AND scope_type = $1
-                                   AND (job_title = $2 OR employee_id = $3 OR position_key = $4) FOR UPDATE`, [scopeType, jobTitle, employeeId, positionKey]);
-      if (prev) await q.query(`UPDATE kpi_sets SET active = false, retired_at = now() WHERE id = $1`, [prev.id]);
-      const s = await one(q, `INSERT INTO kpi_sets (name, scope_type, job_title, employee_id, position_key, version, created_by)
-                              VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [name, scopeType, jobTitle, employeeId, positionKey, (prev?.version ?? 0) + 1, a.id]);
-      for (const it of items) await q.query(`INSERT INTO kpi_set_items (set_id, kpi_id, weight, target) VALUES ($1,$2,$3,$4)`, [s.id, it.kpiId, it.weight, it.target]);
-      await audit(q, a.id, prev ? 'kpi.set_new_version' : 'kpi.set_create', 'kpi_set', s.id, prev ? { previous: prev.id } : undefined, { name, scopeType, jobTitle, employeeId, positionKey, items });
-      return s;
-    });
+    const set = await db.tx((q) => createSet(q, a, { scopeType, jobTitle, positionKey, employeeId, name, items }));
     return ok({ set }, 201);
   });
 
@@ -221,7 +231,9 @@ export const kpiModule: Module = (r, { db, clock }) => {
     }
     return ok({ period, current: cur, previous: { period: addMonths(period, -1), weightedScore: prev.weightedScore, status: prev.status },
       change: cur.weightedScore !== null && prev.weightedScore !== null ? Math.round((cur.weightedScore - prev.weightedScore) * 100) / 100 : null,
-      trend, canEnter: await canEnter(db, a, req.params.id) });
+      trend, canEnter: await canEnter(db, a, req.params.id),
+      // proposed 100: is the month frozen, and when were its automatic values last calculated
+      periodState: await periodState(db, period), freshness: await freshness(db, period, [req.params.id]) });
   });
 
   r.put('/kpi/results/:id', async (req) => {
@@ -238,6 +250,8 @@ export const kpiModule: Module = (r, { db, clock }) => {
         await assertCanRead(q, a, row.employee_id, 'kpi');
         throw forbidden();
       }
+      const rp = typeof row.period === 'string' ? row.period : local(row.period).date.slice(0, 7) + '-01';
+      if (await isClosedForWrite(q, rp)) throw new AppError('conflict', 'الشهر ده اتقفل — لازم يتفتح الأول عشان يتعدل', { reason: 'period_closed' });
       await q.query(`UPDATE kpi_results SET actual = $2, state = $3, entered_by = $4, source = 'manual', calculated_at = NULL, updated_at = now() WHERE id = $1`, [row.id, actual, state, a.id]);
       await audit(q, a.id, 'kpi.result_update', 'kpi_result', row.id, { actual: row.actual, state: row.state }, { actual, state });
     });
@@ -263,6 +277,114 @@ export const kpiModule: Module = (r, { db, clock }) => {
       const s = all.get(e.id)!;
       out.push({ employee: e, status: s.status, weightedScore: s.weightedScore, belowTarget: s.belowTarget, kpiCount: s.items.length });
     }
-    return ok({ period, employees: out });
+    return ok({ period, employees: out, periodState: await periodState(db, period), freshness: await freshness(db, period, empIds) });
+  });
+
+  // ---------------------------------------------------------------- monthly closing (proposed 100)
+  const monthOf = (v: string | undefined) => monthParam(v ?? null);
+  r.get('/kpi/periods', async (req) => {
+    const a = await authenticate(db, req);
+    // canManage: the server's own answer (owner / administrative officer by role key) — the app shows the close /
+    // reopen controls from it, never from a role label; those two may read the list too (they are the ones who act)
+    const canManage = await isOwnerOrAdminOfficer(db, a);
+    if (!canManage) requirePerm(a, 'kpi.config', 'kpi.read_all', 'kpi.read_team');
+    if (!(await kpiPeriodsInstalled(db))) return ok({ installed: false, canManage, periods: [] });
+    const rows = await db.query(`
+      SELECT p.period::text AS period, p.status, p.closed_at, c.full_name AS closed_by_name,
+             (SELECT json_agg(json_build_object('action', x.action, 'at', x.at, 'by', COALESCE(b.full_name, x.by_name), 'reason', x.reason) ORDER BY x.at)
+                FROM kpi_period_events x LEFT JOIN employees b ON b.id = x.by_id WHERE x.period = p.period) AS history
+        FROM kpi_periods p LEFT JOIN employees c ON c.id = p.closed_by ORDER BY p.period DESC LIMIT 36`);
+    return ok({ installed: true, canManage, periods: rows.rows });
+  });
+  r.post('/kpi/periods/:month/close', async (req) => {
+    // approved 2026-11-29: only the owner or the administrative officer (by role key) — kpi.config is not enough
+    const a = await authenticate(db, req); await requireOwnerOrAdminOfficer(db, a);
+    const period = monthOf(req.params.month);
+    if (!(await kpiPeriodsInstalled(db))) throw new AppError('conflict', 'KPI month closing needs migration 100', { reason: 'migration_pending' });
+    if (period >= currentPeriod()) throw new AppError('conflict', 'مينفعش يتقفل الشهر الجاري أو شهر جاي — يتقفل بعد ما يخلص', { reason: 'period_not_over' });
+    const { runAutoKpis } = await import('./marketing.ts');
+    // one transaction holding the month's row lock: a racing close / reopen waits, then sees the new state — exactly one
+    // close event and one audit entry, never two contradictory ones
+    const last = await db.tx(async (q) => {
+      await q.query(`INSERT INTO kpi_periods (period, status, updated_at) VALUES ($1::date, 'open', $2) ON CONFLICT (period) DO NOTHING`, [period, clock()]);
+      const cur = await one(q, `SELECT status FROM kpi_periods WHERE period = $1::date FOR UPDATE`, [period]);
+      if (cur.status === 'closed') throw new AppError('conflict', 'الشهر ده مقفول بالفعل', { reason: 'period_closed' });
+      // the owner-approved calculators run one last time (under the lock), then the month is frozen
+      const run = await runAutoKpis(q, period, clock());
+      await q.query(`UPDATE kpi_periods SET status = 'closed', closed_at = $2, closed_by = $3, updated_at = $2 WHERE period = $1::date`, [period, clock(), a.id]);
+      await q.query(`INSERT INTO kpi_period_events (period, action, by_id, at) VALUES ($1::date, 'close', $2, $3)`, [period, a.id, clock()]);
+      await audit(q, a.id, 'kpi.period_close', 'kpi_period', null, undefined, { period, lastRun: run });
+      return run;
+    });
+    return ok({ period, status: 'closed', lastRun: last });
+  });
+  r.post('/kpi/periods/:month/reopen', async (req) => {
+    const a = await authenticate(db, req); await requireOwnerOrAdminOfficer(db, a);
+    const period = monthOf(req.params.month);
+    const b = obj(req.body ?? {});
+    const reason = reqStr(b, 'reason', { min: 5, max: 500 });
+    if (!(await kpiPeriodsInstalled(db))) throw new AppError('conflict', 'KPI month closing needs migration 100', { reason: 'migration_pending' });
+    await db.tx(async (q) => {
+      const cur = await one(q, `SELECT status FROM kpi_periods WHERE period = $1::date FOR UPDATE`, [period]);
+      if (cur?.status !== 'closed') throw new AppError('conflict', 'الشهر ده مش مقفول', { reason: 'period_open' });
+      await q.query(`UPDATE kpi_periods SET status = 'open', updated_at = $2 WHERE period = $1::date`, [period, clock()]);
+      await q.query(`INSERT INTO kpi_period_events (period, action, by_id, at, reason) VALUES ($1::date, 'reopen', $2, $3, $4)`, [period, a.id, clock(), reason]);
+      await audit(q, a.id, 'kpi.period_reopen', 'kpi_period', null, { status: 'closed' }, { period, status: 'open', reason });
+    });
+    return ok({ period, status: 'open' });
+  });
+
+  // ---------------------------------------------------------------- role templates (proposed 100) — drafts, never auto-applied
+  r.get('/kpi/templates', async (req) => {
+    const a = await authenticate(db, req); requirePerm(a, 'kpi.config');
+    const t = await one(db, `SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'kpi_templates'`);
+    if (!t) return ok({ installed: false, templates: [] });
+    const rows = await db.query(`
+      SELECT t.id, t.role_key, r.name_ar AS role_name, t.name, t.note, t.applied_at, t.applied_set_id,
+             json_agg(json_build_object('kpiId', d.id, 'key', d.key, 'nameAr', d.name_ar, 'measurementType', d.measurement_type,
+               'active', d.active, 'suggestedCalc', i.suggested_calc, 'calcSource', d.calc_source, 'calcApproved', d.calc_approved_at IS NOT NULL)
+               ORDER BY i.sort) AS items
+        FROM kpi_templates t JOIN roles r ON r.key = t.role_key JOIN kpi_template_items i ON i.template_id = t.id
+        JOIN kpi_definitions d ON d.id = i.kpi_id GROUP BY t.id, r.name_ar ORDER BY t.role_key, t.name`);
+    return ok({ installed: true, templates: rows.rows });
+  });
+  /**
+   * Apply a template to its job position: the person gives every weight and target (none are invented here); only KPIs
+   * of the template may be used; the usual set rules apply (weights total 100, a new version replaces the active set,
+   * past months keep their snapshots). No KPI's activation is changed (an inactive one is refused, named), and no
+   * calculator is mapped or approved.
+   */
+  r.post('/kpi/templates/:id/apply', async (req) => {
+    const a = await authenticate(db, req); requirePerm(a, 'kpi.config');
+    if (!isUuid(req.params.id)) throw notFound();
+    const b = obj(req.body);
+    if (!Array.isArray(b.items) || !b.items.length || b.items.length > 20) throw invalid('items must list 1–20 KPIs', { field: 'items' });
+    const items = b.items.map((it: any) => {
+      const o = obj(it);
+      return { kpiId: uuid(o, 'kpiId')!, weight: num(o, 'weight', { min: 0.01, max: 100 })!, target: num(o, 'target', { min: 0.01, max: 1e12 })! };
+    });
+    // the set rules are checked before anything else, so a wrong weight is answered as such
+    const total = Math.round(items.reduce((x: number, i: { weight: number }) => x + i.weight, 0) * 100) / 100;
+    if (total !== 100) throw invalid(`Weights must total 100% (currently ${total}%)`, { field: 'items', total });
+    const set = await db.tx(async (q) => {
+      const t = await one(q, `SELECT * FROM kpi_templates WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!t) throw notFound();
+      const allowed = new Set((await q.query(`SELECT kpi_id FROM kpi_template_items WHERE template_id = $1`, [t.id])).rows.map((x) => x.kpi_id));
+      if (items.some((i: { kpiId: string }) => !allowed.has(i.kpiId))) throw invalid('Only KPIs of this template can be used', { field: 'items' });
+      // approved 2026-11-29 («preserve_inactive»): applying a template never changes any KPI's activation. A KPI that is
+      // still inactive cannot be part of the set (the set rules need active KPIs): it is named, and stays inactive until
+      // someone activates it through the normal definition screen.
+      const inactive = (await q.query(`SELECT key, name_ar FROM kpi_definitions WHERE id = ANY($1::uuid[]) AND NOT active ORDER BY name_ar`,
+        [items.map((i: { kpiId: string }) => i.kpiId)])).rows;
+      if (inactive.length) {
+        throw new AppError('unprocessable', `مؤشرات غير مفعّلة: ${inactive.map((x) => x.name_ar).join('، ')} — فعّلها الأول من شاشة المؤشرات أو شيلها من القائمة`,
+          { reason: 'kpi_inactive', keys: inactive.map((x) => x.key) });
+      }
+      const s = await createSet(q, a, { scopeType: 'position', jobTitle: null, positionKey: t.role_key, employeeId: null,
+        name: str(b, 'name', { optional: true, min: 2, max: 80 }) ?? t.name, items }, { template: t.id });
+      await q.query(`UPDATE kpi_templates SET applied_at = now(), applied_by = $2, applied_set_id = $3 WHERE id = $1`, [t.id, a.id, s.id]);
+      return s;
+    });
+    return ok({ set }, 201);
   });
 };

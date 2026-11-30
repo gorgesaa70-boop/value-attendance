@@ -1,3 +1,4 @@
+import { dayBoard, rangeBoard } from './attendance-day.ts';
 import { ok, type Module } from '../ctx.ts';
 import { sweep } from './tracking.ts';
 import { one } from '../db.ts';
@@ -12,7 +13,7 @@ import { overall } from './evaluations.ts';
 export const dashboardModule: Module = (r, { db, clock }) => {
   /**
    * Admin home: company (or own team) totals for today and this month, shaped like the
-   * employee home boxes. Late = checked in after schedule start + grace (Cairo time).
+   * employee home boxes. Late / absent / on leave: attendance-day.ts — the monthly report's own calculation.
    */
   r.get('/dashboard/overview', async (req) => {
     const a = await authenticate(db, req);
@@ -22,12 +23,10 @@ export const dashboardModule: Module = (r, { db, clock }) => {
     const period = l.date.slice(0, 7) + '-01';
     const ids = await readableIds(db, a, 'attendance');
     const scope = ids ? ids.filter((x) => x !== a.id) : null;
-    const lateExpr = `((at.check_in_at AT TIME ZONE 'Africa/Cairo')::time > at.schedule_start + make_interval(mins => at.late_grace_minutes))`;
-    const lateMin = `GREATEST(0, EXTRACT(EPOCH FROM ((at.check_in_at AT TIME ZONE 'Africa/Cairo')::time - at.schedule_start)) / 60)`;
     const t = await one(db, `
       SELECT count(*) FILTER (WHERE e.status = 'active' AND NOT e.attendance_exempt)::int AS active,
              count(at.id)::int AS present,
-             count(at.id) FILTER (WHERE ${lateExpr})::int AS late,
+             0 AS late, -- set below from the shared classification
              count(at.id) FILTER (WHERE at.check_out_at IS NOT NULL)::int AS checked_out,
              count(*) FILTER (WHERE e.status = 'active' AND NOT e.attendance_exempt AND at.id IS NULL AND ab.id IS NOT NULL)::int AS on_leave,
              COALESCE(sum(EXTRACT(EPOCH FROM (COALESCE(at.check_out_at, now()) - at.check_in_at)) / 60)
@@ -46,8 +45,7 @@ export const dashboardModule: Module = (r, { db, clock }) => {
     const holiday = await one(db, `SELECT name FROM holidays WHERE day = $1`, [l.date]);
     const m = await one(db, `
       SELECT count(at.id)::int AS attendance_days,
-             count(at.id) FILTER (WHERE ${lateExpr})::int AS late_days,
-             COALESCE(sum(${lateMin}) FILTER (WHERE ${lateExpr}), 0)::int AS late_minutes
+             0 AS late_days, 0 AS late_minutes -- set below from the shared classification
         FROM attendance at JOIN employees e ON e.id = at.employee_id
        WHERE at.work_date >= $1 AND at.work_date <= $2 AND NOT e.attendance_exempt
          AND ($3::uuid[] IS NULL OR at.employee_id = ANY($3::uuid[]))`, [period, l.date, scope]);
@@ -60,12 +58,22 @@ export const dashboardModule: Module = (r, { db, clock }) => {
          AND ($2::uuid[] IS NULL OR employee_id = ANY($2::uuid[]))`, [period, scope]);
     const pend = await one(db, `SELECT count(*)::int AS n FROM requests WHERE status IN ('pending_manager','pending_hr')
          AND ($1::uuid[] IS NULL OR employee_id = ANY($1::uuid[]))`, [scope]);
-    const absentToday = holiday ? 0 : Math.max(0, t.active - t.present - t.on_leave);
+    // late / absent / on leave today: the one shared definition (attendance-day.ts = the monthly report's calculation)
+    const day = await dayBoard(db, l.date, l.date, scope);
+    t.late = day.counts.late;
+    t.present = day.counts.present;
+    // the month's late days / minutes: the same classification for every day of the month (attendance-day.ts)
+    const monthRows = await rangeBoard(db, period, l.date, l.date, scope);
+    m.late_days = monthRows.filter((x) => x.status === 'late').length;
+    m.late_minutes = monthRows.reduce((s2, x) => s2 + (x.status === 'late' ? x.lateMinutes : 0), 0);
+    m.absent_days = monthRows.filter((x) => x.status === 'absent').length;
+    t.on_leave = day.counts.onLeave;
+    const absentToday = day.counts.absent;
     return ok({
       date: l.date, scope: ids ? 'team' : 'company', holiday: holiday?.name ?? null,
       today: { employees: t.active, present: t.present, late: t.late, absent: absentToday, onLeave: t.on_leave,
         checkedOut: t.checked_out, outNow: out.n, pendingOutings: pendingOut.n, workMinutes: t.work_minutes },
-      month: { attendanceDays: m.attendance_days, lateDays: m.late_days, lateMinutes: m.late_minutes,
+      month: { attendanceDays: m.attendance_days, lateDays: m.late_days, lateMinutes: m.late_minutes, absentDays: m.absent_days,
         leaveDays: lv.leave_days, sickDays: lv.sick_days, unpaidDays: lv.unpaid_days },
       pendingRequests: pend.n,
     });

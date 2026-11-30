@@ -1,0 +1,25 @@
+{
+  "_note": "Shared test vectors for api/src/lib/geo.ts and app/lib/core/geo.dart. Coordinates are a synthetic square (~40 m x 40 m) used only for tests — not the office.",
+  "square": [
+    { "lat": 30.0000, "lng": 31.0000 },
+    { "lat": 30.0000, "lng": 31.000416 },
+    { "lat": 30.00036, "lng": 31.000416 },
+    { "lat": 30.00036, "lng": 31.0000 }
+  ],
+  "points": [
+    { "name": "centre", "lat": 30.00018, "lng": 31.000208, "expect": "inside" },
+    { "name": "near inner edge", "lat": 30.00001, "lng": 31.000208, "expect": "inside" },
+    { "name": "on south edge", "lat": 30.0000, "lng": 31.000208, "expect": "boundary" },
+    { "name": "on a vertex", "lat": 30.0000, "lng": 31.0000, "expect": "boundary" },
+    { "name": "just south (≈5.6 m)", "lat": 29.99995, "lng": 31.000208, "expect": "outside" },
+    { "name": "far east (≈ 400 m)", "lat": 30.00018, "lng": 31.0046, "expect": "outside" }
+  ],
+  "invalid": [
+    { "name": "two points", "reason": "polygon_too_few", "polygon": [ { "lat": 30, "lng": 31 }, { "lat": 30.0001, "lng": 31 } ] },
+    { "name": "bow-tie", "reason": "polygon_self_intersecting", "polygon": [ { "lat": 30, "lng": 31 }, { "lat": 30.0003, "lng": 31.0003 }, { "lat": 30, "lng": 31.0003 }, { "lat": 30.0003, "lng": 31 } ] },
+    { "name": "repeated point", "reason": "polygon_duplicate_point", "polygon": [ { "lat": 30, "lng": 31 }, { "lat": 30.0003, "lng": 31 }, { "lat": 30.0003, "lng": 31 }, { "lat": 30, "lng": 31.0003 } ] },
+    { "name": "collinear (no area)", "reason": "polygon_too_small", "polygon": [ { "lat": 30, "lng": 31 }, { "lat": 30.0001, "lng": 31 }, { "lat": 30.0002, "lng": 31 } ] },
+    { "name": "bad latitude", "reason": "polygon_bad_point", "polygon": [ { "lat": 95, "lng": 31 }, { "lat": 30.0001, "lng": 31 }, { "lat": 30.0002, "lng": 31.0002 } ] },
+    { "name": "not a list", "reason": "polygon_not_list", "polygon": { "lat": 30, "lng": 31 } }
+  ]
+}

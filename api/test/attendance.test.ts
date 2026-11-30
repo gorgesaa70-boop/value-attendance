@@ -132,19 +132,24 @@ test('weekly rest rule (a switch): absent the day before AND after the rest → 
   assert.equal(off.summary.unapprovedAbsenceDays, before.summary.unapprovedAbsenceDays);
 });
 
-test('offline punches: device time within 48 h is accepted and flagged; older or future is refused', async () => {
+// approved rule 2026-11-29: an attendance step registered with no internet is never accepted, now or later
+test('offline punches: refused (recent, old or future alike); nothing is recorded; registering again online works', async () => {
   const t0 = h.now.value;
   try {
     h.now.value = new Date('2026-03-20T12:00:00Z');
     // phone checked in at 08:05 Cairo (06:05Z) without internet, sent at 14:00 Cairo
     const r = await h.call(c.t.e3, 'POST', '/attendance/check-in', { offlineAt: '2026-03-20T06:05:00Z' });
-    assert.equal(r.status, 201, JSON.stringify(r.body));
-    assert.equal(r.body.attendance.checkInOffline, true);
-    assert.equal(new Date(r.body.attendance.checkIn).toISOString(), '2026-03-20T06:05:00.000Z');
+    assert.deepEqual([r.status, r.body.error?.details?.reason], [409, 'offline_not_allowed'], JSON.stringify(r.body));
+    assert.match(r.body.error.message, /من غير نت/);
+    assert.equal((await h.call(c.t.e3, 'GET', '/attendance/today')).body.attendance, null, 'no attendance shown');
+    for (const at of ['2026-03-17T06:00:00Z', '2026-03-20T13:00:00Z']) {
+      assert.equal((await h.call(c.t.e2, 'POST', '/attendance/check-in', { offlineAt: at })).status, 409, at);
+    }
+    const again = await h.call(c.t.e3, 'POST', '/attendance/check-in', {});
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+    assert.equal(again.body.attendance.checkInOffline, false);
+    assert.equal(new Date(again.body.attendance.checkIn).toISOString(), '2026-03-20T12:00:00.000Z', 'the server time');
     const out = await h.call(c.t.e3, 'POST', '/attendance/check-out', { offlineAt: '2026-03-20T11:30:00Z' });
-    assert.equal(out.status, 200);
-    assert.equal(out.body.attendance.checkOutOffline, true);
-    assert.equal((await h.call(c.t.e2, 'POST', '/attendance/check-in', { offlineAt: '2026-03-17T06:00:00Z' })).status, 400, 'older than 48 h');
-    assert.equal((await h.call(c.t.e2, 'POST', '/attendance/check-in', { offlineAt: '2026-03-20T13:00:00Z' })).status, 400, 'future');
+    assert.equal(out.status, 409, 'an offline check-out is refused too');
   } finally { h.now.value = t0; }
 });

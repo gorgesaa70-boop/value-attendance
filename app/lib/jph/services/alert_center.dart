@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../pages/notifications/notifications_page.dart';
 import '../widgets/outing_dialogs.dart';
 import 'api_service.dart';
+import '../../core/api.dart';
 import 'jph_bridge.dart';
 import 'notification_service.dart';
 import '../../core/push.dart';
@@ -276,8 +277,26 @@ class AlertCenter with WidgetsBindingObserver {
   /// Send what was recorded with no internet; tell the user what went through or was refused.
   Future<void> _flushOffline() async {
     final r = await JphBridge.api.flushQueue();
+    final held = ApiClient.lastHeld;
     final ctx = _nav?.currentContext;
     if (ctx == null || !ctx.mounted) return;
+    if (held.isNotEmpty) {
+      // attendance saved with no internet by an older version: never sent later — the person registers again now
+      await showDialog<void>(
+        context: ctx,
+        builder: (d) => GlassAlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: const Text('تسجيل حضور من غير نت مااتبعتش'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('الحضور والانصراف لازم يتسجلوا وإنت متصل بالنت. اللي اتسجل على الموبايل من غير نت مش بيتحسب — سجّل تاني دلوقتي.'),
+            const SizedBox(height: 8),
+            for (final h in held) Text('• ${h['label'] ?? 'تسجيل حضور'} — ${_heldTime(h['body'])}'),
+          ]),
+          actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('تمام'))],
+        ),
+      );
+      if (!ctx.mounted) return;
+    }
     if (r.failed.isNotEmpty) {
       await showDialog<void>(
         context: ctx,
@@ -297,6 +316,15 @@ class AlertCenter with WidgetsBindingObserver {
       ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(const SnackBar(
           content: Text('النت رجع ✅ — اتبعت كل اللي اتسجل وإنت أوفلاين'), backgroundColor: Ar.green));
     }
+  }
+
+  /// the time an attendance step was saved on the phone (its offlineAt), as HH:MM local, for the held-items dialog
+  static String _heldTime(Object? body) {
+    final v = body is Map ? body['offlineAt'] : null;
+    final t = v is String ? DateTime.tryParse(v)?.toLocal() : null;
+    if (t == null) return 'وقت غير معروف';
+    String two(int x) => x.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
   }
 
   Future<void> _ring() async {

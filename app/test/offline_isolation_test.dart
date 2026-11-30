@@ -170,18 +170,18 @@ void main() {
       expect(jsonEncode(await s2.api.get('/payouts')), isNot(contains('9999')));
     });
 
-    test('QUEUE: A\'s queued check-out is never sent as B; it is sent when A signs in again (was: LEAK)', () async {
+    test('QUEUE: A\'s queued request is never sent as B; it is sent when A signs in again (was: LEAK)', () async {
       final (srv, session) = await start();
       await session.login('A', 'pw');
       srv.offline = true;
-      expect((await session.api.postOrQueue('/attendance/check-out', {'lat': 30.0, 'lng': 31.0}, label: 'x'))['queued'], true);
+      expect((await session.api.postOrQueue('/requests', {'type': 'x'}, label: 'x'))['queued'], true);
       expect(ApiClient.pending.value, 1);
       srv.offline = false;
       await expire(srv, session);
       await session.login('B', 'pw');
       final r = await session.api.flushQueue();
       expect(r.sent, 0);
-      expect(srv.writes.where((w) => w.startsWith('B|/attendance/check-out')), isEmpty, reason: 'not recorded as B');
+      expect(srv.writes.where((w) => w.startsWith('B|/requests')), isEmpty, reason: 'not recorded as B');
       expect(ApiClient.pending.value, 0, reason: 'B is not shown A\'s pending count');
       expect((await _queue()).single['owner'], 'A', reason: 'kept for A');
       await session.logout(); // B signs out: A's action is not B's to drop
@@ -189,8 +189,40 @@ void main() {
       await session.login('A', 'pw'); // new token for A
       final r2 = await session.api.flushQueue();
       expect(r2.sent, 1);
-      expect(srv.writes.last, 'A|/attendance/check-out');
+      expect(srv.writes.last, 'A|/requests');
       expect(await _queue(), isEmpty);
+    });
+
+    // approved rule 2026-11-29: an attendance step is sent now or not at all
+    test('NO OFFLINE PUNCH: with no internet a punch is not queued — the caller gets the network error', () async {
+      final (srv, session) = await start();
+      await session.login('A', 'pw');
+      srv.offline = true;
+      for (final path in ['/attendance/check-in', '/attendance/check-out', '/outings/return']) {
+        await expectLater(session.api.postOrQueue(path, {'lat': 30.0, 'lng': 31.0}, label: 'x'),
+            throwsA(isA<ApiException>().having((e) => e.isNetwork, 'isNetwork', isTrue)));
+      }
+      expect(await _queue(), isEmpty);
+      expect(ApiClient.pending.value, 0);
+    });
+
+    test('HELD: a punch queued by an older version is never sent; it is kept unchanged on the held list, also at sign-out', () async {
+      final old = {'path': '/attendance/check-in', 'body': {'lat': 30.0, 'lng': 31.0, 'offlineAt': '2026-11-20T06:00:00Z'},
+        'label': 'تسجيل حضور', 'at': '2026-11-20T08:00:00', 'owner': 'A'};
+      final untagged = {'path': '/attendance/check-out', 'body': {}, 'label': 'x'};
+      SharedPreferences.setMockInitialValues({'offline_queue': jsonEncode([old, untagged])});
+      final (srv, session) = await start();
+      await session.login('A', 'pw');
+      final r = await session.api.flushQueue();
+      expect(r.sent, 0);
+      expect(srv.writes.where((w) => w.contains('/attendance/')), isEmpty, reason: 'never replayed as attendance');
+      expect(ApiClient.lastHeld.single['owner'], 'A');
+      Future<List<Map<String, dynamic>>> held() async =>
+          ((jsonDecode((await _prefs()).getString('offline_attendance_held') ?? '[]') as List).cast<Map>().map((m) => m.cast<String, dynamic>())).toList();
+      expect(jsonEncode((await held()).single['item']), jsonEncode(old), reason: 'kept exactly as it was saved');
+      await session.logout();
+      expect(await _queue(), isEmpty);
+      expect((await held()).length, 2, reason: 'the untagged one is kept too — nothing deleted');
     });
 
     test('QUEUE: action queued before the person is known is tied to its session token', () async {
@@ -209,7 +241,7 @@ void main() {
     });
 
     test('QUEUE: an old untagged action (previous app version) is never sent as anyone and is dropped at sign-out', () async {
-      SharedPreferences.setMockInitialValues({'offline_queue': jsonEncode([{'path': '/attendance/check-out', 'body': {}, 'label': 'x'}])});
+      SharedPreferences.setMockInitialValues({'offline_queue': jsonEncode([{'path': '/requests', 'body': {}, 'label': 'x'}])});
       final (srv, session) = await start();
       await session.login('B', 'pw');
       expect((await session.api.flushQueue()).sent, 0);
@@ -218,35 +250,29 @@ void main() {
       expect(await _queue(), isEmpty);
     });
 
-    test('OFFLINE PUNCH: A\'s offline check-in does not turn B\'s check-in into a check-out (was: LEAK)', () async {
+    test('NO OFFLINE PUNCH: a check-in with no internet fails with the Arabic message; nothing is saved or shown as done', () async {
       final (srv, session) = await start();
       await session.login('A', 'pw');
       await session.api.get('/attendance/today');
       srv.offline = true;
       final a = await ApiService.post({'action': 'checkin', 'location': '30,31,10'});
-      expect('${a['message']}', contains('📴'));
+      expect(a['success'], false);
+      expect('${a['message']}', contains('مفيش نت'));
+      expect(await _queue(), isEmpty);
+      expect((await _prefs()).getKeys().where((k) => k.startsWith('offline_punch')), isEmpty);
       srv.offline = false;
-      await expire(srv, session);
-      await session.login('B', 'pw');
-      await session.api.get('/attendance/today'); // B's own (empty) day, kept for offline
-      srv.offline = true;
-      await ApiService.post({'action': 'checkin', 'location': '30,31,10'});
-      final bItems = (await _queue()).where((i) => i['owner'] == 'B').map((i) => i['path']).toList();
-      expect(bItems, ['/attendance/check-in'], reason: 'B checks in (before the fix this became a check-out)');
-      final keys = (await _prefs()).getKeys();
-      expect(keys, containsAll(['offline_punch:A', 'offline_punch:B']));
-      expect(keys, isNot(contains('offline_punch')));
+      expect(srv.writes.where((w) => w.contains('/attendance/check-in')), isEmpty);
     });
 
-    test('OFFLINE PUNCH: an old untagged punch is not shown to whoever signs in', () async {
-      SharedPreferences.setMockInitialValues({'offline_punch': jsonEncode({'date': _today(), 'in': '2026-11-22T06:00:00Z'})});
+    test('OFFLINE PUNCH: an old saved punch (previous version) is not shown to anyone and is left untouched', () async {
+      final saved = jsonEncode({'date': _today(), 'in': '2026-11-22T06:00:00Z'});
+      SharedPreferences.setMockInitialValues({'offline_punch': saved, 'offline_punch:B': saved});
       final (srv, session) = await start();
       await session.login('B', 'pw');
-      await session.api.get('/attendance/today');
-      srv.offline = true;
-      await ApiService.post({'action': 'checkin', 'location': '30,31,10'});
-      expect((await _queue()).map((i) => i['path']), ['/attendance/check-in']);
-      expect((await _prefs()).containsKey('offline_punch'), isFalse);
+      final today = await ApiService.post({'action': 'dashboard_today'});
+      expect(jsonEncode(today), isNot(contains('2026-11-22T06:00:00Z')), reason: 'never displayed as a recorded check-in');
+      final p = await _prefs();
+      expect([p.getString('offline_punch'), p.getString('offline_punch:B')], [saved, saved]);
     });
 
     test('BACKGROUND PINGS: points kept offline are sent only with the session that recorded them', () {
