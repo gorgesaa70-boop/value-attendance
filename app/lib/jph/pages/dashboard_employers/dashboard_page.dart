@@ -42,6 +42,7 @@ import '../../widgets/performance_avatar.dart';
 import '../../widgets/app_nav.dart';
 import '../../widgets/payouts_widgets.dart';
 import '../../widgets/glass_ui.dart';
+import '../../widgets/location_gate.dart';
 import '../../widgets/logo_orbit.dart';
 import '../../widgets/windows_attendance_card.dart';
 import '../../widgets/presence_box.dart';
@@ -697,6 +698,11 @@ class _DashboardPageState extends State<DashboardPage>
       _cameraInUse = true;
       try {
         Map<String, dynamic> res;
+        // the location check first (several readings, settled, judged against the office — LocationGate)
+        if (!PlatformInfo.isWindows) {
+          final gate = await LocationGate.run(currentContext);
+          if (!gate.go || !mounted) return;
+        }
         if (sheetData['selfieRequired'] == true) {
           final capture = await _cameraService.captureWithLocation(currentContext);
           if (!mounted) return;

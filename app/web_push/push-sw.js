@@ -20,11 +20,20 @@ self.addEventListener('push', (e) => {
   }));
 });
 
+// a tap opens what the notification is about: an open app gets «type|entityId» as a message, a closed one is opened
+// with ?va-open=type|entityId (va-push.js hands it to the app)
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
+  const d = e.notification.data || {};
+  const open = (d.type || '') + '|' + (d.entityId || '');
   const app = new URL('../', self.registration.scope).href; // /valunivo/
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => {
-    for (const w of ws) if (w.url.startsWith(app) && 'focus' in w) return w.focus();
-    return self.clients.openWindow(app);
+    for (const w of ws) {
+      if (w.url.startsWith(app) && 'focus' in w) {
+        if (d.type) w.postMessage({ vaOpen: open });
+        return w.focus();
+      }
+    }
+    return self.clients.openWindow(d.type ? app + '?va-open=' + encodeURIComponent(open) : app);
   }));
 });
