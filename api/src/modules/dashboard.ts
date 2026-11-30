@@ -4,7 +4,7 @@ import { sweep } from './tracking.ts';
 import { one } from '../db.ts';
 import { forbidden } from '../http/errors.ts';
 import { authenticate, has, notSettled, readableIds, teamMemberIds } from '../auth/context.ts';
-import { local } from '../lib/time.ts';
+import { local, nowKey } from '../lib/time.ts';
 import { computeMonth } from './attendance-calc.ts';
 import { ensurePeriod, ensurePeriods, loadPeriod, loadPeriods } from './kpi.ts';
 import { overall } from './evaluations.ts';
@@ -59,11 +59,11 @@ export const dashboardModule: Module = (r, { db, clock }) => {
     const pend = await one(db, `SELECT count(*)::int AS n FROM requests WHERE status IN ('pending_manager','pending_hr')
          AND ($1::uuid[] IS NULL OR employee_id = ANY($1::uuid[]))`, [scope]);
     // late / absent / on leave today: the one shared definition (attendance-day.ts = the monthly report's calculation)
-    const day = await dayBoard(db, l.date, l.date, scope);
+    const day = await dayBoard(db, l.date, nowKey(clock()), scope);
     t.late = day.counts.late;
     t.present = day.counts.present;
     // the month's late days / minutes: the same classification for every day of the month (attendance-day.ts)
-    const monthRows = await rangeBoard(db, period, l.date, l.date, scope);
+    const monthRows = await rangeBoard(db, period, l.date, nowKey(clock()), scope);
     m.late_days = monthRows.filter((x) => x.status === 'late').length;
     m.late_minutes = monthRows.reduce((s2, x) => s2 + (x.status === 'late' ? x.lateMinutes : 0), 0);
     m.absent_days = monthRows.filter((x) => x.status === 'absent').length;
@@ -88,7 +88,7 @@ export const dashboardModule: Module = (r, { db, clock }) => {
 
     // -------- personal block (everyone)
     const today = await one(db, `SELECT check_in_at, check_out_at FROM attendance WHERE employee_id = $1 AND work_date = $2`, [a.id, l.date]);
-    const month = await computeMonth(db, a.id, period, l.date);
+    const month = await computeMonth(db, a.id, period, nowKey(clock()));
     const myPending = await one(db, `SELECT count(*)::int AS n FROM requests WHERE employee_id = $1 AND status IN ('pending_manager','pending_hr')`, [a.id]);
     await ensurePeriod(db, a.id, period);
     const myKpi = await loadPeriod(db, a.id, period);
@@ -209,7 +209,7 @@ export const dashboardModule: Module = (r, { db, clock }) => {
     const emp = await one(db, `SELECT attendance_exempt FROM employees WHERE id = $1`, [a.id]);
     const parts = { absence: 0, late: 0, early: 0, penalties: 0 };
     if (!emp.attendance_exempt) {
-      const { summary } = await computeMonth(db, a.id, period, l.date);
+      const { summary } = await computeMonth(db, a.id, period, nowKey(clock()));
       parts.absence = summary.unapprovedAbsenceDays * 5;
       parts.late = summary.lateArrivals * 2;
       parts.early = summary.earlyDepartures;

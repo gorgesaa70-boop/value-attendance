@@ -16,7 +16,9 @@ class MonthlySection extends StatelessWidget {
   final bool showMoney;
   final String employeeName;
   final String monthLabel;
-  /// a tapped day box opens the month's days of that kind (work · unpaid · leave · sick · absent · late)
+  /// every box is tappable: a day box (work · unpaid · leave · sick · absent · late, and the late / absence deductions and
+  /// the attendance salary) opens the month's days of that kind; a money box (bonus · deduction · advance · work_expense ·
+  /// commission · received · due · arrears) opens its items
   final void Function(String kind)? onFilter;
 
   const MonthlySection({
@@ -213,12 +215,14 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('late'),
                   top: "ج.م $oa",
                   bottom: overtimeAmountText,
                   bottomColor: isDark ? AppColors.primaryLight : AppColors.primary,
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('work'),
                   top: "ج.م $attendSalary",
                   bottom: attendSalaryText,
                   bottomColor: const Color(0xFF2FA65A),
@@ -228,12 +232,14 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('commission'),
                   top: "ج.م $commissions",
                   bottom: 'عمولة المبيعات',
                   bottomColor: const Color(0xFFD99420),
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('bonus'),
                   top: "ج.م $bonus",
                   bottom: bonusText,
                   bottomColor: const Color(0xFFD99420),
@@ -243,12 +249,14 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('work_expense'),
                   top: "ج.م $workExpenses",
                   bottom: workExpensesText,
                   bottomColor: isDark ? AppColors.primaryLight : AppColors.primary,
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('deduction'),
                   top: "ج.م $deduction",
                   bottom: deductionText,
                   bottomColor: const Color(0xFFC8553F),
@@ -258,12 +266,14 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('absent'),
                   top: "ج.م $absentDeduction",
                   bottom: absentDeductionText,
                   bottomColor: const Color(0xFFC8553F),
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('advance'),
                   top: "ج.م $advance",
                   bottom: advanceText,
                   bottomColor: const Color(0xFFC8553F),
@@ -273,12 +283,14 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('received'),
                   top: "ج.م $received",
                   bottom: receivedText,
                   bottomColor: const Color(0xFF2FA65A),
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('due'),
                   top: "ج.م $dueSalary",
                   bottom: dueSalaryText,
                   bottomColor: isDark ? AppColors.primaryLight : AppColors.primary,
@@ -288,6 +300,7 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('arrears'),
                   top: "ج.م $arrears",
                   bottom: arrearsText,
                   bottomColor: const Color(0xFFD99420),

@@ -135,9 +135,11 @@ export async function computePayrollMany(q: Q, ids: string[], period: string, to
 }
 
 /** The payroll calculation itself — pure, from the data fetched above. */
-export function buildPayroll(data: PayrollData, period: string, today: string, rules: PayrollRules) {
+export function buildPayroll(data: PayrollData, period: string, now: string, rules: PayrollRules) {
+  // `now`: a date, or 'YYYY-MM-DDTHH:MM' (nowKey) so today is no absence before the shift has started
+  const today = now.slice(0, 10);
   const { sal, exempt, sch, adj, adv, paid, com } = data;
-  const { days, summary } = buildMonth(data.month, period, today);
+  const { days, summary } = buildMonth(data.month, period, now);
   const attBy = new Map(data.att.map((a) => [a.work_date, a]));
   const advances = Number(adv.advances), workExpenses = Number(adv.expenses);
   const salaryPaid = Number(paid.salary), commissionPaid = Number(paid.commission), workExpensePaid = Number(paid.work_expense);

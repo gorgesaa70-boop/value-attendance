@@ -2,7 +2,7 @@ import { countsByDate, dayBoard, rangeBoard } from './attendance-day.ts';
 import { ok, type Module } from '../ctx.ts';
 import { one, type Db } from '../db.ts';
 import { forbidden } from '../http/errors.ts';
-import { local } from '../lib/time.ts';
+import { local, nowKey } from '../lib/time.ts';
 import { adminOfficerSql, authenticate, can, notSettled, type Actor } from '../auth/context.ts';
 import { cashSummary, canOffice, profitParts } from './cash.ts';
 import { computePayrollMany, loadRules } from './payroll-calc.ts';
@@ -380,9 +380,9 @@ async function employeesView(db: Db, t: string, range: number, from: string, now
   // late / absent / on leave: the one shared definition (attendance-day.ts — the monthly report's own calculation:
   // schedule, rest days, holidays, approved leave and missions, hourly permissions, grace). The tile count is exactly
   // the length of the list its card opens.
-  const day = await dayBoard(db, t, t);
+  const day = await dayBoard(db, t, nowKey(now));
   // the chart and the month's figures: the same classification, every day of the range / month
-  const span = await rangeBoard(db, from < month ? from : month, t, t);
+  const span = await rangeBoard(db, from < month ? from : month, t, nowKey(now));
   const byDate = countsByDate(span.filter((x) => x.date >= from));
   const daily = { rows: [] as { day: string; present: number; late: number }[] };
   for (let d = from; d <= t; d = addDays(d, 1)) daily.rows.push({ day: d, present: byDate.get(d)?.present ?? 0, late: byDate.get(d)?.late ?? 0 });

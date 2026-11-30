@@ -9,10 +9,10 @@ import { buildMonth, fetchMonthMany, type DayStatus } from './attendance-calc.ts
  * leave and missions, approved hourly permissions (which cover a late arrival first), the grace period, the joining
  * date, the «تم التصفيه» date and the weekly-rest rule — all on the Cairo calendar date.
  *
- * Behaviour kept from the report (documented, not changed): a working day with no check-in yet counts as absent for
- * the whole day, also before the shift starts; a day with a check-in is attended even on a rest day or a holiday.
+ * Today, a working day with no check-in is «not yet» (not_yet) until the shift start + grace has passed, then an
+ * absence — when `today` carries the time (nowKey). A day with a check-in is attended even on a rest day or a holiday.
  */
-export type DayClass = 'present' | 'late' | 'absent' | 'on_leave' | 'mission' | 'weekend' | 'holiday' | 'not_counted';
+export type DayClass = 'present' | 'late' | 'absent' | 'not_yet' | 'on_leave' | 'mission' | 'weekend' | 'holiday' | 'not_counted';
 
 export interface DayClassification {
   employeeId: string;
@@ -30,6 +30,7 @@ export function classOf(status: DayStatus, isLate: boolean): DayClass {
     case 'weekend': return 'weekend';
     case 'holiday': return 'holiday';
     case 'absent': return 'absent';
+    case 'not_yet': return 'not_yet';
     default: return 'not_counted'; // before joining, after «تم التصفيه», a future day
   }
 }
@@ -68,7 +69,7 @@ export async function dayBoard(q: Q, date: string, today: string, scope: string[
   const count = (s: DayClass) => rows.filter((r) => r.status === s).length;
   return {
     rows,
-    counts: { active: rows.length, present: count('present') + count('late'), late: count('late'), absent: count('absent'),
+    counts: { active: rows.length, present: count('present') + count('late'), late: count('late'), absent: count('absent'), notYet: count('not_yet'),
       onLeave: count('on_leave'), mission: count('mission'), weekend: count('weekend'), holiday: count('holiday') },
   };
 }

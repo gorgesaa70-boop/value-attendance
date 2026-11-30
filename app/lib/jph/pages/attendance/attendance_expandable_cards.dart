@@ -562,13 +562,14 @@ class AttendanceExpandableCard extends StatelessWidget {
 }
 
 /// the daily statuses a monthly box opens (work · unpaid · leave · sick · absent · late)
-bool dayMatches(String kind, String status) => switch (kind) {
-      'work' => const ['حاضر', 'متأخر', 'متأخر بإذن', 'بدون انصراف', 'منصرف'].contains(status),
+/// `lateMinutes`: a late day whose card says «بدون انصراف» still belongs to the late days.
+bool dayMatches(String kind, String status, {int lateMinutes = 0}) => switch (kind) {
+      'work' => const ['حاضر', 'متأخر', 'متأخر بإذن', 'بدون انصراف', 'منصرف', 'مأمورية'].contains(status),
       'unpaid' => status == 'إجازة بدون راتب',
-      'leave' => status == 'إجازة' || status == 'مأمورية' || status.startsWith('عطلة رسمية'),
+      'leave' => status == 'إجازة' || status == 'إجازة أسبوعية' || status.startsWith('عطلة رسمية'),
       'sick' => status == 'إجازة مرضية',
       'absent' => status == 'غياب',
-      'late' => status == 'متأخر' || status == 'متأخر بإذن',
+      'late' => status == 'متأخر' || status == 'متأخر بإذن' || lateMinutes > 0,
       _ => true,
     };
 
