@@ -3,7 +3,7 @@ import { one, type Q } from '../db.ts';
 import { forbidden, invalid, notFound } from '../http/errors.ts';
 import { monthParam, isUuid } from '../http/validate.ts';
 import { assertCanRead, authenticate, has, readableIds, requireCan, teamMemberIds, type Actor } from '../auth/context.ts';
-import { addMonths, local } from '../lib/time.ts';
+import { addMonths, local, nowKey } from '../lib/time.ts';
 import { workbook, XLSX_MIME, type Cell } from '../lib/xlsx.ts';
 import { arrearsBefore, computePayroll, loadRules } from './payroll-calc.ts';
 import { computeMonth, type MonthSummary } from './attendance-calc.ts';
@@ -197,9 +197,44 @@ export const reportsModule: Module = (r, { db, clock }) => {
     if (req.params.id !== a.id && !has(a, 'employee.salary_read')) throw forbidden();
     const period = monthParam(req.query.get('month'));
     const rules = await loadRules(db);
-    const payroll = await computePayroll(db, req.params.id, period, today(), rules);
+    const payroll = await computePayroll(db, req.params.id, period, nowKey(clock()), rules);
     // المتأخرات = still owed from earlier months only (0 when nothing is)
     return ok({ period, currency: 'EGP', payroll: payroll && { ...payroll, arrears: await arrearsBefore(db, req.params.id, period, today(), rules) } });
+  });
+
+  /**
+   * The items behind the money boxes of the monthly report (same rights and the same rows the payroll sums):
+   * bonuses / deductions (approved), advances deducted this month, work expenses, deal commissions and what was paid.
+   */
+  r.get('/payroll/employee/:id/items', async (req) => {
+    const a = await authenticate(db, req);
+    if (!isUuid(req.params.id)) throw notFound();
+    if (req.params.id !== a.id && !has(a, 'employee.salary_read')) throw forbidden();
+    const period = monthParam(req.query.get('month'));
+    const P = [req.params.id, period];
+    const [adj, adv, exp, com, pay] = await Promise.all([
+      db.query(`SELECT kind, amount_egp::float AS amount, reason AS note, created_at AS at FROM salary_adjustments
+                 WHERE employee_id = $1 AND period = $2 AND status = 'approved' ORDER BY created_at`, P),
+      db.query(`SELECT 'advance' AS kind, ar.amount_egp::float AS amount, ar.note, ar.created_at AS at FROM advance_requests ar
+                 WHERE ar.employee_id = $1 AND ar.period = $2 AND ar.status = 'confirmed' AND ar.kind = 'advance'
+                   AND NOT EXISTS (SELECT 1 FROM advance_deductions d WHERE d.advance_id = ar.id AND d.status = 'active')
+                UNION ALL
+                SELECT 'installment', d.amount_egp::float, d.note, d.created_at FROM advance_deductions d
+                 WHERE d.employee_id = $1 AND d.period = $2 AND d.status = 'active' ORDER BY 4`, P),
+      db.query(`SELECT 'work_expense' AS kind, amount_egp::float AS amount, note, created_at AS at FROM advance_requests
+                 WHERE employee_id = $1 AND period = $2 AND status = 'confirmed' AND kind = 'work_expense' ORDER BY created_at`, P),
+      db.query(`SELECT ce.role AS kind, ce.amount_egp::float AS amount,
+                       COALESCE('وحدة ' || cr.unit_no || COALESCE(' — ' || cp.name, ''), '') AS note, ce.created_at AS at
+                  FROM commission_entitlements ce
+                  LEFT JOIN commission_requests cr ON cr.id = ce.request_id
+                  LEFT JOIN commission_projects cp ON cp.id = cr.project_id
+                 WHERE ce.employee_id = $1 AND ce.period = $2 AND ce.status = 'active' ORDER BY ce.created_at`, P),
+      db.query(`SELECT kind, amount_egp::float AS amount, note, COALESCE(received_at, created_at) AS at, status FROM payouts
+                 WHERE employee_id = $1 AND period = $2 AND status <> 'cancelled' ORDER BY created_at`, P),
+    ]);
+    return ok({ period, currency: 'EGP',
+      bonuses: adj.rows.filter((x) => x.kind === 'bonus'), deductions: adj.rows.filter((x) => x.kind === 'deduction'),
+      advances: adv.rows, workExpenses: exp.rows, commissions: com.rows, payouts: pay.rows });
   });
 
   r.get('/reports/payroll', async (req) => {

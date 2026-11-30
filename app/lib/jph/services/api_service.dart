@@ -676,6 +676,8 @@ class JphRouter {
           return await _dailyReport(p, expanded: action.endsWith('expanded'));
         case 'attendance_report_monthly':
           return await _monthlyReport(p);
+        case 'payroll_items':
+          return await _payrollItems(p);
         case 'get_today_stats':
         case 'today_stats':
           return await _todayStats();
@@ -1626,6 +1628,15 @@ class JphRouter {
     days.sort((a, b) => '${b['workDate']}'.compareTo('${a['workDate']}'));
   }
 
+  /// the items behind the money boxes of the monthly report (bonuses, deductions, advances, expenses, commissions, paid)
+  static Future<Map<String, dynamic>> _payrollItems(Map<String, dynamic> p) async {
+    final id = await _id(p['uid']);
+    final year = int.tryParse('${p['year']}') ?? DateTime.now().year;
+    final month = '$year-${_two(_monthIndex(p['month']))}';
+    final r = await _api.get('/payroll/employee/$id/items', {'month': month});
+    return _ok({'items': r});
+  }
+
   static Future<Map<String, dynamic>> _monthlyReport(Map<String, dynamic> p) async {
     final id = await _id(p['uid']);
     final year = int.tryParse('${p['year']}') ?? DateTime.now().year;
@@ -1638,11 +1649,12 @@ class JphRouter {
       pay = (((await _api.get('/payroll/employee/$id', {'month': month}))['payroll']) as Map).cast<String, dynamic>();
     } catch (_) {/* no salary rights: attendance figures only */}
     num amt(String k) => (((pay[k] as Map?)?['amount']) as num?) ?? 0;
-    final holidayAttend = days.where((d) => d['status'] == 'present' && d['holidayName'] != null).length;
+    // each box counts exactly the days its filter opens (attendance_expandable_cards.dart dayMatches)
     return _ok({'report': {
-      'workDays': sm['attendedDays'] ?? 0,
-      'holidayAttend': holidayAttend,
-      'holidays': days.where((d) => d['status'] == 'holiday' || d['status'] == 'weekend').length,
+      'workDays': sm['attendedDays'] ?? 0, // present + missions
+      'holidayAttend': sm['unpaidAbsenceDays'] ?? 0, // the «بدون راتب» box
+      'holidays': days.where((d) => d['status'] == 'holiday' || d['status'] == 'weekend' ||
+          (d['status'] == 'approved_absence' && d['absenceType'] != 'sick')).length,
       'sick': days.where((d) => d['absenceType'] == 'sick').length,
       'absent': sm['unapprovedAbsenceDays'] ?? 0,
       'lateHours': _hhmm(sm['lateMinutes'] as num?),
@@ -1674,7 +1686,8 @@ class JphRouter {
     return _ok({'stats': {
       'totalEmployees': rows.length,
       'presentCount': present,
-      'absentCount': rows.length - present,
+      'absentCount': rows.where(_isAbsentToday).length,
+      'notYetCount': rows.where((x) => x['dayStatus'] == 'not_yet').length,
       'onBreakCount': rows.where((x) => (x['break'] as Map?)?['onBreak'] == true).length,
     }});
   }
@@ -1709,7 +1722,12 @@ class JphRouter {
     return _ok({'employees': out, 'count': out.length});
   }
 
-  /// filter: present (checked in) · late · absent (no check-in yet).
+  /// Absent today = the server's day class (no leave / mission / rest day / holiday, and the shift has started);
+  /// an older server without `dayStatus`: no check-in.
+  static bool _isAbsentToday(Map<String, dynamic> x) =>
+      x.containsKey('dayStatus') ? x['dayStatus'] == 'absent' : x['attendance'] == null;
+
+  /// filter: present (checked in) · late · absent (no check-in, the shift has started, not on leave / rest).
   static Future<Map<String, dynamic>> _board({required bool onBreakOnly, String filter = 'present'}) async {
     final rows = await _boardRows();
     final out = <Map<String, dynamic>>[];
@@ -1717,7 +1735,7 @@ class JphRouter {
       final a = (x['attendance'] as Map?)?.cast<String, dynamic>();
       final b = (x['break'] as Map?)?.cast<String, dynamic>();
       if (filter == 'absent') {
-        if (a != null) continue;
+        if (!_isAbsentToday(x)) continue;
         out.add({'id': x['employeeId'], 'name': _s(x['fullName']), 'project': _s(x['teamName'], 'بدون فريق'),
           'checkIn': '--:--', 'checkOut': '--:--', 'status': 'absent', 'breakStart': '--:--', 'breakDuration': '--', 'breakExceeded': false});
         continue;

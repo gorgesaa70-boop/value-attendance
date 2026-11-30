@@ -4,9 +4,10 @@ import { one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { date, imageType, monthParam, num, obj, reqStr, time, uuid, isUuid } from '../http/validate.ts';
 import { assertCanRead, audit, authenticate, can, has, notSettled, readableIds, requirePerm, type Actor } from '../auth/context.ts';
-import { cairoInstant, local } from '../lib/time.ts';
+import { cairoInstant, local, nowKey } from '../lib/time.ts';
 import { checkPunchLocation } from './attendance-location.ts';
 import { computeMonth, metrics } from './attendance-calc.ts';
+import { classifyDay } from './attendance-day.ts';
 import { notify } from './notify.ts';
 import { effectiveSql } from '../auth/permission-admin.ts';
 import type { Req } from '../http/router.ts';
@@ -313,8 +314,12 @@ export const attendanceModule: Module = (r, { db, clock }) => {
        ORDER BY e.full_name`, [l.date, ids]);
     const brs = await db.query(`SELECT b.* FROM attendance_breaks b JOIN attendance t ON t.id = b.attendance_id WHERE t.work_date = $1`, [l.date]);
     const brBy = new Map(brs.rows.map((b) => [b.attendance_id, b]));
+    // today's class of each person — the one shared definition (attendance-day.ts): absent only when it is a working
+    // day without leave / mission / holiday and the shift has started; «not_yet» before that
+    const cls = await classifyDay(db, rows.rows.map((x) => x.employee_id), l.date, nowKey(clock()));
     const board = rows.rows.map((x) => ({
       employeeId: x.employee_id, fullName: x.full_name, code: x.code, jobTitle: x.job_title, teamName: x.team_name,
+      dayStatus: cls.get(x.employee_id)?.status ?? 'not_counted',
       attendance: x.id ? shape(x, l.date) : null,
       break: x.id && brBy.has(x.id) ? breakShape(brBy.get(x.id), clock()) : null,
     }));
@@ -374,8 +379,8 @@ export const attendanceModule: Module = (r, { db, clock }) => {
     if (!isUuid(employeeId)) throw notFound();
     await assertCanRead(db, a, employeeId, 'attendance');
     const period = monthParam(req.query.get('month'));
-    const today = local(clock()).date;
-    return ok(await computeMonth(db, employeeId, period, today));
+    // with the time: today is «not yet» — not an absence — until the shift has started
+    return ok(await computeMonth(db, employeeId, period, nowKey(clock())));
   });
 
   r.post('/attendance/corrections', async (req) => {

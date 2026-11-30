@@ -40,7 +40,9 @@ export function metrics(a: AttendanceRow, today: string): DayMetrics {
 
 export type DayStatus =
   | 'present' | 'absent' | 'weekend' | 'holiday' | 'approved_absence' | 'unpaid_absence'
-  | 'mission' | 'before_joining' | 'future' | 'inactive';
+  | 'mission' | 'before_joining' | 'future' | 'inactive'
+  /** today, no check-in yet and the shift (start + grace) has not passed yet: not an absence (yet), not counted */
+  | 'not_yet';
 
 export interface DayEntry {
   date: string; status: DayStatus; holidayName?: string; absenceType?: string;
@@ -63,7 +65,9 @@ export interface MonthSummary {
  */
 /** Everything computeMonth reads for one employee and month (fetched one employee at a time, or for many at once). */
 export interface MonthData {
-  emp: { joining_date: string; status: string; weekend_days: number[] | null; settled_from: string | null } | null;
+  emp: { joining_date: string; status: string; weekend_days: number[] | null; settled_from: string | null;
+         /** the employee's shift start 'HH:MM' and late grace (his own hours, else his / the default schedule) */
+         start_time?: string | null; late_grace?: number | null } | null;
   att: (AttendanceRow & { has_selfie: boolean })[];
   hol: { day: string; name: string }[];
   abs: { start_date: string; end_date: string; absence_type: string }[];
@@ -85,7 +89,9 @@ function cfgOf(rows: any[]): { weekendRule: boolean; absencePolicy: AbsencePolic
 
 const EMP_MONTH_SQL = (where: string) => `
     SELECT e.id, e.joining_date, e.status, COALESCE(ws.weekend_days, dws.weekend_days) AS weekend_days,
-           to_char(${settledFromSql('e')}, 'YYYY-MM-DD') AS settled_from
+           to_char(${settledFromSql('e')}, 'YYYY-MM-DD') AS settled_from,
+           to_char(COALESCE(e.work_start, ws.start_time, dws.start_time), 'HH24:MI') AS start_time,
+           COALESCE(ws.late_grace_minutes, dws.late_grace_minutes, 0) AS late_grace
       FROM employees e
       LEFT JOIN work_schedules ws ON ws.id = e.schedule_id
       LEFT JOIN work_schedules dws ON dws.is_default
@@ -159,8 +165,13 @@ export async function computeMonth(q: Q, employeeId: string, period: string, tod
 }
 
 /** The month's calculation itself — pure, from the data fetched above. */
-export function buildMonth(data: MonthData, period: string, today: string): { days: DayEntry[]; summary: MonthSummary } {
+export function buildMonth(data: MonthData, period: string, now: string): { days: DayEntry[]; summary: MonthSummary } {
   const { emp } = data;
+  // `now` is today's date, or 'YYYY-MM-DDTHH:MM' (nowKey) — then today does not become an absence before the shift
+  // (start + grace) has passed
+  const today = now.slice(0, 10);
+  const nowMin = now.length >= 16 ? timeToMinutes(now.slice(11, 16)) : null;
+  const shiftStarted = nowMin === null || !emp?.start_time || nowMin >= timeToMinutes(emp.start_time) + (emp.late_grace ?? 0);
   const days = daysInMonth(period);
   const last = days[days.length - 1];
   const att = { rows: data.att }, hol = { rows: data.hol }, abs = { rows: data.abs }, hourly = { rows: data.hourly };
@@ -205,6 +216,7 @@ export function buildMonth(data: MonthData, period: string, today: string): { da
       entry.absenceType = absence.absence_type;
       entry.status = absence.absence_type === 'mission' ? 'mission' : absence.absence_type === 'unpaid' ? 'unpaid_absence' : 'approved_absence';
     }
+    else if (!a && d === today && !shiftStarted) entry.status = 'not_yet';
     out.push(entry);
   }
 
@@ -228,7 +240,7 @@ export function buildMonth(data: MonthData, period: string, today: string): { da
   for (const entry of out) {
     const d = entry.date;
     if (entry.hourlyPermissionMinutes) { s.hourlyPermissions++; s.hourlyPermissionMinutes += entry.hourlyPermissionMinutes; }
-    const isWorkingDay = d <= today && !(emp && d < emp.joining_date) && entry.status !== 'inactive' && !holBy.has(d) && (!weekend.includes(isoDow(d)) || sandwiched.has(d));
+    const isWorkingDay = d <= today && !(emp && d < emp.joining_date) && entry.status !== 'inactive' && entry.status !== 'not_yet' && !holBy.has(d) && (!weekend.includes(isoDow(d)) || sandwiched.has(d));
     if (isWorkingDay) {
       s.workingDays++; s.throughDate = d;
       if (entry.status === 'present' || entry.status === 'mission') s.attendedDays++;

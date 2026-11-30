@@ -680,7 +680,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 120),
         child: AttendanceExpandableCards(
-          days: _dayFilter == null ? daily : daily.where((d) => dayMatches(_dayFilter!, '${d['status'] ?? ''}')).toList(),
+          days: _dayFilter == null ? daily : daily.where((d) => dayMatches(_dayFilter!, '${d['status'] ?? ''}', lateMinutes: int.tryParse('${d['lateMinutes'] ?? 0}') ?? 0)).toList(),
           header: _dayFilter == null
               ? null
               : Padding(
@@ -701,8 +701,12 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
     }
   }
 
-  /// a monthly box → the daily report of that month, showing only the days of its kind
+  /// a monthly box → the daily report of that month, showing only the days of its kind; a money box → its items
   void _openDayFilter(String kind) {
+    if (!const ['work', 'unpaid', 'leave', 'sick', 'absent', 'late'].contains(kind)) {
+      _openItems(kind);
+      return;
+    }
     final first = DateTime(selYear, selMonth, 1);
     final last = DateTime(selYear, selMonth + 1, 0);
     final today = DateTime.now();
@@ -713,6 +717,91 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
       _dayFilter = kind;
     });
     loadDailyReport();
+  }
+
+  /// the items behind a money box of the month (the same rows the payroll sums)
+  Future<void> _openItems(String kind) async {
+    final isDark = context.read<AppController>().isDark;
+    String money(Object? v) {
+      final n = num.tryParse('${v ?? 0}') ?? 0;
+      return '${n.toStringAsFixed(n % 1 == 0 ? 0 : 2)} ج.م';
+    }
+    String day(Object? v) => '$v'.length >= 10 ? '$v'.substring(0, 10) : '$v';
+    final title = switch (kind) {
+      'bonus' => 'المكافآت', 'deduction' => 'الخصومات', 'advance' => 'السلف', 'work_expense' => 'مصروفات العمل',
+      'commission' => 'عمولة المبيعات', 'received' => 'المقبوض', 'due' => 'صافي المستحق', _ => 'المتأخرات',
+    };
+    final m = monthly;
+    showAppSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => FutureBuilder<Map<String, dynamic>>(
+        future: const ['due', 'arrears'].contains(kind)
+            ? Future.value(<String, dynamic>{'success': true})
+            : ApiService.post({'action': 'payroll_items', 'uid': selectedUid, 'year': selYear, 'month': selMonth}),
+        builder: (ctx, snap) {
+          Widget body;
+          if (!snap.hasData) {
+            body = const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()));
+          } else if (snap.data!['success'] != true) {
+            body = Padding(padding: const EdgeInsets.all(24), child: Text('${snap.data!['message'] ?? 'تعذر التحميل'}', textAlign: TextAlign.center));
+          } else if (kind == 'due') {
+            final lines = <(String, Object?)>[
+              ('مرتب الحضور', m['attendSalary']), ('+ المكافآت', m['bonus']), ('+ عمولة المبيعات', m['commissions']),
+              ('+ مصروفات العمل', m['workExpenses']), ('− خصم التأخير', m['lateAmount']), ('− خصم الغياب', m['absentDeduction']),
+              ('− الخصومات', m['deduction']), ('− السلف', m['advance']), ('= صافي المستحق', m['dueSalary']), ('المقبوض', m['received']),
+            ];
+            body = Column(children: [for (final (l, v) in lines) ListTile(dense: true, title: Text(l), trailing: Text(money(v)))]);
+          } else if (kind == 'arrears') {
+            body = Padding(
+              padding: const EdgeInsets.all(20),
+              child: Text('المتأخرات = اللي لسه مستحق من الشهور اللي قبل ${_monthNameAr(selMonth)} $selYear: ${money(m['arrears'])}.\n'
+                  'افتح التقرير الشهري للشهر اللي قبله عشان تشوف تفاصيله.', textAlign: TextAlign.center),
+            );
+          } else {
+            final it = ((snap.data!['items'] as Map?) ?? const {}).cast<String, dynamic>();
+            final key = switch (kind) {
+              'bonus' => 'bonuses', 'deduction' => 'deductions', 'advance' => 'advances', 'work_expense' => 'workExpenses',
+              'commission' => 'commissions', _ => 'payouts',
+            };
+            final rows = ((it[key] as List?) ?? const []).cast<Map>();
+            String sub(Map r) => switch ('${r['kind']}') {
+                  'installment' => 'قسط سلفة', 'advance' => 'سلفة', 'salary' => 'صرف راتب', 'commission' => 'صرف عمولة',
+                  'work_expense' => kind == 'received' ? 'صرف مصروفات' : 'مصروفات عمل', 'sales' => 'عمولة سيلز',
+                  'manager' => 'عمولة مدير مبيعات', 'bonus' => 'مكافأة', 'deduction' => 'خصم', _ => '${r['kind'] ?? ''}',
+                };
+            body = rows.isEmpty
+                ? const Padding(padding: EdgeInsets.all(28), child: Text('مفيش حاجة مسجلة في الشهر ده', textAlign: TextAlign.center))
+                : Column(children: [
+                    for (final r in rows)
+                      ListTile(
+                        dense: true,
+                        title: Text('${sub(r)}${'${r['note'] ?? ''}'.trim().isEmpty ? '' : ' — ${r['note']}'}'),
+                        subtitle: Text(day(r['at'])),
+                        trailing: Text(money(r['amount']), style: const TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    const Divider(),
+                    ListTile(dense: true, title: const Text('الإجمالي'),
+                        trailing: Text(money(rows.fold<num>(0, (s, r) => s + (num.tryParse('${r['amount'] ?? 0}') ?? 0))), style: const TextStyle(fontWeight: FontWeight.w800))),
+                  ]);
+          }
+          return Container(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.8),
+            decoration: Glass.panel(isDark, r: 26),
+            padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('$title — ${_monthNameAr(selMonth)} $selYear', textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                body,
+              ]),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Widget _buildErrorState(
