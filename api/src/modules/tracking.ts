@@ -1,3 +1,4 @@
+import { walletSweep } from './wallet.ts';
 import { ok, type Module } from '../ctx.ts';
 import { assignWaiting } from './lead_routing.ts';
 import { one, type Q } from '../db.ts';
@@ -130,6 +131,8 @@ export async function sweep(q: Q, now: Date) {
   await assignWaiting(q, now);
   // unauthorized-exit incidents still open when the scheduled shift ended are closed at the shift end
   await closeEndedShifts(q, now);
+  // المحفظة الداخلية: due-date reminders (holidays too) — never allowed to stop the attendance reminders below
+  await walletSweep(q, now).catch(() => { /* the next minute tries again */ });
   const l = local(now);
   if (await one(q, `SELECT 1 FROM holidays WHERE day = $1`, [l.date])) return;
   const rows = await q.query(`
