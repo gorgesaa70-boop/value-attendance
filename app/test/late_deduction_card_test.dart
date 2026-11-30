@@ -94,30 +94,40 @@ void main() {
     tester.view.physicalSize = const Size(1170, 2532);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
-    final errors = <FlutterErrorDetails>[];
+    final errors = <String>[];
     final old = FlutterError.onError;
-    FlutterError.onError = errors.add;
-    addTearDown(() => FlutterError.onError = old);
-    await tester.pumpWidget(host(const AttendanceReportPage(uid: 'E1', name: 'موظف', role: 'owner')));
-    for (var i = 0; i < 30; i++) {
-      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
-      await tester.pump(const Duration(milliseconds: 100));
+    FlutterError.onError = (d) => errors.add('${d.exceptionAsString()}\n${d.stack.toString().split('\n').take(12).join('\n')}');
+    Future<void> settle() async {
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
     }
-    final box = find.text('خصم التأخير').evaluate().isNotEmpty ? find.text('خصم التأخير') : find.text('late_deduction');
-    expect(box, findsWidgets, reason: 'the monthly box is shown');
-    await tester.tap(box.first, warnIfMissed: false);
-    for (var i = 0; i < 30; i++) {
-      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
-      await tester.pump(const Duration(milliseconds: 100));
+    var boxes = 0, listed = 0, opened = 0;
+    try {
+      await tester.pumpWidget(host(const AttendanceReportPage(uid: 'E1', name: 'موظف', role: 'owner')));
+      await settle();
+      final box = find.text('خصم التأخير').evaluate().isNotEmpty ? find.text('خصم التأخير') : find.text('late_deduction');
+      boxes = box.evaluate().length;
+      if (boxes > 0) {
+        await tester.tap(box.first, warnIfMissed: false);
+        await settle();
+      }
+      listed = find.text(ymd(1)).evaluate().length;
+      if (listed > 0) {
+        await tester.tap(find.text(ymd(1)).first, warnIfMissed: false);
+        await settle();
+      }
+      opened = find.text('مبلغ الخصم').evaluate().length;
+    } finally {
+      FlutterError.onError = old;
     }
-    expect(find.text(ymd(1)), findsWidgets, reason: 'the deducted day is listed');
-    await tester.tap(find.text(ymd(1)).first, warnIfMissed: false);
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(errors.map((e) => e.exceptionAsString()).where((e) => !e.contains('overflowed')).toList(), isEmpty);
-    expect(find.text('مبلغ الخصم'), findsOneWidget);
-  });
+    final real = errors.where((e) => !e.contains('overflowed')).toList();
+    // ignore: avoid_print
+    for (final e in real) print('PAGE ERROR: $e');
+    expect(real, isEmpty);
+    expect([boxes > 0, listed > 0, opened], [true, true, 1]);
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
