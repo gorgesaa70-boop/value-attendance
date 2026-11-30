@@ -8,6 +8,7 @@ import { canHrOperate, canOffice, hrDesk, hrOperators } from './cash.ts';
 import { holdersOf, notify } from './notify.ts';
 import { leadForReservation, leadFromUnit } from './leads.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { sideRead, foreign } from '../split/outbox.ts';
 
 /**
  * المشاريع الحصري — see db/migrations/040_exclusive_projects.sql for the rules.
@@ -50,9 +51,7 @@ function pct(b: Record<string, unknown>, k: string, def: number) {
 async function loadUnits(q: Q, where: string, params: unknown[], allocate = true): Promise<any[]> {
   const rows = await q.query(`
     SELECT u.*, p.name AS project_name, p.owner_name, p.kind AS project_kind, s.full_name AS sales_name, cb.full_name AS contracted_by_name,
-           p.developer_id, (SELECT d.name FROM developers d WHERE d.id = p.developer_id) AS developer_name,
-           (SELECT i.updated_at FROM developer_images i WHERE i.developer_id = p.developer_id AND i.kind = 'logo') AS developer_logo_at,
-           mk.name AS mk_name,
+           p.developer_id, (SELECT d.name FROM developers d WHERE d.id = p.developer_id) AS developer_name, mk.name AS mk_name,
            COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r WHERE r.ex_unit_id = u.id AND r.status = 'posted'), 0) AS collected,
            COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r WHERE r.ex_unit_id = u.id AND r.status = 'posted' AND r.payment_method <> 'cash'), 0) AS collected_bank,
            COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r WHERE r.ex_unit_id = u.id AND r.status = 'posted' AND r.kind = 'reservation'), 0) AS deposit_paid,
@@ -72,6 +71,12 @@ async function loadUnits(q: Q, where: string, params: unknown[], allocate = true
       FROM ex_units u JOIN commission_projects p ON p.id = u.project_id JOIN employees s ON s.id = u.sales_id
       LEFT JOIN employees cb ON cb.id = u.contracted_by LEFT JOIN marketing_companies mk ON mk.id = u.mk_company_id
      WHERE ${where} ORDER BY u.created_at DESC`, params);
+  // the 4-database split: the developer's logo (realestate) is display-only — read there and merged here (the money
+  // above is all finance; the companies and projects are replicas)
+  const devIds = [...new Set(rows.rows.map((u: any) => u.developer_id).filter(Boolean))];
+  const logos = new Map((devIds.length ? (await sideRead(q, `SELECT developer_id, updated_at FROM developer_images
+      WHERE kind = 'logo' AND developer_id = ANY($1::uuid[])`, [devIds])).rows : []).map((r: any) => [r.developer_id, r.updated_at]));
+  for (const u of rows.rows as any[]) u.developer_logo_at = u.developer_id ? logos.get(u.developer_id) ?? null : null;
   const units = rows.rows.map(withCommission);
   // a commission moved to the office from the project's trust as a whole (not for one unit) pays the contracted units' commission,
   // the oldest contract first — so «متبقي» / the unit's receivable drop once it reached خزنة العمولات
@@ -737,7 +742,8 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
    *  (a fixed-fee company, or no campaign → the office: no marketing commission) */
   async function leadMarketingCompany(q: Q, lead: { campaign_id?: string | null }) {
     if (!lead.campaign_id) return null;
-    return (await one(q, `SELECT m.* FROM lead_campaigns c JOIN marketing_companies m ON m.id = c.marketing_company_id
+    // the lead's campaign and its company are crm: read there (the sale's transaction is finance)
+    return (await one(foreign(q), `SELECT m.* FROM lead_campaigns c JOIN marketing_companies m ON m.id = c.marketing_company_id
                            WHERE c.id = $1 AND m.status = 'active' AND m.kind = 'commission'`, [lead.campaign_id])) ?? null;
   }
 

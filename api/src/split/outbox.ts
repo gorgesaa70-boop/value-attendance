@@ -33,15 +33,18 @@ export function splitMark(q: Q): SplitMark | undefined { return (q as unknown as
 
 /**
  * A READ of another database's tables from inside a transaction (split mode: outside the transaction, on that
- * database; single database: in the transaction, as before). Only for what the transaction shows or checks and never
- * writes back from — display names, a logo's date, a total for a screen. A write here is refused.
+ * database; single database: in the transaction, exactly as before — locks included). For what the transaction checks
+ * or shows and never writes back to that database: a lead's visibility, a display name, a logo's date. In split mode a
+ * FOR UPDATE here locks nothing beyond the statement (the other database is not in this transaction). Writes refused.
  */
 export async function sideRead<R = any>(q: Q, sql: string, values?: unknown[]): Promise<{ rows: R[]; rowCount: number | null }> {
-  if (/^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i.test(sql) || /\bfor\s+(update|share|no\s+key)/i.test(sql))
-    throw new Error('sideRead is for reads only');
+  if (/^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i.test(sql)) throw new Error('sideRead is for reads only');
   const m = splitMark(q);
   return m ? m.side().query<R>(sql, values) : q.query<R>(sql, values);
 }
+/** a Q for the reads of another database (sideRead for every statement) */
+export function foreign(q: Q): Q { return { query: (t: string, v?: unknown[]) => sideRead(q, t, v) } as Q; }
+
 export function markSplit<T extends Q>(q: T, mark: SplitMark): T {
   Object.defineProperty(q, SPLIT_Q, { value: mark, enumerable: false });
   return q;
@@ -59,7 +62,7 @@ export async function enqueueNotify(q: Q, n: NotifyEvent): Promise<void> {
 
 /** upserts parent tables first, deletes children first (the copies reference each other) */
 export const REPLICA_ORDER = ['departments', 'roles', 'permissions', 'teams', 'employees', 'role_permissions', 'employee_permissions',
-  'company_settings', 'developers', 'commission_projects', 'ex_units', 'brokerage_deals'];
+  'company_settings', 'developers', 'commission_projects', 'marketing_companies', 'ex_units', 'brokerage_deals'];
 for (const t of REPLICA_OWNER.keys()) if (!REPLICA_ORDER.includes(t)) throw new Error(`outbox: replica ${t} has no apply order`);
 
 interface Event { id: number; kind: 'replica' | 'notify' | 'command'; payload: any; pending: Domain[] }

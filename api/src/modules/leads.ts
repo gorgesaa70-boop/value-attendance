@@ -6,6 +6,8 @@ import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, has, teamMemberIds, type Actor } from '../auth/context.ts';
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
+import { defineCommand } from '../split/commands.ts';
+import { foreign } from '../split/outbox.ts';
 
 /**
  * نظام الليدز — see db/migrations/055_leads.sql.
@@ -1392,7 +1394,17 @@ export async function leadsSweep(q: Q, now: Date) {
  * The reservation side tells the lead: «حجز» made from it (the deposit still to be received), the deposit received,
  * the contract approved (تم البيع), the reservation cancelled (back to متابعة).
  */
+/**
+ * The unit's sale moved (reserved / deposit / contract / cancel) → its lead shows it (crm). The sale is a finance record:
+ * in the 4-database split this is a command applied in crm right after the finance commit (split/commands.ts); in one
+ * database it runs inside the same transaction, as before.
+ */
 export async function leadFromUnit(q: Q, unitId: string, event: 'reserved' | 'deposit' | 'contract' | 'cancel', byId: string | null, now: Date) {
+  await leadUnitEvent(q, { unitId, event, byId, at: now.toISOString() });
+}
+const leadUnitEvent = defineCommand<{ unitId: string; event: 'reserved' | 'deposit' | 'contract' | 'cancel'; byId: string | null; at: string }>(
+  'leads.unit_event', 'crm', async (q, { unitId, event, byId, at }) => {
+  const now = new Date(at);
   const u = await one(q, `SELECT u.*, p.name AS project_name FROM ex_units u JOIN commission_projects p ON p.id = u.project_id WHERE u.id = $1`, [unitId]);
   if (!u?.lead_id) return;
   const l = await one(q, `SELECT * FROM leads WHERE id = $1 FOR UPDATE`, [u.lead_id]);
@@ -1410,10 +1422,12 @@ export async function leadFromUnit(q: Q, unitId: string, event: 'reserved' | 'de
   await q.query(`UPDATE leads SET stage = $2, stage_changed_at = CASE WHEN stage = $2 THEN stage_changed_at ELSE $3 END, next_at = $4, reminded_at = NULL,
       last_action_at = $3, last_action_by = COALESCE($5, last_action_by), last_comment = $6, updated_at = $3 WHERE id = $1`,
     [l.id, stage, now, next, byId, text]);
-}
+});
 
 /** the reservation form asks for a lead: may this person reserve for it? (its salesman / his manager / the distributor) */
-export async function leadForReservation(q: Q, a: Actor, leadId: string) {
+export async function leadForReservation(q0: Q, a: Actor, leadId: string) {
+  // a check on the lead (crm) from inside a sale's transaction (finance): read from crm (split/outbox.ts sideRead)
+  const q = foreign(q0);
   const l = await one(q, `SELECT * FROM leads WHERE id = $1 FOR UPDATE`, [leadId]);
   if (!l || !await canSee(q, a, l.id)) throw invalid('الليد مش عندك', { field: 'leadId' });
   if (!await canWork(q, a, l)) throw forbidden('الحجز لسيلز العميل');
