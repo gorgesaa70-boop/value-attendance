@@ -97,6 +97,8 @@ export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrati
     await migrate(db, MIGRATIONS_DIR, { skip: (f) => except.includes(f) });
     await db.query(`UPDATE company_settings SET require_employee_documents = false, gps_required = false,
       payroll_auto_deductions = false, deduction_mode = 'per_minute'`);
+    // the same prepared migrations as the template (the whole suite runs on top of them, these suites included)
+    for (const f of EXTRA_MIGRATIONS) await db.query(readFileSync(join(PROPOSED_DIR, f), 'utf8'));
   } else {
     await ensureTemplate();
     await admin((p) => p.query(`CREATE DATABASE ${dbName} TEMPLATE ${TEMPLATE}`));

@@ -3,6 +3,7 @@ import { effectiveSql } from '../auth/permission-admin.ts';
 import { notSettled } from '../auth/context.ts';
 import { pushTo, type PushResult } from '../lib/fcm.ts';
 import { categoryOf, MANDATORY_FOR_HR_OWNER, type Category } from '../lib/notification-categories.ts';
+import { splitMark, enqueueNotify } from '../split/outbox.ts';
 
 // notification_preferences (proposed 094): read only once it exists — before, every notification is delivered as today
 let prefsTable: { at: number; ok: boolean } | null = null;
@@ -32,6 +33,10 @@ export async function suppressedFor(q: Q, to: string, category: Category): Promi
 export async function notify(q: Q, n: {
   to: string; type: string; title: string; body?: string; entity?: string; entityId?: string; dedupeKey: string;
 }): Promise<PushResult | null> {
+  // the 4-database split: inside a crm / finance / realestate transaction the notification is an outbox event of THAT
+  // transaction — it reaches core (preference, row, push) right after the commit, and never if the change rolled back
+  const on = splitMark(q)?.domain();
+  if (on && on !== 'core') { await enqueueNotify(q, n); return null; }
   // the recipient's own preference may silence a category (never a mandatory one); it never adds anyone
   const cat = categoryOf(n.type);
   if (cat && await suppressedFor(q, n.to, cat)) return null;

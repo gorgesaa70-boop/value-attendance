@@ -6,6 +6,9 @@ import { backupKeyConfigured, seal } from '../lib/secretbox.ts';
 import { hasBackupToken } from '../lib/backup-token.ts';
 import { mailEnabled } from '../lib/mail.ts';
 import { heartbeatReportDue, runDailyLeadsReport } from './leads-daily.ts';
+import { SPLIT_ENABLED } from '../db-split.ts';
+import { drainAll, outboxStatus, verifyReplicas } from '../split/outbox.ts';
+import { notify } from './notify.ts';
 
 /**
  * Daily backup export, read by a Google Apps Script in the owner's Google Drive.
@@ -29,7 +32,7 @@ const MAX_CHUNK = 3_500_000; // keep each reply under the hosting limit
 const authorized = (req: Req): boolean => hasBackupToken(req.headers);
 
 
-export const backupModule: Module = (r, { db, clock }) => {
+export const backupModule: Module = (r, { db, dbs, clock }) => {
   const guard = (req: Req) => { if (!authorized(req)) throw new AppError('unauthenticated', 'Backup token required'); };
   // the business data never leaves unencrypted: without BACKUP_ENCRYPTION_KEY (32 bytes, base64) nothing is exported
   // (the minute heartbeat below is not an export and keeps working)
@@ -47,7 +50,22 @@ export const backupModule: Module = (r, { db, clock }) => {
     if (mailEnabled() && heartbeatReportDue(clock())) {
       try { await runDailyLeadsReport(db, clock()); } catch { /* the GitHub knock or the next minute tries again */ }
     }
+    // the 4-database split: whatever the after-commit relay could not deliver (a database was briefly unreachable)
+    if (SPLIT_ENABLED) {
+      try { await drainAll(dbs, (q, n) => notify(q, n)); } catch { /* the next minute tries again; status shows it */ }
+    }
     return ok({ ok: true });
+  });
+
+  /**
+   * The split's health (scheduler token only): undelivered outbox events per database (count, oldest, failing with the
+   * last error) and every replica copy compared with its owner. Single-database build: { split: false }.
+   */
+  r.get('/backup/split/status', async (req) => {
+    guard(req);
+    if (!SPLIT_ENABLED) return ok({ split: false });
+    const replicas = await verifyReplicas(dbs);
+    return ok({ split: true, outbox: await outboxStatus(dbs), replicas, replicasInStep: replicas.every((x) => x.same) });
   });
 
   /** The table's primary-key columns (quoted) and types, in key order — straight from the catalog. */

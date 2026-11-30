@@ -2,6 +2,8 @@ import { appendFileSync } from 'node:fs';
 import type { Db, Q } from '../db.ts';
 import { TABLE_DOMAIN } from '../db-domains.ts';
 import { route } from '../db-router.ts';
+import { markSplit, drain, WRITES_OUTBOX } from '../split/outbox.ts';
+import { singleDbs } from '../db-split.ts';
 
 /**
  * Test-only diagnostics (TEST_DOMAIN_TRACE=<file>): wraps a Db and appends one JSON line per statement outside a
@@ -27,6 +29,11 @@ export function traceDb(db: Db, file: string): Db {
   };
   // what the split router would do (db-router.ts): refused = it would refuse this statement / transaction
   const WR = /^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i;
+  // with the outbox of proposed 106 in the test database, the trace also EMULATES the split's notifications: notify()
+  // inside a non-core transaction writes an outbox event and the relay delivers it after the commit, as in split mode
+  let outbox: Promise<boolean> | null = null;
+  const hasOutbox = () => (outbox ??= db.query<{ ok: boolean }>(`SELECT to_regclass('public.outbox') IS NOT NULL AS ok`).then((r) => r.rows[0].ok));
+  const deliver = async (q: Q, n: any) => (await import('../modules/notify.ts')).notify(q, n);
   return {
     async query(t, v) {
       const r = route(t); const where = caller();
@@ -35,8 +42,10 @@ export function traceDb(db: Db, file: string): Db {
     },
     async tx(fn) {
       const seen: string[] = []; const where = caller();
-      let dom: string | null = null; let wrote = false; let refused: string | null = null; let at = '';
-      const out = await db.tx(async (q: Q) => fn({ query: (t: string, v?: unknown[]) => {
+      let dom: string | null = null; let wrote = false; let refused: string | null = null; let at = ''; let emitted = false;
+      const emulate = await hasOutbox();
+      const out = await db.tx(async (q: Q) => fn(((x: Q) => (emulate ? markSplit(x, { domain: () => dom as any }) : x))({ query: (t: string, v?: unknown[]) => {
+        if (WRITES_OUTBOX.test(t)) emitted = true;
         seen.push(...tablesOf(t));
         const r = route(t);
         if (!refused) {
@@ -48,7 +57,11 @@ export function traceDb(db: Db, file: string): Db {
           if (WR.test(t)) wrote = true;
         }
         return q.query(t, v);
-      } } as Q));
+      } } as Q)));
+      if (emitted) {
+        const r = await drain(singleDbs(db), (dom ?? 'core') as any, deliver);
+        if (r.failed) write({ kind: 'outbox-failed', where, errors: r.errors });
+      }
       if (refused) write({ kind: 'refused-tx', where, at, why: refused });
       record(seen, 'tx', where);
       return out;

@@ -5,10 +5,14 @@ import { createDbs } from '../src/db-split.ts';
 import type { Db, Q } from '../src/db.ts';
 
 /** Phase 1: the router sends each statement to its database and refuses anything that would span two. */
-function fakeDbs() {
+function fakeDbs(identity: Record<string, string> = {}) {
   const log: string[] = [];
   const make = (name: string): Db => ({
-    query: async (t) => { log.push(`${name}: ${t}`); return { rows: [], rowCount: 0 }; },
+    query: async (t) => {
+      // the identity check (once, before the first statement): each database says which one it is
+      if (/split_identity/.test(t)) return { rows: [{ domain: identity[name] ?? name }] as any[], rowCount: 1 };
+      log.push(`${name}: ${t}`); return { rows: [], rowCount: 0 };
+    },
     async tx(fn) {
       log.push(`${name}: BEGIN`);
       try { const out = await fn({ query: async (t: string) => { log.push(`${name}: ${t}`); return { rows: [], rowCount: 0 }; } } as Q); log.push(`${name}: COMMIT`); return out; }
@@ -65,4 +69,43 @@ test('split: a transaction that WROTE on core cannot continue on another databas
     await q.query(`INSERT INTO audit_log (x) VALUES (1)`);   // written where the tx started (core)
     await q.query(`INSERT INTO leads (x) VALUES (1)`);
   }), CrossDatabaseError);
+});
+
+test('split: a connection string pointing at the wrong database is refused before any statement', async () => {
+  const { dbs, log } = fakeDbs({ crm: 'finance' });          // DATABASE_URL_CRM set to the finance database
+  const db = createRouterDb(dbs, true, { afterCommit: async () => {} });
+  await assert.rejects(db.query('SELECT * FROM leads'), /DATABASE_URL_CRM points at the finance database/);
+  await assert.rejects(db.tx(async (q) => { await q.query('INSERT INTO cash_receipts (x) VALUES (1)'); }), /DATABASE_URL_CRM/);
+  assert.deepEqual(log, [], 'nothing was sent anywhere');
+});
+
+test('split: notify() in a finance transaction becomes an outbox event of that transaction, delivered after the commit', async () => {
+  const { dbs, log } = fakeDbs(); const drained: string[] = [];
+  const db = createRouterDb(dbs, true, { afterCommit: async (d) => { drained.push(d); } });
+  const { notify } = await import('../src/modules/notify.ts');
+  await db.tx(async (q) => {
+    await q.query('INSERT INTO cash_receipts (x) VALUES (1)');
+    await notify(q, { to: 'e1', type: 'cash', title: 't', dedupeKey: 'k' });
+  });
+  assert.deepEqual(log.map((l) => l.replace(/\s+/g, ' ').slice(0, 60)), ['finance: BEGIN', 'finance: INSERT INTO cash_receipts (x) VALUES (1)',
+    'finance: INSERT INTO outbox (kind, payload, pending) VALUES ', 'finance: COMMIT']);
+  assert.deepEqual(drained, ['finance'], 'the relay runs once, after the commit');
+  // rolled back → the event goes with it, and no relay
+  drained.length = 0;
+  await assert.rejects(db.tx(async (q) => {
+    await q.query('INSERT INTO cash_receipts (x) VALUES (2)');
+    await notify(q, { to: 'e1', type: 'cash', title: 't', dedupeKey: 'k2' });
+    throw new Error('boom');
+  }), /boom/);
+  assert.deepEqual(drained, []);
+});
+
+test('split: writing a replicated row (owner database) triggers the relay; reading one does not', async () => {
+  const { dbs } = fakeDbs(); const drained: string[] = [];
+  const db = createRouterDb(dbs, true, { afterCommit: async (d) => { drained.push(d); } });
+  await db.query('SELECT * FROM employees');
+  assert.deepEqual(drained, []);
+  await db.query('UPDATE employees SET full_name = $1 WHERE id = $2', ['x', 'y']);
+  await db.tx(async (q) => { await q.query('UPDATE ex_units SET sold = true'); });
+  assert.deepEqual(drained, ['core', 'realestate']);
 });

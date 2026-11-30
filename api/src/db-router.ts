@@ -1,6 +1,7 @@
 import type { Db, Q } from './db.ts';
 import type { Dbs } from './db-split.ts';
 import { TABLE_DOMAIN, type Domain } from './db-domains.ts';
+import { markSplit, WRITES_OUTBOX, drain, checkIdentity, type NotifyEvent } from './split/outbox.ts';
 
 /**
  * Statement router for the 4 databases (plan phase 1). Every module keeps calling ctx.db; the router sends each
@@ -17,19 +18,8 @@ import { TABLE_DOMAIN, type Domain } from './db-domains.ts';
  * own tables and the replicas, so a mistake can never write into another domain's data.
  * Single-database mode (today): everything goes to core, unchanged.
  */
-/**
- * Read-only copies kept in every database, synced from the owner database through the outbox:
- *   identity from core (employees, teams, roles, permissions, settings) and the project / unit catalogue from
- *   realestate (commission_projects, developers, ex_units, brokerage_deals) — read everywhere, written only by the owner.
- */
-export const REPLICA_OWNER: ReadonlyMap<string, Domain> = new Map<string, Domain>([
-  ...['employees', 'teams', 'departments', 'roles', 'permissions', 'role_permissions', 'employee_permissions', 'company_settings']
-    .map((t) => [t, 'core'] as [string, Domain]),
-  ...['commission_projects', 'developers', 'ex_units', 'brokerage_deals'].map((t) => [t, 'realestate'] as [string, Domain]),
-]);
-export const REPLICATED = new Set(REPLICA_OWNER.keys());
-export const PER_DATABASE = new Set(['audit_log', 'schema_migrations', 'archived_rows', 'archive_restores', 'outbox',
-  'inbox_processed', 'action_otps', 'form_counters']);
+export { REPLICA_OWNER, REPLICATED, PER_DATABASE } from './split/replicas.ts';
+import { REPLICA_OWNER, REPLICATED, PER_DATABASE } from './split/replicas.ts';
 
 export class CrossDatabaseError extends Error {
   constructor(public domains: Domain[], public sql: string) {
@@ -63,18 +53,47 @@ export function route(sql: string): Routed {
   return { domains: [...own].sort() as Domain[], floating, writesReplica };
 }
 
-export function createRouterDb(dbs: Dbs, split: boolean): Db {
+export interface RouterOptions {
+  /** delivers the outbox right after a commit that wrote an event (default: the relay of split/outbox.ts) */
+  afterCommit?: (domain: Domain) => Promise<void>;
+  /** checks once, before the first statement, that each connection string points at its own database (default: on) */
+  checkIdentity?: boolean;
+}
+
+/** the default relay: delivers the events of `domain`; a failure never fails the request (the heartbeat retries) */
+export function relayAfterCommit(dbs: Dbs) {
+  const deliver = async (q: Q, n: NotifyEvent) => (await import('./modules/notify.ts')).notify(q, n);
+  return async (domain: Domain) => {
+    try {
+      const r = await drain(dbs, domain, deliver);
+      if (r.errors.length) console.error({ outbox: domain, failed: r.failed, errors: r.errors.slice(0, 3) });
+    } catch (e) { console.error({ outbox: domain, error: (e as Error).message }); }
+  };
+}
+
+export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {}): Db {
   if (!split) return dbs.core;
+  const afterCommit = opts.afterCommit ?? relayAfterCommit(dbs);
+  let identity: Promise<void> | null = opts.checkIdentity === false ? Promise.resolve() : null;
+  const ready = () => (identity ??= checkIdentity(dbs).catch((e) => { identity = null; throw e; }));
+  /** a statement that leaves an event in the outbox of its database: a replicated row written, or notify() */
+  const emits = (t: string, r: Routed) => r.writesReplica || WRITES_OUTBOX.test(t);
   const pick = (sql: string, current?: Domain): Domain => {
     const r = route(sql);
     if (r.domains.length > 1) throw new CrossDatabaseError(r.domains, sql);
     return r.domains[0] ?? current ?? 'core';
   };
-  return {
-    query: async (t, v) => dbs.of(pick(t)).query(t, v),
+  return markSplit({
+    query: async (t, v) => {
+      await ready();
+      const d = pick(t); const out = await dbs.of(d).query(t, v);
+      if (emits(t, route(t))) await afterCommit(d);
+      return out;
+    },
     async tx(fn) {
+      await ready();
       // the transaction starts on core and moves to the first domain it needs, as long as it has only READ so far
-      let domain: Domain | null = null; let wrote = false;
+      let domain: Domain | null = null; let wrote = false; let emitted = false;
       let open: { d: Domain; q: Q; done: (ok: boolean) => Promise<void> } | null = null;
       const begin = async (d: Domain) => {
         let release!: (ok: boolean) => void; let ready!: (q: Q) => void;
@@ -83,8 +102,8 @@ export function createRouterDb(dbs: Dbs, split: boolean): Db {
         const q = await qReady;
         open = { d, q, done: async (ok) => { release(ok); await finished.catch((e) => { if (ok) throw e; }); } };
       };
-      const q: Q = {
-        async query(t, v) {
+      const q: Q = markSplit({
+        async query(t: string, v?: unknown[]) {
           const r = route(t);
           if (r.domains.length > 1) throw new CrossDatabaseError(r.domains, t);
           const need = r.domains[0];
@@ -97,18 +116,21 @@ export function createRouterDb(dbs: Dbs, split: boolean): Db {
             throw new CrossDatabaseError([open.d, need], t);
           } else if (need && domain === null) domain = need;
           if (WRITE.test(t)) wrote = true;
+          if (emits(t, r)) emitted = true;
           return open!.q.query(t, v);
         },
-      };
+      } as Q, { domain: () => domain });
+      let committed: Domain | null = null;
       try {
         const out = await fn(q);
-        if (open) await (open as { done: (ok: boolean) => Promise<void> }).done(true);
+        if (open) { const o = open as { d: Domain; done: (ok: boolean) => Promise<void> }; await o.done(true); committed = o.d; }
+        if (emitted && committed) await afterCommit(committed);
         return out;
       } catch (e) {
-        if (open) await (open as { done: (ok: boolean) => Promise<void> }).done(false).catch(() => {});
+        if (open && !committed) await (open as { done: (ok: boolean) => Promise<void> }).done(false).catch(() => {});
         throw e;
       }
     },
     end: () => dbs.end(),
-  };
+  } as Db, { domain: () => null });
 }

@@ -40,7 +40,7 @@ const LIST: Record<Domain, string> = {
  * employee directory (synced from core; never written by the API outside the sync).
  */
 export const IN_EVERY_DATABASE = ['schema_migrations', 'archived_rows', 'archive_restores', 'outbox', 'inbox_processed',
-  'directory_employees'] as const;
+  'split_identity', 'directory_employees'] as const;
 
 /** table name → its domain */
 export const TABLE_DOMAIN: ReadonlyMap<string, Domain> = (() => {

@@ -1,0 +1,146 @@
+import { test, after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { harness, insertEmployee, type Harness } from './helpers.ts';
+import { createDb, type Db } from '../src/db.ts';
+import { createDbs, type Dbs } from '../src/db-split.ts';
+import { createRouterDb, CrossDatabaseError } from '../src/db-router.ts';
+import { DOMAINS, type Domain } from '../src/db-domains.ts';
+import { drain, drainAll, installSplitTriggers, outboxStatus, resyncReplica, verifyReplicas, checkIdentity } from '../src/split/outbox.ts';
+import { notify } from '../src/modules/notify.ts';
+
+/**
+ * Phase 1 step 1 on FOUR real databases (each a clone of the migrated template + proposed 106, set up as one domain):
+ * replica copies follow their owner, copies are read-only, notifications from a finance transaction reach core exactly
+ * once and only if the transaction committed, and a broken event never blocks the others.
+ */
+const M106 = readFileSync(new URL('../../db/proposed/106_split_outbox.sql', import.meta.url), 'utf8');
+const hs = {} as Record<Domain, Harness>;
+let dbs: Dbs; let db: Db;
+const deliver = (q: any, n: any) => notify(q, n);
+
+before(async () => {
+  for (const d of DOMAINS) {
+    hs[d] = await harness();
+    await hs[d].db.query(M106);
+    await installSplitTriggers(hs[d].db, d);
+  }
+  const url = (d: Domain) => { const u = new URL(process.env.TEST_PG_URL ?? 'postgres://postgres:dev@127.0.0.1:5433/postgres'); u.pathname = '/' + hs[d].dbName; return u.toString(); };
+  dbs = createDbs({ core: url('core'), crm: url('crm'), finance: url('finance'), realestate: url('realestate') }, (u) => createDb(u, 4));
+  db = createRouterDb(dbs, true);
+});
+after(async () => { await dbs.end(); for (const d of DOMAINS) await hs[d].close(); });
+
+const nameIn = async (d: Domain, id: string) => (await hs[d].db.query(`SELECT full_name FROM employees WHERE id = $1`, [id])).rows[0]?.full_name;
+
+test('an employee added / renamed on core appears in the copy of every other database right after the commit', async () => {
+  const id = await insertEmployee(db, { code: 'SPL1', name: 'أحمد', role: 'sales_employee' });
+  for (const d of ['crm', 'finance', 'realestate'] as Domain[]) assert.equal(await nameIn(d, id), 'أحمد', d);
+  await db.tx(async (q) => { await q.query(`UPDATE employees SET full_name = 'أحمد علي' WHERE id = $1`, [id]); });
+  for (const d of ['crm', 'finance', 'realestate'] as Domain[]) assert.equal(await nameIn(d, id), 'أحمد علي', d);
+  assert.ok((await verifyReplicas(dbs)).every((r) => r.same), 'every copy equals its owner');
+});
+
+test('a permission removed on core is removed from the copies (composite key)', async () => {
+  const id = (await hs.core.db.query(`SELECT id FROM employees WHERE code = 'SPL1'`)).rows[0].id;
+  const perm = (await hs.core.db.query(`SELECT key FROM permissions ORDER BY key LIMIT 1`)).rows[0].key;
+  await db.query(`INSERT INTO employee_permissions (employee_id, perm_key, allow) VALUES ($1, $2, true)`, [id, perm]);
+  const has = async (d: Domain) => (await hs[d].db.query(`SELECT 1 FROM employee_permissions WHERE employee_id = $1 AND perm_key = $2`, [id, perm])).rowCount;
+  assert.equal(await has('finance'), 1);
+  await db.query(`DELETE FROM employee_permissions WHERE employee_id = $1 AND perm_key = $2`, [id, perm]);
+  for (const d of ['crm', 'finance', 'realestate'] as Domain[]) assert.equal(await has(d), 0, d);
+});
+
+test('the unit catalogue follows realestate (another owner)', async () => {
+  const before = (await verifyReplicas(dbs)).filter((r) => r.table === 'ex_units');
+  assert.ok(before.length === 3 && before.every((r) => r.same));
+  const by = (await hs.core.db.query(`SELECT id FROM employees WHERE code = 'SPL1'`)).rows[0].id;
+  const pid = (await db.query(`INSERT INTO commission_projects (name, total_pct, sales_pct, manager_pct, company_pct, created_by)
+    VALUES ('مشروع التقسيم', 3, 1, 0.5, 1.5, $1) RETURNING id`, [by])).rows[0].id;
+  for (const d of ['core', 'crm', 'finance'] as Domain[])
+    assert.equal((await hs[d].db.query(`SELECT name FROM commission_projects WHERE id = $1`, [pid])).rows[0]?.name, 'مشروع التقسيم', d);
+  assert.ok((await verifyReplicas(dbs)).every((r) => r.same));
+});
+
+test('a copy is read-only: a direct write in finance is refused, and the router never sends it there', async () => {
+  await assert.rejects(hs.finance.db.query(`UPDATE employees SET full_name = 'x'`), /replica_read_only: employees is a read-only copy here; it is written only in the core database/);
+  await assert.rejects(hs.core.db.query(`DELETE FROM ex_units`), /replica_read_only: ex_units/);
+  await assert.rejects(db.tx(async (q) => {
+    await q.query(`UPDATE cash_receipts SET notes = notes WHERE false`);   // wrote on finance
+    await q.query(`UPDATE employees SET full_name = 'x'`);
+  }), CrossDatabaseError);
+});
+
+test('notify() in a finance transaction: delivered to core after the commit, never when it rolled back, never twice', async () => {
+  const to = (await hs.core.db.query(`SELECT id FROM employees WHERE code = 'SPL1'`)).rows[0].id;
+  const count = async (k: string) => (await hs.core.db.query(`SELECT count(*)::int AS n FROM notifications WHERE dedupe_key = $1`, [k])).rows[0].n;
+  await db.tx(async (q) => {
+    await q.query(`SELECT 1 FROM cash_receipts LIMIT 1`);       // the transaction is on finance
+    await notify(q, { to, type: 'cash_receipt', title: 'وصل جديد', dedupeKey: 'split-n1' });
+    assert.equal(await count('split-n1'), 0, 'not in core before the commit');
+  });
+  assert.equal(await count('split-n1'), 1, 'in core right after the commit');
+  await assert.rejects(db.tx(async (q) => {
+    await q.query(`SELECT 1 FROM cash_receipts LIMIT 1`);
+    await notify(q, { to, type: 'cash_receipt', title: 'وصل', dedupeKey: 'split-n2' });
+    throw new Error('rolled back');
+  }), /rolled back/);
+  await drainAll(dbs, deliver);
+  assert.equal(await count('split-n2'), 0, 'a rolled-back change never notifies');
+  // the relay stopped after core committed but before finance recorded it: the event is still pending in finance
+  const ev = (await hs.finance.db.query(`INSERT INTO outbox (kind, payload, pending) VALUES ('notify', $1, '{core}') RETURNING id`,
+    [JSON.stringify({ to, type: 'cash_receipt', title: 'مرة واحدة', dedupeKey: 'split-n3' })])).rows[0].id;
+  await drain(dbs, 'finance', deliver);
+  await hs.finance.db.query(`UPDATE outbox SET delivered_at = NULL, pending = '{core}' WHERE id = $1`, [ev]);   // as if never marked
+  await drain(dbs, 'finance', deliver);
+  assert.equal(await count('split-n3'), 1, 'applied exactly once (inbox_processed)');
+});
+
+test('events delivered out of order still converge to the owner’s current row', async () => {
+  const id = (await hs.core.db.query(`SELECT id FROM employees WHERE code = 'SPL1'`)).rows[0].id;
+  // two changes; the newer event is delivered first, the older one later — the copy ends at the owner's current value
+  await hs.core.db.query(`UPDATE employees SET full_name = 'الأول' WHERE id = $1`, [id]);
+  await hs.core.db.query(`UPDATE employees SET full_name = 'الأخير' WHERE id = $1`, [id]);
+  const evs = (await hs.core.db.query(`SELECT id FROM outbox WHERE delivered_at IS NULL ORDER BY id`)).rows.map((r) => r.id);
+  assert.ok(evs.length >= 2);
+  await hs.core.db.query(`UPDATE outbox SET delivered_at = now() WHERE id = $1`, [evs[0]]);    // hold the older one back
+  await drain(dbs, 'core', deliver);
+  assert.equal(await nameIn('finance', id), 'الأخير');
+  await hs.core.db.query(`UPDATE outbox SET delivered_at = NULL WHERE id = $1`, [evs[0]]);
+  await drain(dbs, 'core', deliver);
+  assert.equal(await nameIn('finance', id), 'الأخير', 'the late, older event re-reads the owner: no step back');
+});
+
+test('a broken event is kept with its error and never blocks the others; status shows it', async () => {
+  await hs.core.db.query(`INSERT INTO outbox (kind, payload, pending) VALUES ('replica', '{"table":"no_such_table","keys":[]}', '{finance}')`);
+  const id = (await hs.core.db.query(`SELECT id FROM employees WHERE code = 'SPL1'`)).rows[0].id;
+  await db.query(`UPDATE employees SET full_name = 'بعد العطل' WHERE id = $1`, [id]);
+  assert.equal(await nameIn('finance', id), 'بعد العطل', 'the good event went through');
+  const st = await outboxStatus(dbs);
+  assert.equal(st.core!.failing, 1);
+  assert.match(st.core!.lastError ?? '', /finance: replica event for unknown table no_such_table/);
+  await hs.core.db.query(`UPDATE outbox SET delivered_at = now(), pending = '{}' WHERE payload->>'table' = 'no_such_table'`);
+});
+
+test('verify finds a copy that drifted; resync repairs it from the owner', async () => {
+  await hs.crm.db.tx(async (q) => {
+    await q.query(`SELECT set_config('valunivo.replica_apply', 'on', true)`);
+    await q.query(`UPDATE employees SET full_name = 'خطأ' WHERE code = 'SPL1'`);
+  });
+  const bad = (await verifyReplicas(dbs)).filter((r) => !r.same);
+  assert.deepEqual(bad.map((r) => `${r.table}@${r.copy}`), ['employees@crm']);
+  await resyncReplica(dbs, 'employees', 'crm');
+  assert.ok((await verifyReplicas(dbs)).every((r) => r.same));
+});
+
+test('a connection string pointing at another database stops the split before anything runs', async () => {
+  const swapped = createDbs({ core: url2('core'), crm: url2('finance'), finance: url2('finance'), realestate: url2('realestate') }, (u) => createDb(u, 1));
+  try {
+    await assert.rejects(checkIdentity(swapped), /DATABASE_URL_CRM points at the finance database/);
+    const r = createRouterDb(swapped, true);
+    await assert.rejects(r.query(`SELECT 1 FROM leads`), /DATABASE_URL_CRM/);
+  } finally { await swapped.end(); }
+  // installing a database as another domain is refused too
+  await assert.rejects(installSplitTriggers(hs.crm.db, 'finance'), /this database is crm, not finance/);
+});
+function url2(d: Domain) { const u = new URL(process.env.TEST_PG_URL ?? 'postgres://postgres:dev@127.0.0.1:5433/postgres'); u.pathname = '/' + hs[d].dbName; return u.toString(); }
