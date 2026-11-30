@@ -22,6 +22,8 @@ class ApiService {
   static Future<void> signOut() => JphBridge.session.logout();
   /// Permission check for screens (e.g. the owner-only "no attendance" switch).
   static bool can(String p) => JphRouter.can(p);
+  /// owner / administrative officer by role key (menu visibility only — the server decides every action)
+  static bool get ownerOrAdminOfficer => JphBridge.session.ownerOrAdminOfficer;
 }
 
 class JphRouter {
@@ -319,6 +321,25 @@ class JphRouter {
         case 'set_position_permissions':
           await _api.put('/roles/${p['key']}/permissions', {'permissions': p['permissions']});
           return _ok({'message': 'تم حفظ الصلاحيات'});
+
+        // ---- GPS attendance policy (proposed 099): the server answers who may change it (canChange) and refuses others
+        case 'gps_policy_get':
+          return _ok((await _api.get('/attendance/location-policy')).cast<String, dynamic>());
+        case 'gps_policy_save':
+          final saved = await _api.patch('/attendance/location-policy', {
+            for (final k in gpsPolicyFields) if (p[k] != null) k: p[k],
+          });
+          return _ok({...saved, 'message': 'تم حفظ سياسة الموقع'});
+
+        // ---- KPI month closing (proposed 100): the server locks the month and answers who may close / reopen (canManage)
+        case 'kpi_periods':
+          return _ok((await _api.get('/kpi/periods')).cast<String, dynamic>());
+        case 'kpi_period_close':
+          final closed = await _api.post('/kpi/periods/${p['month']}/close', const <String, dynamic>{});
+          return _ok({...closed, 'message': 'تم قفل الشهر'});
+        case 'kpi_period_reopen':
+          await _api.post('/kpi/periods/${p['month']}/reopen', {'reason': p['reason']});
+          return _ok({'message': 'تم فتح الشهر'});
 
         // ---- position-based KPIs + evaluations (Phase 4)
         case 'kpi_setup':
@@ -682,8 +703,26 @@ class JphRouter {
     'submission_delayed', 'app_update_required',
   };
 
+  /// the GPS policy fields the server accepts on PATCH /attendance/location-policy
+  static const gpsPolicyFields = ['locationPolicyMode', 'locationRequireFixTime', 'locationMaxAccuracyM', 'locationBoundaryToleranceM',
+    'locationMaxAgeSeconds', 'locationMaxClockSkewS', 'locationMaxNetworkDelayS'];
+
   static String _message(ApiException e) {
     if (e.isNetwork) return kNetworkErrorMessage;
+    // KPI month closing / GPS policy (proposed 099 / 100): the server's answer is the truth (another person may have
+    // closed or reopened the month a moment ago)
+    switch (e.details?['reason']) {
+      case 'period_closed':
+        return 'الشهر ده مقفول بالفعل';
+      case 'period_open':
+        return 'الشهر ده مفتوح بالفعل';
+      case 'period_not_over':
+        return 'مينفعش يتقفل الشهر الجاري أو شهر جاي — يتقفل بعد ما يخلص';
+      case 'migration_pending':
+        return 'قفل الشهور لسه مش متفعّل على السيرفر';
+      case 'not_installed':
+        return 'سياسة الموقع لسه مش متفعّلة على السيرفر';
+    }
     if (e.status == 401) return 'انتهت الجلسة، سجّل الدخول مرة أخرى';
     if (e.details?['reason'] == 'device_mismatch') return 'الحساب ده متسجل على موبايل تاني. كلّم الإدارة تفك الربط';
     if (e.details?['reason'] == 'device_pending') return 'الجهاز ده جديد على حسابك 📱 — اتبعت طلب للمدير العام / المسؤول الإداري، وأول ما يوافق تقدر تدخل منه';

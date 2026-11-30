@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -10,6 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'office_geofence.dart';
 import 'ring_alert.dart';
 import 'token_store.dart';
 
@@ -156,13 +156,6 @@ class _Worker {
     await service.stopSelf();
   }
 
-  static double _dist(double lat1, double lng1, double lat2, double lng2) {
-    const r = 6371000.0, rad = math.pi / 180;
-    final dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
-    final x = math.pow(math.sin(dLat / 2), 2) + math.cos(lat1 * rad) * math.cos(lat2 * rad) * math.pow(math.sin(dLng / 2), 2);
-    return 2 * r * math.asin(math.sqrt(x));
-  }
-
   Future<void> _onFix(Position pos) async {
     if (_done) return;
     _lastFix = DateTime.now();
@@ -234,17 +227,17 @@ class _Worker {
   /// no office / the fix is too weak to say.
   Future<bool?> _checkOffice(SharedPreferences p, Position pos) async {
     List<Map<String, dynamic>> offices = [];
-    double margin = 0;
+    double margin = 0, weakFixM = defaultWeakFixM;
     try {
       final j = jsonDecode(p.getString('offices_cache') ?? '{}') as Map<String, dynamic>;
       offices = ((j['offices'] as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       margin = ((j['margin'] ?? 0) as num).toDouble();
+      weakFixM = ((j['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
     } catch (_) {}
-    if (offices.isEmpty || pos.accuracy > 200) return null; // weak GPS never counts as leaving
-    final outside = offices.every((o) =>
-        _dist(pos.latitude, pos.longitude, (o['lat'] as num).toDouble(), (o['lng'] as num).toDouble()) >
-        (o['radiusM'] as num).toDouble() + margin);
-    if (!outside) {
+    // the server's rule (office_geofence.dart): outline or circle, weak / edge readings are never an exit
+    final place = trackingPlace(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, weakFixM: weakFixM);
+    if (place == OfficePlace.unknown) return null;
+    if (place == OfficePlace.inside) {
       await p.remove('bg_ringed_outside');
       return false;
     }

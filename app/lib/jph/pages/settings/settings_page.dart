@@ -43,6 +43,8 @@ import '../multi_company/company_info_page.dart';
 import '../multi_company/company_logo_page.dart';
 import '../multi_company/positions_page.dart';
 import 'late_rules_page.dart';
+import 'gps_policy_page.dart';
+import '../multi_company/kpi_periods_page.dart';
 import '../multi_company/kpi_page.dart';
 import '../multi_company/platform_dashboard_page.dart';
 import '../../widgets/app_nav.dart';
@@ -689,6 +691,10 @@ class _SettingsPageState extends State<SettingsPage> {
         if (ApiService.can('positions.manage') || ApiService.can('roles.manage'))
           ('المسميات الوظيفية', Icons.work_outline_rounded, () => const PositionsPage()),
         if (ApiService.can('settings.manage')) ('خصم التأخير', Icons.timer_off_outlined, () => const LateRulesPage()),
+        if (ApiService.ownerOrAdminOfficer || ApiService.can('settings.manage') || ApiService.can('attendance.config'))
+          ('سياسة موقع الحضور', Icons.gps_fixed_rounded, () => const GpsPolicyPage()),
+        if (ApiService.ownerOrAdminOfficer || ApiService.can('kpi.config') || ApiService.can('kpi.read_all') || ApiService.can('kpi.read_team'))
+          ('قفل شهور الـ KPI', Icons.event_available_rounded, () => const KpiPeriodsPage()),
         if (ApiService.can('settings.manage') || ApiService.can('attendance.config'))
           ('لوجو الشركة', Icons.verified_rounded, () => const CompanyLogoPage()),
         if (ApiService.can('attendance.config'))
