@@ -21,7 +21,8 @@
       "fix/partner-device-approval": false,
       "fix/partner-campaigns": false,
       "fix/partner-campaign-active": false,
-      "release-prep/2026-11-29-gps-kpi-native": false
+      "release-prep/2026-11-29-gps-kpi-native": false,
+      "feat/internal-wallet": false
     }
   }
 }

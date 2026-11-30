@@ -30,6 +30,7 @@ import '../pages/exclusive/exclusive_projects_page.dart' show SalesHubPage;
 import '../pages/multi_company/kpi_page.dart';
 import '../pages/cash/cashbox_hub_page.dart';
 import '../pages/leads/leads_dashboard_page.dart';
+import '../pages/wallet/wallet_lists.dart' show openWalletNotification;
 
 /// In-app notification center with an audible ring (no push service on the free plan):
 /// polls the API while the app runs (Android keeps running in the background during a shift),
@@ -73,6 +74,7 @@ class AlertCenter with WidgetsBindingObserver {
       return (Icons.account_balance_wallet_rounded, Ar.amber.shade700);
     }
     if (type.startsWith('commission_')) return (Icons.workspace_premium_rounded, Ar.amber.shade700);
+    if (type.startsWith('wallet_')) return (Icons.savings_rounded, Ar.green.shade700);
     if (type.startsWith('exclusive_') || type.startsWith('sale_')) return (Icons.apartment_rounded, Ar.tan.shade700);
     if (type.contains('unauthorized') || type.contains('overdue')) return (Icons.warning_amber_rounded, Ar.red.shade600);
     if (type.startsWith('checkin') || type.startsWith('checkout') || type.startsWith('attendance')) {
@@ -88,6 +90,8 @@ class AlertCenter with WidgetsBindingObserver {
     final s = JphBridge.session;
     final uid = s.me?['code']?.toString() ?? '', name = s.name, role = s.me?['role_name_ar']?.toString() ?? '';
     Future<void> go(Widget page) => Navigator.of(ctx).push(MaterialPageRoute(builder: (_) => page));
+    // المحفظة الداخلية: the debt or the shared bill the notification is about (never another screen)
+    if (type.startsWith('wallet_')) return openWalletNotification(ctx, type, id);
     if (type.startsWith('request_')) return go(LeaveSummaryPage(uid: uid, name: name, role: role));
     if (type.startsWith('advance_') || type == 'finance_awaiting') return go(AdvanceRequestPage(uid: uid, name: name, role: role));
     if (type.startsWith('commission_')) return go(const CommissionsPage(requestsOnly: true));
