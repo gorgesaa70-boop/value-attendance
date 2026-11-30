@@ -10,15 +10,24 @@ import { TABLE_DOMAIN, type Domain } from './db-domains.ts';
  *   - a statement whose tables belong to two databases is REFUSED (CrossDatabaseError) — never sent anywhere;
  *   - a transaction runs on ONE database; a statement for a second database inside it is REFUSED and the whole
  *     transaction rolls back — nothing is half written;
- *   - reads of the replicated identity tables (employees, teams, …: a read-only copy in every database, synced from
- *     core) run where the transaction already is; WRITES to them always belong to core;
+ *   - reads of the replicated tables (REPLICA_OWNER: a read-only copy in every database, synced from the owner)
+ *     run where the transaction already is; WRITES to them always go to the owner database;
  *   - per-database tables (audit_log, archive, outbox …) are written in the database the transaction runs on.
  * A statement sent to the wrong database fails loudly ("relation does not exist"): each database holds only its
  * own tables and the replicas, so a mistake can never write into another domain's data.
  * Single-database mode (today): everything goes to core, unchanged.
  */
-export const REPLICATED = new Set(['employees', 'teams', 'departments', 'roles', 'permissions', 'role_permissions',
-  'employee_permissions', 'company_settings']);
+/**
+ * Read-only copies kept in every database, synced from the owner database through the outbox:
+ *   identity from core (employees, teams, roles, permissions, settings) and the project / unit catalogue from
+ *   realestate (commission_projects, developers, ex_units, brokerage_deals) — read everywhere, written only by the owner.
+ */
+export const REPLICA_OWNER: ReadonlyMap<string, Domain> = new Map<string, Domain>([
+  ...['employees', 'teams', 'departments', 'roles', 'permissions', 'role_permissions', 'employee_permissions', 'company_settings']
+    .map((t) => [t, 'core'] as [string, Domain]),
+  ...['commission_projects', 'developers', 'ex_units', 'brokerage_deals'].map((t) => [t, 'realestate'] as [string, Domain]),
+]);
+export const REPLICATED = new Set(REPLICA_OWNER.keys());
 export const PER_DATABASE = new Set(['audit_log', 'schema_migrations', 'archived_rows', 'archive_restores', 'outbox',
   'inbox_processed', 'action_otps', 'form_counters']);
 
@@ -45,7 +54,7 @@ export function route(sql: string): Routed {
     if (PER_DATABASE.has(t)) continue;
     if (REPLICATED.has(t)) {
       if (writing && (kw === 'into' || kw === 'update' || kw === 'truncate' || (kw === 'from' && /^\s*delete/i.test(sql)))) {
-        writesReplica = true; own.add('core'); floating = false;
+        writesReplica = true; own.add(REPLICA_OWNER.get(t)!); floating = false;
       }
       continue;
     }
