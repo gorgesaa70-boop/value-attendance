@@ -50,13 +50,30 @@ class ShiftTracker {
   }
 
   /// true when the phone just rang for leaving the office (the server is told at once, not at the next interval).
+  List<String> _recent = const [];
+  ({double lat, double lng, DateTime at})? _trusted;
+  DateTime? _pendingOut;
+  bool _urgent = false;
+
   Future<bool> _checkOffice(Position pos) async {
     // the server's rule (office_geofence.dart): the saved outline when there is one, else the circle; a weak reading
     // or one whose accuracy circle still touches the office + margin is never an exit
-    final place = trackingPlace(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, weakFixM: _weakFixM);
-    if (place == OfficePlace.unknown) return false;
-    if (place == OfficePlace.inside) {
+    // + the Confidence Engine: frozen network points and impossible jumps say nothing; an exit needs one strong
+    // reading or two a minute apart
+    final now = DateTime.now();
+    final frozen = seenBefore(_recent, pos.latitude, pos.longitude);
+    _recent = remember(_recent, pos.latitude, pos.longitude);
+    final ev = exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now);
+    if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
+    final c = confirmExit(ev, now, _pendingOut, strong: strongOutside(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM));
+    _pendingOut = c.pendingSince;
+    if (ev == Evidence.none) return false;
+    if (ev == Evidence.inside) {
       _ringedOutside = false;
+      return false;
+    }
+    if (!c.confirmed) {
+      _urgent = true;
       return false;
     }
     if (_ringedOutside || await _allowedOut()) return false;
@@ -168,7 +185,9 @@ class ShiftTracker {
     if (!running) return; // switched off for this employee: stopped, nothing sent
     final now = DateTime.now();
     // a departure the phone just saw goes to the server right away (it alerts the managers), not at the next interval
-    if (!rang && _lastSent != null && now.difference(_lastSent!) < Duration(minutes: _intervalMin) - const Duration(seconds: 20)) return;
+    final soon = _urgent && (_lastSent == null || now.difference(_lastSent!) >= const Duration(seconds: 50));
+    _urgent = false;
+    if (!rang && !soon && _lastSent != null && now.difference(_lastSent!) < Duration(minutes: _intervalMin) - const Duration(seconds: 20)) return;
     _lastSent = now;
     try {
       // send anything recorded offline first (e.g. the check-in) so the order is kept

@@ -115,6 +115,8 @@ class _Worker {
   DateTime? _lastSent;
   DateTime? _lastFix;
   bool _done = false;
+  bool _urgent = false;
+  DateTime? _recheckAt;
 
   static const _queueKey = 'bg_ping_queue';
 
@@ -170,12 +172,18 @@ class _Worker {
     final rang = outside == true && !rangBefore && p.getBool('bg_ringed_outside') == true;
     _status(outside);
     final every = Duration(minutes: p.getInt('bg_tracking_interval') ?? 5) - const Duration(seconds: 20);
-    if (!rang && _lastSent != null && DateTime.now().difference(_lastSent!) < every) return;
+    // an unconfirmed outside reading, or the server asked for the next reading soon: sent now (at most every 50 s)
+    final soon = (_urgent || (_recheckAt != null && !DateTime.now().isBefore(_recheckAt!))) &&
+        (_lastSent == null || DateTime.now().difference(_lastSent!) >= const Duration(seconds: 50));
+    _urgent = false;
+    if (!rang && !soon && _lastSent != null && DateTime.now().difference(_lastSent!) < every) return;
+    _recheckAt = null;
     _lastSent = DateTime.now();
     await _flush(p);
     final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true};
     try {
       final r = await api.post('/tracking/ping', body);
+      if (r['recheckSeconds'] is num) _recheckAt = DateTime.now().add(Duration(seconds: (r['recheckSeconds'] as num).toInt()));
       // following was turned off for this employee (or the company): the service stops
       if (r['tracking'] == false) {
         await p.setBool('tracking_enabled', false);
@@ -234,12 +242,39 @@ class _Worker {
       margin = ((j['margin'] ?? 0) as num).toDouble();
       weakFixM = ((j['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
     } catch (_) {}
-    // the server's rule (office_geofence.dart): outline or circle, weak / edge readings are never an exit
-    final place = trackingPlace(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, weakFixM: weakFixM);
-    if (place == OfficePlace.unknown) return null;
-    if (place == OfficePlace.inside) {
+    // the server's Confidence Engine (office_geofence.dart): outline or circle; a weak, edge, frozen-network or
+    // impossible-jump reading is evidence of nothing; an exit needs one strong reading or two a minute apart
+    final recent = p.getStringList('bg_recent_coords') ?? const <String>[];
+    final frozen = seenBefore(recent, pos.latitude, pos.longitude);
+    await p.setStringList('bg_recent_coords', remember(recent, pos.latitude, pos.longitude));
+    final lastLat = p.getDouble('bg_trusted_lat'), lastLng = p.getDouble('bg_trusted_lng'), lastAt = p.getInt('bg_trusted_at');
+    final prev = lastLat == null || lastLng == null || lastAt == null
+        ? null
+        : (lat: lastLat, lng: lastLng, at: DateTime.fromMillisecondsSinceEpoch(lastAt));
+    final now = DateTime.now();
+    final ev = exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now);
+    if (ev != Evidence.none) {
+      await p.setDouble('bg_trusted_lat', pos.latitude);
+      await p.setDouble('bg_trusted_lng', pos.longitude);
+      await p.setInt('bg_trusted_at', now.millisecondsSinceEpoch);
+    }
+    final pendingMs = p.getInt('bg_out_pending');
+    final c = confirmExit(ev, now, pendingMs == null ? null : DateTime.fromMillisecondsSinceEpoch(pendingMs),
+        strong: strongOutside(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin));
+    if (c.pendingSince == null) {
+      await p.remove('bg_out_pending');
+    } else {
+      await p.setInt('bg_out_pending', c.pendingSince!.millisecondsSinceEpoch);
+    }
+    if (ev == Evidence.none) return null;
+    if (ev == Evidence.inside) {
       await p.remove('bg_ringed_outside');
       return false;
+    }
+    // an outside reading not confirmed yet: tell the server now (it asks for the next one soon), no ring yet
+    if (!c.confirmed) {
+      _urgent = true;
+      return null;
     }
     if (p.getBool('bg_ringed_outside') == true || await _allowedOut(p)) return true;
     // «تتبع أثناء العمل» / «حضور وانصراف» switched off since the shift started: no ring, the service stops

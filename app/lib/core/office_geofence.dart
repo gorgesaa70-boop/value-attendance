@@ -90,3 +90,58 @@ OfficePlace trackingPlace(double lat, double lng, double? accuracyM, List<Map<St
   if (d > marginM + accuracyM) return OfficePlace.outside;
   return OfficePlace.unknown;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Confidence Engine — the server's rules (api/src/lib/tracking-confidence.ts), so the phone never rings for a reading
+// the server would not call an exit: a reading is evidence of being outside only when precise enough and clearly
+// beyond the office + margin + a band; a network «frozen point» or an impossible jump is evidence of nothing; an exit
+// needs one strong reading, or two outside readings at least a minute apart with no inside reading between them.
+
+const double exitEvidenceMaxAccM = 75, exitBandM = 15, strongAccM = 20, strongBeyondM = 50, frozenMinAccM = 25;
+const Duration confirmGap = Duration(seconds: 60), pendingMax = Duration(minutes: 20);
+
+enum Evidence { inside, outside, none }
+
+/// what one reading says (`frozen`: these exact coordinates were already seen — a network fix)
+Evidence exitEvidence(double lat, double lng, double? accuracyM, List<Map<String, dynamic>> offices,
+    {required double marginM, bool frozen = false, ({double lat, double lng, DateTime at})? prev, DateTime? at}) {
+  if (offices.isEmpty) return Evidence.none;
+  final acc = accuracyM ?? double.infinity;
+  if (frozen && acc >= frozenMinAccM) return Evidence.none;
+  if (prev != null && at != null) {
+    final dt = at.difference(prev.at).inSeconds;
+    final dm = haversineM(lat, lng, prev.lat, prev.lng);
+    if (dt >= 30 && dm > 500 && (dm / 1000) / (dt / 3600) > 150) return Evidence.none;
+  }
+  final d = offices.map((o) => officeSignedDistanceM(lat, lng, o)).reduce(math.min);
+  if (d <= marginM) return acc <= 200 ? Evidence.inside : Evidence.none;
+  if (acc > exitEvidenceMaxAccM) return Evidence.none;
+  return d > marginM + acc + exitBandM ? Evidence.outside : Evidence.none;
+}
+
+/// a precise reading clearly outside: an exit by itself
+bool strongOutside(double lat, double lng, double? accuracyM, List<Map<String, dynamic>> offices, {required double marginM}) {
+  final acc = accuracyM ?? double.infinity;
+  if (offices.isEmpty || acc > strongAccM) return false;
+  final d = offices.map((o) => officeSignedDistanceM(lat, lng, o)).reduce(math.min);
+  return d >= marginM + acc + exitBandM + strongBeyondM;
+}
+
+/// The exit confirmation itself (pure). [pendingSince]: the first outside reading of the current run (null = none).
+/// Returns the new pending time and whether the exit is confirmed now.
+({DateTime? pendingSince, bool confirmed}) confirmExit(Evidence e, DateTime at, DateTime? pendingSince, {required bool strong}) {
+  if (e == Evidence.inside) return (pendingSince: null, confirmed: false);
+  if (e != Evidence.outside) return (pendingSince: pendingSince, confirmed: false);
+  final p = pendingSince != null && at.difference(pendingSince) <= pendingMax ? pendingSince : null;
+  if (strong) return (pendingSince: p ?? at, confirmed: true);
+  if (p != null && at.difference(p) >= confirmGap) return (pendingSince: p, confirmed: true);
+  return (pendingSince: p ?? at, confirmed: false);
+}
+
+/// remembers the coordinates seen lately, to spot a network «frozen point» (identical coordinates coming back)
+bool seenBefore(List<String> recent, double lat, double lng) => recent.contains('${lat.toStringAsFixed(6)},${lng.toStringAsFixed(6)}');
+List<String> remember(List<String> recent, double lat, double lng) {
+  final k = '${lat.toStringAsFixed(6)},${lng.toStringAsFixed(6)}';
+  final out = [...recent.where((x) => x != k), k];
+  return out.length > 60 ? out.sublist(out.length - 60) : out;
+}
