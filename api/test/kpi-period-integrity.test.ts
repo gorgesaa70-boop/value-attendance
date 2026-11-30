@@ -81,6 +81,14 @@ test('racing closes and reopens together never leave a contradictory history', a
   if ((await status('2026-04-01')) !== 'closed') assert.equal((await h.call(c.t.owner, 'POST', '/kpi/periods/2026-04/close')).status, 200);
 });
 
+test('GET /kpi/periods tells the app who may close / reopen (server answer, by role key)', async () => {
+  const owner = (await h.call(c.t.owner, 'GET', '/kpi/periods')).body;
+  const aoList = await h.call(aoTok, 'GET', '/kpi/periods');
+  const hr = (await h.call(c.t.hr, 'GET', '/kpi/periods')).body;
+  assert.deepEqual([owner.canManage, aoList.status, aoList.body.canManage, hr.canManage], [true, 200, true, false]);
+  assert.equal((await h.call(c.t.e1, 'GET', '/kpi/periods')).status, 403);
+});
+
 test('the database itself refuses a duplicate or out-of-order event', async () => {
   await assert.rejects(h.db.query(`INSERT INTO kpi_period_events (period, action, by_id) VALUES ('2026-04-01', 'close', $1)`, [c.ids.owner]), /already closed/);
   await assert.rejects(h.db.query(`INSERT INTO kpi_period_events (period, action, by_id, reason) VALUES ('2026-01-01', 'reopen', $1, 'سبب كافي')`, [c.ids.owner]), /already open/);

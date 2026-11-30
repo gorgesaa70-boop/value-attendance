@@ -2,7 +2,7 @@ import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
 import { forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, monthParam, num, obj, oneOf, reqStr, str, uuid, isUuid } from '../http/validate.ts';
-import { assertCanRead, audit, authenticate, has, isInTeam, readableIds, requireOwnerOrAdminOfficer, requirePerm, type Actor } from '../auth/context.ts';
+import { assertCanRead, audit, authenticate, has, isInTeam, isOwnerOrAdminOfficer, readableIds, requireOwnerOrAdminOfficer, requirePerm, type Actor } from '../auth/context.ts';
 import { addMonths, local } from '../lib/time.ts';
 import { AppError } from '../http/errors.ts';
 import { freshness, isClosed, isClosedForWrite, kpiPeriodsInstalled, periodState } from './kpi-periods.ts';
@@ -284,14 +284,17 @@ export const kpiModule: Module = (r, { db, clock }) => {
   const monthOf = (v: string | undefined) => monthParam(v ?? null);
   r.get('/kpi/periods', async (req) => {
     const a = await authenticate(db, req);
-    requirePerm(a, 'kpi.config', 'kpi.read_all', 'kpi.read_team');
-    if (!(await kpiPeriodsInstalled(db))) return ok({ installed: false, periods: [] });
+    // canManage: the server's own answer (owner / administrative officer by role key) — the app shows the close /
+    // reopen controls from it, never from a role label; those two may read the list too (they are the ones who act)
+    const canManage = await isOwnerOrAdminOfficer(db, a);
+    if (!canManage) requirePerm(a, 'kpi.config', 'kpi.read_all', 'kpi.read_team');
+    if (!(await kpiPeriodsInstalled(db))) return ok({ installed: false, canManage, periods: [] });
     const rows = await db.query(`
       SELECT p.period::text AS period, p.status, p.closed_at, c.full_name AS closed_by_name,
              (SELECT json_agg(json_build_object('action', x.action, 'at', x.at, 'by', COALESCE(b.full_name, x.by_name), 'reason', x.reason) ORDER BY x.at)
                 FROM kpi_period_events x LEFT JOIN employees b ON b.id = x.by_id WHERE x.period = p.period) AS history
         FROM kpi_periods p LEFT JOIN employees c ON c.id = p.closed_by ORDER BY p.period DESC LIMIT 36`);
-    return ok({ installed: true, periods: rows.rows });
+    return ok({ installed: true, canManage, periods: rows.rows });
   });
   r.post('/kpi/periods/:month/close', async (req) => {
     // approved 2026-11-29: only the owner or the administrative officer (by role key) — kpi.config is not enough
