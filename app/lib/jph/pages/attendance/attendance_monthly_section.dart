@@ -16,8 +16,11 @@ class MonthlySection extends StatelessWidget {
   final bool showMoney;
   final String employeeName;
   final String monthLabel;
+  /// a tapped day box opens the month's days of that kind (work · unpaid · leave · sick · absent · late)
+  final void Function(String kind)? onFilter;
 
   const MonthlySection({
+    this.onFilter,
     this.canPrint = false,
     this.showMoney = true,
     this.employeeName = '',
@@ -158,12 +161,14 @@ class MonthlySection extends StatelessWidget {
             children: [
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('work'),
                   top: "Days $w",
                   bottom: workDaysText,
                   bottomColor: const Color(0xFF2FA65A),
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('unpaid'),
                   top: "Days $ha",
                   bottom: holidayAttendText,
                   bottomColor: isDark ? AppColors.primaryLight : AppColors.primary,
@@ -173,12 +178,14 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('leave'),
                   top: "Days $h",
                   bottom: holidaysText,
                   bottomColor: const Color(0xFFD99420),
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('sick'),
                   top: "Days $s",
                   bottom: sickText,
                   bottomColor: const Color(0xFFC8553F),
@@ -188,12 +195,14 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('absent'),
                   top: "Days $a",
                   bottom: absentText,
                   bottomColor: const Color(0xFFC8553F),
                   isDark: isDark,
                 ),
                 right: MonthlyMini(
+                  onTap: onFilter == null ? null : () => onFilter!('late'),
                   top: "$oh",
                   bottom: overtimeHoursText,
                   bottomColor: isDark ? AppColors.primaryLight : AppColors.primary,
@@ -346,9 +355,11 @@ class MonthlyMini extends StatelessWidget {
   final String bottom;
   final Color bottomColor;
   final bool isDark;
+  final VoidCallback? onTap;
 
   const MonthlyMini({
     super.key,
+    this.onTap,
     required this.top,
     required this.bottom,
     required this.bottomColor,
@@ -357,6 +368,15 @@ class MonthlyMini extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final box = _box(context);
+    if (onTap == null) return box;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(borderRadius: BorderRadius.circular(24), onTap: onTap, child: box),
+    );
+  }
+
+  Widget _box(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       decoration: BoxDecoration(

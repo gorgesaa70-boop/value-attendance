@@ -164,6 +164,11 @@ class _OwnerOverviewState extends State<OwnerOverview> {
         page = const SalesHubPage();
       case 'attendance_today':
         page = AttendanceTodayPage(uid: widget.uid, name: widget.name, role: widget.role);
+      // the «التأخير» / «الغياب» tiles open today's list of exactly those people
+      case 'attendance_today_late':
+        page = AttendanceTodayPage(uid: widget.uid, name: widget.name, role: widget.role, filter: 'late');
+      case 'attendance_today_absent':
+        page = AttendanceTodayPage(uid: widget.uid, name: widget.name, role: widget.role, filter: 'absent');
       case 'attendance_report':
         page = AttendanceReportPage(uid: widget.uid, name: widget.name, role: widget.role);
       case 'employees':
