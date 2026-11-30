@@ -12,6 +12,7 @@
     "migrate": "tsx src/migrate.ts",
     "seed:dev": "tsx src/seed-dev.ts",
     "typecheck": "tsc --noEmit -p .",
+    "split:gen": "tsx scripts/split-gen.ts",
     "test": "node --import tsx --test --test-concurrency=4 test/*.test.ts"
   },
   "dependencies": {

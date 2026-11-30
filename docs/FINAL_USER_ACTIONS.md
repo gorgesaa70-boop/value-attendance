@@ -115,3 +115,15 @@ the least-privilege run too, except those four 086 tests (DELETE on that table).
   points at them), with their sessions (51), leave balances (51), notifications (57), device (1).
 - Kept: 8 active employees, 25 leads, 5 projects, 2 units, 3 listings, 2 owner shares, 8 custody records, 2 fixed expenses,
   the audit log (1023 + 1 entry recording this run). No trigger left disabled. Restore = Neon backup branch above.
+
+## 4-database split — what only the owner can do (phase 3 prepared on `feature/db-split-4-2026-11-30`, 2026-11-30)
+
+Nothing below is done yet; each step needs your approval. The tool and its order: `tools/split/README.md`.
+
+| # | Action | Why |
+|---|---|---|
+| S1 | Approve creating Neon **branches** for the first run: a branch of `valunivo-attendance-eu` (the source copy) and an empty database in a branch of each of `valunivo-crm-eu`, `valunivo-finance-eu`, `valunivo-realestate-eu` (+ one for core) | `schema` / `prepare` / `copy` / `verify` run on copies first |
+| S2 | GitHub secrets for the daily backup (`db-backup-r2.yml`): `R2_BACKUP_ACCOUNT_ID`, `R2_BACKUP_ACCESS_KEY_ID`, `R2_BACKUP_SECRET_ACCESS_KEY` (an R2 token for the `valunivo-files` bucket only), `BACKUP_ENCRYPTION_KEY` (the same as Vercel's), and `BACKUP_DB_URL_SINGLE` (a read-only connection string) — later `BACKUP_DB_URL_CORE` / `_CRM` / `_FINANCE` / `_REALESTATE` | Daily encrypted full backup of each database on R2 |
+| S3 | Cloudflare → R2 → `valunivo-files` → Settings → **Bucket lock rule** on prefix `backups/` (retain indefinitely) | Even a leaked token cannot delete a backup |
+| S4 | Run `db/roles/valunivo_app_least_privilege.sql` in each of the 4 databases (after `prepare`) and create the runtime / migration roles per project | The runtime role of each database gets only what the app needs |
+| S5 | Vercel: `DATABASE_URL_CORE` / `_CRM` / `_FINANCE` / `_REALESTATE` and `MIGRATION_DATABASE_URL_*` on a **Preview** first | The four-database preview before any switch |

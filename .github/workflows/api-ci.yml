@@ -23,6 +23,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: '22' }
+      # the split tool and the database backup run pg_dump / psql / pg_restore against the service: a client of the newest
+      # major (18) reads both 16 and 18 (an older pg_dump refuses a newer server)
+      - name: PostgreSQL client 18
+        working-directory: .
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18 >/dev/null
+          { echo "PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump"; echo "PSQL=/usr/lib/postgresql/18/bin/psql"; echo "PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore"; } >> "$GITHUB_ENV"
       - run: npm ci --include=dev
       # supply chain: the packages that ship (no dev tools) may carry no known high / critical advisory
       - name: Dependency audit (production packages, high and critical)

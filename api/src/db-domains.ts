@@ -9,7 +9,7 @@
  *                                          two SALE records — ex_units (an exclusive project's unit sale: client,
  *                                          price, deposit, payment plan, contract, commission) and brokerage_deals (a
  *                                          brokerage deal and its commission) — for the same reason; the inventory
- *                                          (ex_inventory) and the listings stay in realestate
+ *                                          (ex_inventory) and the listings stay in realestate — confirmed by the owner 2026-11-30
  *   realestate → valunivo-realestate-eu : developers, projects, units, inventory, brokerage listings and deals, images
  * Every table of every migration must be listed here: test/db-domains.test.ts fails on a table without a domain.
  */

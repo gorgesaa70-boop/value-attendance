@@ -15,7 +15,10 @@ Re-measure:
 
 | kind | where | databases | why it stays |
 | --- | --- | --- | --- |
-| refused-tx | `src/modules/data-reset.ts` (the wipe itself) | finance+core+crm | One wipe of every table cannot be one transaction across four databases. In split mode it is refused (`split_reset_unavailable`) instead of half done; the dry run still works. **Owner decision needed** on how a reset is done after the split. |
+| refused-tx | `src/modules/data-reset.ts` (the wipe itself) | finance+core+crm | One wipe of every table cannot be one transaction across four databases. In split mode it is refused (`split_reset_unavailable`) instead of half done; the dry run still works. **Owner decision (2026-11-30): it stays refused after the split**; the agreed pre-launch clean-up runs on the single database before the switch. |
+
+Owner decisions of 2026-11-30 (phase 3): `ex_units` and `brokerage_deals` stay in **finance** (confirmed); the data reset stays
+refused in split mode (above).
 
 ## How each kind of crossing was removed
 
