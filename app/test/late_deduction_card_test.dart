@@ -106,7 +106,8 @@ void main() {
     }
     var boxes = 0, listed = 0, opened = 0;
     try {
-      await tester.pumpWidget(host(const AttendanceReportPage(uid: 'E1', name: 'موظف', role: 'owner')));
+      await tester.pumpWidget(ChangeNotifierProvider(create: (_) => AppController(),
+          child: const MaterialApp(home: AttendanceReportPage(uid: 'E1', name: 'موظف', role: 'owner'))));
       await settle();
       errors.add('--- after the monthly report');
       final box = find.text('خصم التأخير').evaluate().isNotEmpty ? find.text('خصم التأخير') : find.text('late_deduction');
