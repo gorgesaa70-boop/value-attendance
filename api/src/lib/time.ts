@@ -16,6 +16,15 @@ export function local(d: Date): LocalParts {
   return { date, minutes: Number(p.hour) * 60 + Number(p.minute), isoDow: dow === 0 ? 7 : dow };
 }
 
+/**
+ * «now» for the attendance calculation: the Cairo date and time as 'YYYY-MM-DDTHH:MM'. buildMonth reads the date part
+ * as today and uses the time to keep today from turning into an absence before the employee's shift has started.
+ */
+export function nowKey(d: Date): string {
+  const l = local(d);
+  return `${l.date}T${String(Math.floor(l.minutes / 60)).padStart(2, '0')}:${String(l.minutes % 60).padStart(2, '0')}`;
+}
+
 export function isoDow(date: string): number {
   const d = new Date(date + 'T00:00:00Z').getUTCDay();
   return d === 0 ? 7 : d;

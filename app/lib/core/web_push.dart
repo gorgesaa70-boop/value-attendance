@@ -11,6 +11,16 @@ import 'web_push_stub.dart' if (dart.library.js_interop) 'web_push_web.dart' as 
 class WebPush {
   static bool _busy = false;
 
+  /// a tapped web notification opens what it is about (the same handler as a phone push: Push.openFromTap)
+  static void listenOpen(void Function(String type, String? entityId) open) {
+    if (!kIsWeb) return;
+    impl.listenOpen((v) {
+      final i = v.indexOf('|');
+      final type = i < 0 ? v : v.substring(0, i), id = i < 0 ? '' : v.substring(i + 1);
+      if (type.isNotEmpty) open(type, id.isEmpty ? null : id);
+    });
+  }
+
   static Future<void> ensure() async {
     if (!kIsWeb || _busy || !impl.supported()) return;
     _busy = true;

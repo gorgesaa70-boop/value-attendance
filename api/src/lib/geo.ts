@@ -202,12 +202,19 @@ export interface LocationEvidence {
   mocked: boolean;
   /** what the device could tell about mock detection: 'clean' (checked, not mocked) / 'unavailable' / null (old app) */
   mockDetection?: 'clean' | 'mocked' | 'unavailable' | null;
+  /** locationSchema 3: how the phone got the fix — readings kept, their spread (m), whether they settled, whether the
+   *  OS gave only an approximate location, whether every reading was identical */
+  samples?: number | null; spreadM?: number | null; stable?: boolean | null; approximate?: boolean; frozen?: boolean;
 }
 
 export type LocationReason =
   | 'mock_location' | 'location_invalid' | 'location_time_missing' | 'app_update_required' | 'location_time_invalid'
   | 'device_clock_mismatch' | 'submission_delayed' | 'location_stale'
-  | 'accuracy_insufficient' | 'location_uncertain' | 'outside_office';
+  | 'accuracy_insufficient' | 'location_uncertain' | 'outside_office'
+  /** the phone gave only an approximate location (precise location off for the app) */
+  | 'approximate_location'
+  /** readings a fake-location app would give: frozen to the last digit, or a jump no one can travel */
+  | 'location_suspicious';
 
 export type LocationStatus = 'inside' | 'outside' | 'uncertain' | 'stale' | 'invalid' | 'refused';
 

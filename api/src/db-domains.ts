@@ -10,6 +10,8 @@
  *                                          price, deposit, payment plan, contract, commission) and brokerage_deals (a
  *                                          brokerage deal and its commission) — for the same reason; the inventory
  *                                          (ex_inventory) and the listings stay in realestate — confirmed by the owner 2026-11-30
+ *   core also holds the KPI templates / periods (100) and the internal wallet (102: personal debts between coworkers,
+ *   never company money — it touches no finance table)
  *   realestate → valunivo-realestate-eu : developers, projects, units, inventory, brokerage listings and deals, images
  * Every table of every migration must be listed here: test/db-domains.test.ts fails on a table without a domain.
  */
@@ -22,7 +24,10 @@ const LIST: Record<Domain, string> = {
     company_settings audit_log file_objects file_purge_log schema_migration_rollbacks attendance
     attendance_breaks attendance_corrections attendance_events attendance_selfies holidays leave_balances outing_requests
     requests request_actions tracking_pings tracking_state unauthorized_exit_incidents work_locations work_schedules
-    employee_documents evaluations kpi_definitions kpi_results kpi_set_items kpi_sets form_counters`,
+    employee_documents evaluations kpi_definitions kpi_results kpi_set_items kpi_sets form_counters
+    kpi_templates kpi_template_items kpi_periods kpi_period_events kpi_m100_owned_definitions
+    wallet_transactions wallet_transaction_events wallet_repayments wallet_shared_expenses
+    wallet_shared_expense_participants wallet_attachments`,
   finance: `advance_deductions advance_requests cash_adjustments cash_attachments cash_bank_moves cash_expenses cash_receipts
     cash_transfers commission_entitlements commission_requests company_assets company_owner_shares company_owners
     custody_assets custody_items employee_salaries expense_categories expense_group_categories expense_groups

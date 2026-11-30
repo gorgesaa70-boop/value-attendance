@@ -43,6 +43,7 @@ import { yearClosingModule } from './modules/year-closing.ts';
 import { companyPayoutsModule } from './modules/company-payouts.ts';
 import { expenseClassesModule } from './modules/expense-classes.ts';
 import { brokerageModule } from './modules/brokerage.ts';
+import { walletModule } from './modules/wallet.ts';
 import { pushEnabled } from './lib/fcm.ts';
 import { mailEnabled } from './lib/mail.ts';
 import { hasBackupToken } from './lib/backup-token.ts';
@@ -82,6 +83,6 @@ export function buildRouter(input: CtxInput): Router {
     }
   });
   for (const m of [authModule, devicesModule, employeesModule, orgModule, attendanceModule, requestsModule, kpiModule,
-    evaluationsModule, reportsModule, financeModule, dashboardModule, notificationsModule, trackingModule, exitIncidentsModule, notificationPrefsModule, legacyModule, outingsModule, companyModule, custodyModule, backupModule, payoutsModule, commissionsModule, cashModule, salesModule, payrollBatchesModule, expenseClassesModule, brokerageModule, financeDashboardModule, yearClosingModule, companyPayoutsModule, formsModule, dataResetModule, ownerDashboardModule, exclusiveModule, integrationsModule, marketingModule, partnersModule, leadsStagesDealsModule, leadsExtraModule, leadsDailyModule, leadsModule, permissionsModule]) m(r, ctx);
+    evaluationsModule, reportsModule, financeModule, dashboardModule, notificationsModule, trackingModule, exitIncidentsModule, notificationPrefsModule, legacyModule, outingsModule, companyModule, custodyModule, backupModule, payoutsModule, commissionsModule, cashModule, salesModule, payrollBatchesModule, expenseClassesModule, brokerageModule, financeDashboardModule, yearClosingModule, companyPayoutsModule, formsModule, dataResetModule, ownerDashboardModule, exclusiveModule, integrationsModule, marketingModule, partnersModule, leadsStagesDealsModule, leadsExtraModule, leadsDailyModule, leadsModule, permissionsModule, walletModule]) m(r, ctx);
   return r;
 }

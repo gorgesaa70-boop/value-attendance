@@ -34,6 +34,7 @@ import '../login/login_page.dart';
 import '../attendance/attendance_report_page.dart';
 import 'privacy_policy_page.dart';
 import 'notification_preferences_page.dart';
+import 'gps_diagnostics_page.dart';
 import 'support_policy_page.dart';
 import 'terms_page.dart';
 import '../leave_summary.dart';
@@ -508,6 +509,17 @@ class _SettingsPageState extends State<SettingsPage> {
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(builder: (_) => const NotificationPreferencesPage()),
+                      ),
+                    ),
+
+                    const SizedBox(height: 14),
+
+                    SettingsTile(
+                      title: 'فحص الـ GPS',
+                      icon: Icons.gps_fixed_rounded,
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const GpsDiagnosticsPage()),
                       ),
                     ),
 

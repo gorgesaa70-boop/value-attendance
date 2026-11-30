@@ -27,6 +27,15 @@ void main() {
     expect(dayMatches('sick', 'إجازة مرضية'), isTrue);
     expect(dayMatches('absent', 'غياب'), isTrue);
     expect(dayMatches('unpaid', 'إجازة'), isFalse);
+    expect(dayMatches('work', 'مأمورية'), isTrue);
+    expect(dayMatches('leave', 'إجازة أسبوعية'), isTrue);
+    expect(dayMatches('leave', 'مأمورية'), isFalse);
+    expect(dayMatches('late', 'بدون انصراف', lateMinutes: 20), isTrue);
+    expect(dayMatches('late', 'بدون انصراف'), isFalse);
+    expect(dayMatches('late_deduction', 'متأخر', lateMinutes: 25, lateDeduction: 15.63), isTrue);
+    expect(dayMatches('late_deduction', 'متأخر', lateMinutes: 10), isFalse, reason: 'late but not deducted');
+    expect(dayMatches('late_deduction', 'متأخر بإذن'), isFalse);
+    expect(dayFilterLabel('late_deduction'), 'أيام خصم التأخير');
     expect(dayFilterLabel('work'), 'أيام العمل');
   });
 }

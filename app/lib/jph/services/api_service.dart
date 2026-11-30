@@ -3,6 +3,7 @@ import 'dart:convert' show base64Encode;
 import 'package:geolocator/geolocator.dart';
 import '../../core/api.dart';
 import '../../core/platform_info.dart';
+import '../../core/location_fix.dart';
 import 'jph_bridge.dart';
 import 'alert_center.dart';
 
@@ -211,6 +212,8 @@ class JphRouter {
           return await _today();
         case 'dashboard_month':
           return await _month();
+        case 'location_policy':
+          return await _locationPolicy();
         case 'checkin':
           return await _checkIn(p);
         case 'checkout':
@@ -250,6 +253,8 @@ class JphRouter {
             if ((p['comment'] ?? '').toString().trim().isNotEmpty) 'comment': p['comment'],
           });
           return _ok({'message': p['approve'] == true ? 'تمت الموافقة' : 'تم الرفض'});
+        case 'employee_today':
+          return await _employeeToday('${p['id']}');
         case 'outing_get':
           final r = await _api.get('/outings');
           final one = _list(r['outings']).where((x) => x['id'] == p['id']).toList();
@@ -474,12 +479,12 @@ class JphRouter {
           return _ok({'message': 'تم تعديل المواعيد ✅'});
         case 'cash_get':
           final cg = '${p['path'] ?? ''}';
-          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances', '/finance/', '/insights/', '/payroll/employee/', '/forms/', '/payouts', '/commissions/', '/custody', '/exclusive/', '/marketing-companies', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/dashboard/presence'].any(cg.startsWith)) return _fail('bad path');
+          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances', '/finance/', '/insights/', '/payroll/employee/', '/forms/', '/payouts', '/commissions/', '/custody', '/exclusive/', '/marketing-companies', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/dashboard/presence', '/wallet/'].any(cg.startsWith)) return _fail('bad path');
           final cq = ((p['query'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', v == null || '$v'.isEmpty ? null : '$v'));
           return _ok((await _api.get(cg, cq.cast<String, String?>())).cast<String, dynamic>());
         case 'cash_post':
           final cp = '${p['path'] ?? ''}';
-          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances/', '/payouts/', '/forms/', '/finance/adjustments', '/custody', '/exclusive/', '/marketing-companies', '/commissions/projects', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/'].any(cp.startsWith)) return _fail('bad path');
+          if (!const ['/brokerage/', '/cash/', '/sales', '/payroll-batches', '/advances/', '/payouts/', '/forms/', '/finance/adjustments', '/custody', '/exclusive/', '/marketing-companies', '/commissions/projects', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/wallet/'].any(cp.startsWith)) return _fail('bad path');
           final cr2 = p['method'] == 'delete' && cp.startsWith('/forms/')
               ? await _api.delete(cp)
               : p['method'] == 'patch'
@@ -676,6 +681,8 @@ class JphRouter {
           return await _dailyReport(p, expanded: action.endsWith('expanded'));
         case 'attendance_report_monthly':
           return await _monthlyReport(p);
+        case 'payroll_items':
+          return await _payrollItems(p);
         case 'get_today_stats':
         case 'today_stats':
           return await _todayStats();
@@ -733,6 +740,8 @@ class JphRouter {
         return 'قفل الشهور لسه مش متفعّل على السيرفر';
       case 'not_installed':
         return 'سياسة الموقع لسه مش متفعّلة على السيرفر';
+      case 'wallet_not_installed':
+        return 'المحفظة الداخلية لسه مش متفعّلة على السيرفر';
     }
     if (e.status == 401) return 'انتهت الجلسة، سجّل الدخول مرة أخرى';
     if (e.details?['reason'] == 'device_mismatch') return 'الحساب ده متسجل على موبايل تاني. كلّم الإدارة تفك الربط';
@@ -999,9 +1008,23 @@ class JphRouter {
   static const noInternetForAttendance =
       'مفيش نت — الحضور والانصراف والرجوع لازم يتسجلوا وإنت متصل بالنت، ومش بيتحفظوا على الموبايل. اتأكد من النت وسجّل تاني.';
 
-  /// the location to send with a punch: a fresh fix taken now (the photo may have been taken minutes ago); the photo's
-  /// own reading only when no fresh fix can be had
+  /// the company's location rules for the phone (offices, accuracy limit, mode), the server clock, and whether the next
+  /// punch is a check-out (checked in and not out yet)
+  static Future<Map<String, dynamic>> _locationPolicy() async {
+    final t = await _api.get('/attendance/today');
+    final a = t['attendance'] as Map?;
+    return _ok({'policy': t['locationPolicy'], 'serverTime': t['serverTime'], 'checkedIn': a != null && a['checkOut'] == null});
+  }
+
+  /// the location to send with a punch: the location check that was just made before it (LocationGate: several
+  /// readings, outliers dropped, settled — core/location_fix.dart) while it is fresh; else a fresh fix taken now (the
+  /// photo may have been taken minutes ago); the photo's own reading only when no fresh fix can be had
   static Future<Map<String, dynamic>> _punchLocation(Object? photoLocation) async {
+    final checked = LocationFix.last;
+    if (checked != null && checked.freshFor(const Duration(seconds: 60))) {
+      final b = checked.body();
+      if (b.isNotEmpty) return b;
+    }
     final fresh = await _gps();
     return fresh.isNotEmpty ? fresh : _loc(photoLocation);
   }
@@ -1594,7 +1617,16 @@ class JphRouter {
     final start = DateTime.tryParse(from), end = DateTime.tryParse(to);
     if (start == null || end == null || end.isBefore(start)) return;
     final cal = <String, Map<String, dynamic>>{};
+    // the late days that were deducted, and how much (the payroll's own calculation; only for whoever may read it)
+    final deducted = <String, num>{};
     for (var m = DateTime(start.year, start.month); !m.isAfter(DateTime(end.year, end.month)); m = DateTime(m.year, m.month + 1)) {
+      try {
+        final pay = (await _api.get('/payroll/employee/$id', {'month': '${m.year}-${_two(m.month)}'}))['payroll'] as Map?;
+        for (final x in _list((pay?['late'] as Map?)?['byDay'])) {
+          final a = (x['amount'] as num?) ?? 0;
+          if (a > 0) deducted['${x['date']}'] = a;
+        }
+      } catch (_) {/* no salary rights: the days show without amounts */}
       try {
         final r = await _api.get('/attendance', {'employeeId': id, 'month': '${m.year}-${_two(m.month)}'});
         for (final e in _list(r['days'])) {
@@ -1609,6 +1641,7 @@ class JphRouter {
       final date = _date(rows[i]['workDate']);
       attended.add(date);
       if (lateWithPermission(rows[i], cal[date])) days[i]['status'] = 'متأخر بإذن';
+      if (deducted[date] != null) days[i]['lateDeduction'] = deducted[date];
     }
     for (final e in cal.values) {
       final date = '${e['date']}';
@@ -1626,6 +1659,15 @@ class JphRouter {
     days.sort((a, b) => '${b['workDate']}'.compareTo('${a['workDate']}'));
   }
 
+  /// the items behind the money boxes of the monthly report (bonuses, deductions, advances, expenses, commissions, paid)
+  static Future<Map<String, dynamic>> _payrollItems(Map<String, dynamic> p) async {
+    final id = await _id(p['uid']);
+    final year = int.tryParse('${p['year']}') ?? DateTime.now().year;
+    final month = '$year-${_two(_monthIndex(p['month']))}';
+    final r = await _api.get('/payroll/employee/$id/items', {'month': month});
+    return _ok({'items': r});
+  }
+
   static Future<Map<String, dynamic>> _monthlyReport(Map<String, dynamic> p) async {
     final id = await _id(p['uid']);
     final year = int.tryParse('${p['year']}') ?? DateTime.now().year;
@@ -1638,11 +1680,12 @@ class JphRouter {
       pay = (((await _api.get('/payroll/employee/$id', {'month': month}))['payroll']) as Map).cast<String, dynamic>();
     } catch (_) {/* no salary rights: attendance figures only */}
     num amt(String k) => (((pay[k] as Map?)?['amount']) as num?) ?? 0;
-    final holidayAttend = days.where((d) => d['status'] == 'present' && d['holidayName'] != null).length;
+    // each box counts exactly the days its filter opens (attendance_expandable_cards.dart dayMatches)
     return _ok({'report': {
-      'workDays': sm['attendedDays'] ?? 0,
-      'holidayAttend': holidayAttend,
-      'holidays': days.where((d) => d['status'] == 'holiday' || d['status'] == 'weekend').length,
+      'workDays': sm['attendedDays'] ?? 0, // present + missions
+      'holidayAttend': sm['unpaidAbsenceDays'] ?? 0, // the «بدون راتب» box
+      'holidays': days.where((d) => d['status'] == 'holiday' || d['status'] == 'weekend' ||
+          (d['status'] == 'approved_absence' && d['absenceType'] != 'sick')).length,
       'sick': days.where((d) => d['absenceType'] == 'sick').length,
       'absent': sm['unapprovedAbsenceDays'] ?? 0,
       'lateHours': _hhmm(sm['lateMinutes'] as num?),
@@ -1663,6 +1706,18 @@ class JphRouter {
     }});
   }
 
+  /// one employee's day for a notification about him: today's board row (status, times) + his live follow-up row
+  static Future<Map<String, dynamic>> _employeeToday(String id) async {
+    final board = await _boardRows();
+    final row = board.where((x) => '${x['employeeId']}' == id).firstOrNull;
+    Map<String, dynamic>? live;
+    try {
+      live = _list((await _api.get('/tracking/live'))['live']).where((x) => '${x['employeeId']}' == id).firstOrNull;
+    } catch (_) {/* no follow-up rights: the board row is enough */}
+    if (row == null && live == null) return _fail('الموظف ده مش ضمن اللي تقدر تشوف حضورهم النهارده');
+    return _ok({'board': row, 'live': live});
+  }
+
   static Future<List<Map<String, dynamic>>> _boardRows() async {
     final r = await _api.get('/attendance/board');
     return _list(r['board']);
@@ -1674,7 +1729,8 @@ class JphRouter {
     return _ok({'stats': {
       'totalEmployees': rows.length,
       'presentCount': present,
-      'absentCount': rows.length - present,
+      'absentCount': rows.where(_isAbsentToday).length,
+      'notYetCount': rows.where((x) => x['dayStatus'] == 'not_yet').length,
       'onBreakCount': rows.where((x) => (x['break'] as Map?)?['onBreak'] == true).length,
     }});
   }
@@ -1709,7 +1765,12 @@ class JphRouter {
     return _ok({'employees': out, 'count': out.length});
   }
 
-  /// filter: present (checked in) · late · absent (no check-in yet).
+  /// Absent today = the server's day class (no leave / mission / rest day / holiday, and the shift has started);
+  /// an older server without `dayStatus`: no check-in.
+  static bool _isAbsentToday(Map<String, dynamic> x) =>
+      x.containsKey('dayStatus') ? x['dayStatus'] == 'absent' : x['attendance'] == null;
+
+  /// filter: present (checked in) · late · absent (no check-in, the shift has started, not on leave / rest).
   static Future<Map<String, dynamic>> _board({required bool onBreakOnly, String filter = 'present'}) async {
     final rows = await _boardRows();
     final out = <Map<String, dynamic>>[];
@@ -1717,7 +1778,7 @@ class JphRouter {
       final a = (x['attendance'] as Map?)?.cast<String, dynamic>();
       final b = (x['break'] as Map?)?.cast<String, dynamic>();
       if (filter == 'absent') {
-        if (a != null) continue;
+        if (!_isAbsentToday(x)) continue;
         out.add({'id': x['employeeId'], 'name': _s(x['fullName']), 'project': _s(x['teamName'], 'بدون فريق'),
           'checkIn': '--:--', 'checkOut': '--:--', 'status': 'absent', 'breakStart': '--:--', 'breakDuration': '--', 'breakExceeded': false});
         continue;

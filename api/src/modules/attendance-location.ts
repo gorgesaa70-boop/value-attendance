@@ -19,7 +19,7 @@ import { one, type Q } from '../db.ts';
 import { AppError, invalid, type ErrorCode } from '../http/errors.ts';
 import { num } from '../http/validate.ts';
 import {
-  assessLocation, LEGACY_MAX_ACCURACY_M, officePolygon, officeSignedDistanceM, type LocationEvidence, type LocationPolicy, type LocationReason,
+  assessLocation, haversineM, LEGACY_MAX_ACCURACY_M, officePolygon, officeSignedDistanceM, type LocationEvidence, type LocationPolicy, type LocationReason,
   type LocationVerdict, type Office,
 } from '../lib/geo.ts';
 
@@ -82,6 +82,10 @@ export function readingOf(b: Record<string, unknown>): LocationEvidence | null {
     lat, lng, accuracyM: acc, fixAt: timeOrNull(b.fixAt), clientAt: timeOrNull(b.deviceTime),
     schema: typeof b.locationSchema === 'number' ? b.locationSchema : null, mocked: b.mocked === true,
     mockDetection: md === 'clean' || md === 'mocked' || md === 'unavailable' ? md : null,
+    samples: typeof b.fixSamples === 'number' && Number.isFinite(b.fixSamples) ? Math.max(0, Math.round(b.fixSamples)) : null,
+    spreadM: typeof b.fixSpreadM === 'number' && Number.isFinite(b.fixSpreadM) ? Math.max(0, b.fixSpreadM) : null,
+    stable: typeof b.fixStable === 'boolean' ? b.fixStable : null,
+    approximate: b.approximate === true, frozen: b.fixFrozen === true,
   };
 }
 
@@ -98,7 +102,40 @@ export const LOCATION_ERRORS: Record<LocationReason, [ErrorCode, string]> = {
   accuracy_insufficient: ['unprocessable', 'إشارة الـ GPS ضعيفة ومش كفاية نتأكد إنك في المكتب — قرّب من شباك واستنى ثواني وجرّب تاني'],
   location_uncertain: ['unprocessable', 'القراءة مش كفاية نتأكد إنك جوه المكتب — استنى ثواني لحد ما الإشارة تتحسن وجرّب تاني'],
   outside_office: ['unprocessable', 'موقعك برة نطاق المكتب — سجّل وإنت جوه المكتب'],
+  approximate_location: ['unprocessable', 'الموبايل بيدي موقع تقريبي بس — فعّل «الموقع الدقيق» (Precise location) للتطبيق وجرّب تاني'],
+  location_suspicious: ['unprocessable', 'قراءة الموقع مش طبيعية — اقفل أي برنامج بيغيّر الموقع وجرّب تاني'],
 };
+
+/** a previous known place of the same person (attendance step or in-shift ping), to catch an impossible jump */
+export interface PrevPoint { lat: number; lng: number; at: Date }
+
+/** km/h needed to get from the previous known place to this reading; null when not comparable (too close in space or
+ *  time, or none) — a jump is only judged beyond 3 km and within 6 hours */
+export function jumpSpeedKmh(e: LocationEvidence, prev: PrevPoint | null | undefined, now: Date): number | null {
+  if (!prev || !Number.isFinite(e.lat) || !Number.isFinite(e.lng)) return null;
+  const hours = (now.getTime() - prev.at.getTime()) / 3_600_000;
+  if (hours <= 0 || hours > 6) return null;
+  const km = haversineM(e.lat, e.lng, prev.lat, prev.lng) / 1000;
+  if (km < 3) return null;
+  return Math.round(km / Math.max(hours, 1 / 60));
+}
+
+/** faster than this (km/h) between two known places = not a real trip */
+export const IMPOSSIBLE_KMH = 300;
+
+/** the person's latest known place before now: his last attendance step with a location, or his last in-shift ping */
+export async function previousPoint(q: Q, employeeId: string, now: Date): Promise<PrevPoint | null> {
+  const r = await one(q, `
+    SELECT lat, lng, at FROM (
+      SELECT lat, lng, server_received_at AS at FROM attendance_events
+       WHERE employee_id = $1 AND lat IS NOT NULL AND lng IS NOT NULL AND state = 'accepted'
+         AND server_received_at < $2 AND server_received_at > $2::timestamptz - interval '6 hours'
+      UNION ALL
+      SELECT lat, lng, at FROM tracking_pings
+       WHERE employee_id = $1 AND at < $2 AND at > $2::timestamptz - interval '6 hours'
+    ) x ORDER BY at DESC LIMIT 1`, [employeeId, now]);
+  return r ? { lat: Number(r.lat), lng: Number(r.lng), at: new Date(r.at) } : null;
+}
 
 /** what one punch's attendance_events row keeps about its location (never edited afterwards) */
 export interface LocationCheck {
@@ -108,6 +145,8 @@ export interface LocationCheck {
   legacy: string; strict: string; strictReason: string | null; timeStatus: string;
   ageSeconds: number | null; serverAgeSeconds: number | null; clockSkewSeconds: number | null;
   mock: 'mocked' | 'clean' | 'unavailable' | 'not_reported';
+  /** how the phone got the fix (locationSchema 3), and the speed from the previous known place */
+  samples: number | null; spreadM: number | null; stable: boolean | null; approximate: boolean; frozen: boolean; jumpKmh: number | null;
   policy: { maxAccuracyM: number; boundaryToleranceM: number; maxAgeSeconds: number; maxClockSkewSeconds: number; maxNetworkDelaySeconds: number; requireFixTime: boolean };
 }
 
@@ -124,6 +163,10 @@ export function locationFlags(c: LocationCheck | null): string[] {
   if (c.timeStatus === 'missing') f.push('location_time_missing');
   if (c.mock === 'not_reported' || c.mock === 'unavailable') f.push('mock_unknown');
   if (c.legacy !== c.strict) f.push('strict_differs');
+  if (c.stable === false) f.push('location_unstable');
+  if (c.approximate) f.push('location_approximate');
+  if (c.frozen) f.push('location_frozen');
+  if (c.jumpKmh !== null && c.jumpKmh > IMPOSSIBLE_KMH) f.push('impossible_jump');
   return f;
 }
 
@@ -138,7 +181,8 @@ const TIME_STATUS: Partial<Record<LocationReason, string>> = {
  * place (check-out): nothing about the office can refuse it.
  */
 export function judgeReading(e: LocationEvidence, offices: (Office & { id?: string })[], policy: LocationPolicy, serverNow: Date,
-  step: string, enforce: boolean | 'evidence'): { check: LocationCheck; refusal: AppError | null } {
+  step: string, enforce: boolean | 'evidence', prev?: PrevPoint | null): { check: LocationCheck; refusal: AppError | null } {
+  const jumpKmh = jumpSpeedKmh(e, prev, serverNow);
   const enforcePlace = enforce === true, evidenceOnly = enforce === 'evidence';
   // the strict verdict is computed with the full new rules (enforce semantics) whatever the mode: it is recorded always
   const strict: LocationVerdict = assessLocation(e, offices, { ...policy, mode: 'enforce' }, serverNow);
@@ -157,6 +201,8 @@ export function judgeReading(e: LocationEvidence, offices: (Office & { id?: stri
     distanceM: Number.isFinite(strict.distanceM) ? strict.distanceM : null, accuracyM: Number.isFinite(e.accuracyM) ? e.accuracyM : null,
     legacy: legacyPlace.status, strict: strict.strict.status, strictReason: strict.strict.reason ?? null, timeStatus,
     ageSeconds: strict.ageSeconds, serverAgeSeconds: strict.serverAgeSeconds, clockSkewSeconds: strict.clockSkewSeconds, mock: strict.mock,
+    samples: e.samples ?? null, spreadM: e.spreadM ?? null, stable: e.stable ?? null, approximate: e.approximate === true,
+    frozen: e.frozen === true, jumpKmh,
     policy: { maxAccuracyM: policy.maxAccuracyM, boundaryToleranceM: policy.boundaryToleranceM, maxAgeSeconds: policy.maxAgeSeconds,
       maxClockSkewSeconds: policy.maxClockSkewSeconds, maxNetworkDelaySeconds: policy.maxNetworkDelaySeconds, requireFixTime: policy.requireFixTime },
   };
@@ -164,9 +210,13 @@ export function judgeReading(e: LocationEvidence, offices: (Office & { id?: stri
     const [code, msg] = LOCATION_ERRORS[reason];
     return new AppError(code, msg, { reason, ...extra });
   };
+  // under «enforce» (the strict rules): an approximate location or a fake-looking one can never prove a place
+  const suspicious = e.frozen === true || (jumpKmh !== null && jumpKmh > IMPOSSIBLE_KMH);
   if (evidenceOnly && offices.length) {
     // check-out under «enforce»: the reading must be real, fresh and precise enough — the office never decides
     if (e.mocked || e.mockDetection === 'mocked') return { check, refusal: refuse('mock_location') };
+    if (e.approximate) return { check, refusal: refuse('approximate_location') };
+    if (suspicious) return { check, refusal: refuse('location_suspicious', { jumpKmh }) };
     if (strict.status === 'invalid' || strict.status === 'refused' || strict.status === 'stale') {
       return { check, refusal: refuse(strict.reason ?? 'location_invalid') };
     }
@@ -186,6 +236,8 @@ export function judgeReading(e: LocationEvidence, offices: (Office & { id?: stri
     if (policy.requireFixTime && !e.fixAt) return { check, refusal: refuse('app_update_required') };
     return { check, refusal: null };
   }
+  if (e.approximate) return { check, refusal: refuse('approximate_location') };
+  if (suspicious) return { check, refusal: refuse('location_suspicious', { jumpKmh }) };
   if (strict.status === 'inside') return { check, refusal: null };
   const reason = strict.reason ?? 'location_uncertain';
   return { check, refusal: refuse(reason, {
@@ -199,7 +251,7 @@ export function judgeReading(e: LocationEvidence, offices: (Office & { id?: stri
  * check for the evidence row; throws the refusal. The company switch «GPS required» off, or no office saved, keeps
  * today's 'not_required'.
  */
-export async function checkPunchLocation(q: Q, body: Record<string, unknown>, opts: { step: string; enforce: boolean; now: Date }) {
+export async function checkPunchLocation(q: Q, body: Record<string, unknown>, opts: { step: string; enforce: boolean; now: Date; employeeId?: string }) {
   const s = await one(q, `SELECT gps_required FROM company_settings`);
   const lat = num(body, 'lat', { optional: true, min: -90, max: 90 });
   const lng = num(body, 'lng', { optional: true, min: -180, max: 180 });
@@ -209,22 +261,23 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   const offices = await activeOffices(q);
   const policy = await locationPolicy(q);
   const reading = readingOf(body);
+  const prev = reading && opts.employeeId && policy.installed ? await previousPoint(q, opts.employeeId, opts.now) : null;
   if (!opts.enforce && offices.length && policy.installed && policy.mode === 'enforce') {
     // check-out under «enforce»: a valid, fresh GPS reading is required (never the office itself)
     if (lat === undefined || lng === undefined || acc === undefined) {
       throw invalid('لازم الموقع عشان تسجّل الانصراف — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
     }
-    const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, 'evidence');
+    const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, 'evidence', prev);
     if (refusal) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = check; throw refusal; }
     return { ...notRequired, check };
   }
   if (!offices.length || !opts.enforce) {
     // never blocks: the reading (if any) is still judged and recorded
-    const check = reading && offices.length ? judgeReading(reading, offices, policy, opts.now, opts.step, false).check : null;
+    const check = reading && offices.length ? judgeReading(reading, offices, policy, opts.now, opts.step, false, prev).check : null;
     return { ...notRequired, check: policy.installed ? check : null };
   }
   if (lat === undefined || lng === undefined || acc === undefined) throw invalid('لازم الموقع عشان تسجّل الحضور — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
-  const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, true);
+  const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, true, prev);
   if (refusal) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = policy.installed ? check : undefined; throw refusal; }
   return { status: 'inside' as const, lat, lng, acc, check: policy.installed ? check : null };
 }

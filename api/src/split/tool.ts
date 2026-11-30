@@ -32,6 +32,11 @@ export const SPLIT_DIR = join(PROPOSED, 'split');
 /** files `prepare` applies in each database, in order (the last one per domain) */
 export const PREPARE_FILES = ['105_archive_instead_of_delete.sql', '106_split_outbox.sql', 'split/000_split_layout.sql'] as const;
 export const domainFile = (d: Domain) => `split/${d}/001_layout.sql`;
+/**
+ * Applied in production from db/proposed, not (yet) in db/migrations (production's schema_migrations, read 2026-11-30):
+ * the layout files and the phase-3 test build the schema production really has.
+ */
+export const PRODUCTION_PROPOSED = ['099_gps_location_policy.sql', '100_kpi_role_templates_periods.sql'] as const;
 
 const ident = (s: string) => '"' + s.replace(/"/g, '""') + '"';
 
@@ -48,7 +53,7 @@ export interface TableInfo {
 
 export async function tables(q: Q): Promise<string[]> {
   return (await q.query<{ t: string }>(`SELECT c.relname AS t FROM pg_class c
-     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition ORDER BY 1`)).rows.map((r) => r.t);
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition ORDER BY c.relname COLLATE "C"`)).rows.map((r) => r.t);
 }
 
 export async function tableInfo(q: Q, name: string, late: string[] = []): Promise<TableInfo> {
@@ -269,6 +274,14 @@ async function raiseSequence(q: Q, name: string, next: bigint): Promise<boolean>
 
 export interface Urls { source: string; targets: Record<Domain, string> }
 
+/**
+ * A newer pg_dump (17+) starts its script with session settings an older server does not know (SET transaction_timeout);
+ * they only tune the restore session itself, so they are left out — the schema is the same.
+ */
+export function stripSessionSettings(sql: string): string {
+  return sql.replace(/^SET transaction_timeout = 0;\r?\n/m, '');
+}
+
 /** pg_dump of the same major version as the server, or newer (an older pg_dump refuses a newer server) */
 function pgDump(bin = process.env.PG_DUMP ?? 'pg_dump'): string { return bin; }
 
@@ -282,8 +295,8 @@ export async function cloneSchema(source: Db, targets: Targets, urls: Urls, log:
     const n = (await tables(targets[d])).length;
     if (n) throw new Error(`split schema: the ${d} target already has ${n} table(s) — only an empty database is accepted`);
   }
-  const ddl = execFileSync(pgDump(), ['--schema-only', '--no-owner', '--no-privileges', '--no-publications', '--no-subscriptions', '--dbname', urls.source],
-    { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  const ddl = stripSessionSettings(execFileSync(pgDump(), ['--schema-only', '--no-owner', '--no-privileges', '--no-publications', '--no-subscriptions', '--dbname', urls.source],
+    { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
   const migrations = (await source.query<{ name: string; applied_at: string }>(`SELECT name, applied_at::text FROM schema_migrations ORDER BY name`)).rows;
   for (const d of DOMAINS) {
     const r = spawnSync(process.env.PSQL ?? 'psql', ['--no-psqlrc', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '--quiet', '--dbname', urls.targets[d]],
@@ -626,7 +639,7 @@ export async function describeLayout(q: Q, d: Domain): Promise<LayoutDescription
   const softened: LayoutDescription['softened'] = [];
   for (const r of (await q.query<{ c: string; n: string; p: string }>(`SELECT cl.relname AS c, con.conname AS n, pl.relname AS p FROM pg_constraint con
       JOIN pg_class cl ON cl.oid = con.conrelid JOIN pg_class pl ON pl.oid = con.confrelid
-     WHERE con.contype = 'f' AND cl.relnamespace = 'public'::regnamespace ORDER BY 1, 2`)).rows) {
+     WHERE con.contype = 'f' AND cl.relnamespace = 'public'::regnamespace ORDER BY cl.relname COLLATE "C", con.conname COLLATE "C"`)).rows) {
     const cp = placement(r.c, d);
     if (cp === 'absent') continue;
     if (cp === 'replica') softened.push({ table: r.c, constraint: r.n, parent: r.p, reason: 'replica_copy' });

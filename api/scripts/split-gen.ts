@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { createDb } from '../src/db.ts';
 import { migrate } from '../src/migrate-core.ts';
 import { DOMAINS } from '../src/db-domains.ts';
-import { describeLayout, layoutFile, SPLIT_DIR } from '../src/split/tool.ts';
+import { describeLayout, layoutFile, SPLIT_DIR, PRODUCTION_PROPOSED } from '../src/split/tool.ts';
 import { readFileSync } from 'node:fs';
 
 let url = process.env.DATABASE_URL;
@@ -20,6 +20,11 @@ if (!url) {
   const a = createDb(admin, 1); await a.query(`CREATE DATABASE ${name}`);
   const u = new URL(admin); u.pathname = '/' + name; url = u.toString();
   const db = createDb(url, 1); await migrate(db);
+  // production's schema: db/migrations + what it applied from db/proposed, recorded the same way
+  for (const f of PRODUCTION_PROPOSED) {
+    await db.query(readFileSync(join(SPLIT_DIR, '..', f), 'utf8'));
+    await db.query(`INSERT INTO schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING`, [f]);
+  }
   for (const f of ['105_archive_instead_of_delete.sql', '106_split_outbox.sql']) await db.query(readFileSync(join(SPLIT_DIR, '..', f), 'utf8'));
   await db.end();
   cleanup = async () => { await a.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await a.end(); };

@@ -23,6 +23,7 @@ test('payroll: rules are off by default — minutes reported, no automatic money
   assert.equal(r.body.payroll.dayWage, 300);
   assert.equal(r.body.payroll.late.minutes, 25, 'minutes after the 15-minute grace');
   assert.equal(r.body.payroll.late.amount, 0);
+  assert.deepEqual(r.body.payroll.late.byDay, [], 'automatic deductions off: no deducted day');
   assert.equal(r.body.payroll.paidDays, 1, 'the 9th (no attendance) is not paid');
   assert.equal(r.body.payroll.attendanceSalary, 300, 'salary for the days = 1 × 300');
   assert.equal(r.body.payroll.net, 300);
@@ -33,6 +34,7 @@ test('payroll: per-minute + absence penalty, net to date', async () => {
   assert.equal(s.status, 200);
   const r = (await h.call(c.t.owner, 'GET', `/payroll/employee/${c.ids.e1}?month=2026-03`)).body.payroll;
   assert.equal(r.late.amount, 15.63, '25 min × 300/480');
+  assert.deepEqual(r.late.byDay, [{ date: '2026-03-10', minutes: 25, amount: 15.63 }], 'the deducted day, for the daily report');
   assert.equal(r.absence.days, 1, 'the 9th has no attendance');
   assert.equal(r.absence.amount, 0, 'penalty 1 day = the unpaid day itself, nothing extra');
   assert.equal(r.early.amount, 75, '120 min × 0.625');
@@ -49,6 +51,7 @@ test('payroll: tiers — highest tier reached, once per day; same for early leav
     earlyTiers: [{ afterMinutes: 0 + 1, amount: 40 }] });
   const r = (await h.call(c.t.owner, 'GET', `/payroll/employee/${c.ids.e1}?month=2026-03`)).body.payroll;
   assert.equal(r.late.amount, 100, '40 min passed the 30-minute tier');
+  assert.deepEqual(r.late.byDay, [{ date: '2026-03-10', minutes: 40, amount: 100 }]);
   assert.equal(r.early.amount, 40, 'left at 16:00 = 120 min early → tier');
   // «خصم الانصراف بدري» off: still counted, not deducted
   await h.call(c.t.owner, 'PATCH', '/settings', { earlyDeduction: false });
@@ -63,6 +66,7 @@ test('payroll: simple rule — late > 30 min fixed amount, an hour or more per h
   await h.call(c.t.owner, 'PATCH', '/settings', { deductionMode: 'hourly', lateFixedAfterMinutes: 30, lateFixedAmount: 75, lateHourAmount: 120 });
   const r = (await h.call(c.t.owner, 'GET', `/payroll/employee/${c.ids.e1}?month=2026-03`)).body.payroll;
   assert.equal(r.late.amount, 75, '40 min late → fixed amount');
+  assert.deepEqual(r.late.byDay, [{ date: '2026-03-10', minutes: 40, amount: 75 }]);
   assert.equal(r.early.amount, 240, 'early leave on (the switch): 120 min early = 2 hours × 120');
   await h.call(c.t.owner, 'PATCH', '/settings', { earlyDeduction: false });
   assert.equal((await h.call(c.t.owner, 'GET', `/payroll/employee/${c.ids.e1}?month=2026-03`)).body.payroll.early.amount, 0, 'switch off');

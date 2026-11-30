@@ -12,7 +12,7 @@ import { drainAll } from '../src/split/outbox.ts';
 import { notify } from '../src/modules/notify.ts';
 import { placement } from '../src/split/layout.ts';
 import {
-  cloneSchema, prepare, copy, verify, orphans, reverse, verifyReverse, migrateSplit, describeLayout, layoutFile, SPLIT_DIR, type Targets,
+  cloneSchema, prepare, copy, verify, orphans, reverse, verifyReverse, migrateSplit, describeLayout, layoutFile, SPLIT_DIR, PRODUCTION_PROPOSED, type Targets,
 } from '../src/split/tool.ts';
 
 /**
@@ -33,6 +33,11 @@ const ref: Record<string, string> = {};
 
 before(async () => {
   h = await harness('2026-03-10T08:00:00Z', { migrationsExcept: [] });   // every migration, as production has them
+  // the schema production has (2026-11-30): db/migrations + 099 / 100 applied from db/proposed
+  for (const f of PRODUCTION_PROPOSED) {
+    await h.db.query(readFileSync(join(SPLIT_DIR, '..', f), 'utf8'));
+    await h.db.query(`INSERT INTO schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING`, [f]);
+  }
   ({ ids } = await cast(h));
   // data in every domain, with links that will cross two databases
   await h.db.query(`UPDATE employees SET sales_manager_id = $1 WHERE id = $2`, [ids.sm1, ids.e1]);            // self-reference
@@ -77,7 +82,8 @@ test('schema + prepare: four structural clones, each placed as its domain; no fo
     for (const f of ['105_archive_instead_of_delete.sql', '106_split_outbox.sql', 'split/000_split_layout.sql', `split/${d}/001_layout.sql`]) assert.ok(mig.includes(f), `${d}: ${f}`);
     // what SQL softened is exactly what the code computed (two independent implementations agree)
     const desc = await describeLayout(h.db, d);
-    const soft = (await targets[d].query(`SELECT child_table || '.' || constraint_name AS k FROM split_soft_refs ORDER BY 1`)).rows.map((r) => r.k);
+    // compared as sets in one order (the server's collation must not decide the order)
+    const soft = (await targets[d].query(`SELECT child_table || '.' || constraint_name AS k FROM split_soft_refs`)).rows.map((r) => r.k).sort();
     assert.deepEqual(soft, desc.softened.map((s) => `${s.table}.${s.constraint}`).sort(), d);
   }
   // finance: the sale record's link to the lead (crm) and to files (core) are soft references now

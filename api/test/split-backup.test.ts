@@ -9,7 +9,7 @@ import { harness, cast, type Harness } from './helpers.ts';
 import { createDb, type Db } from '../src/db.ts';
 import { R2Client } from '../src/lib/r2.ts';
 import { backupDatabase, decrypt, backupKey } from '../src/split/backup.ts';
-import { tables, tableInfo, digest } from '../src/split/tool.ts';
+import { tables, tableInfo, digest, stripSessionSettings } from '../src/split/tool.ts';
 
 /**
  * The daily backup to R2: a full pg_dump, encrypted, written once (never over another object), read back and checked;
@@ -66,7 +66,10 @@ test('backup → R2 (encrypted, never overwritten) → open → restore: every t
     execFileSync(process.execPath, [new URL('../../tools/split/backup-open.mjs', import.meta.url).pathname, join(dir, 'x-dump'), join(dir, 'x.dump')],
       { env: { ...process.env, BACKUP_ENCRYPTION_KEY: KEY_B64 }, stdio: 'pipe' });
     const a = createDb(ADMIN, 1); await a.query(`CREATE DATABASE ${restored}`); await a.end();
-    execFileSync(process.env.PG_RESTORE ?? 'pg_restore', ['--no-owner', '--exit-on-error', '--dbname', urlOf(restored), join(dir, 'x.dump')], { stdio: 'pipe' });
+    // pg_restore → SQL → psql: the same restore, readable by an older server too (stripSessionSettings)
+    const sql = execFileSync(process.env.PG_RESTORE ?? 'pg_restore', ['--no-owner', '-f', '-', join(dir, 'x.dump')], { maxBuffer: 256 * 1024 * 1024 }).toString('utf8');
+    execFileSync(process.env.PSQL ?? 'psql', ['--no-psqlrc', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '--quiet', '--dbname', urlOf(restored)],
+      { input: stripSessionSettings(sql), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
   } finally { rmSync(dir, { recursive: true, force: true }); }
   rdb = createDb(urlOf(restored), 2);
   const names = await tables(h.db);

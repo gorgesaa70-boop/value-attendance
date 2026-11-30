@@ -9,6 +9,9 @@ import '../widgets/employee_devices.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../pages/notifications/notifications_page.dart';
 import '../widgets/outing_dialogs.dart';
+import '../widgets/notification_targets.dart';
+import '../pages/attendance/attendance_report_page.dart';
+import '../../core/web_push.dart';
 import 'api_service.dart';
 import '../../core/api.dart';
 import 'jph_bridge.dart';
@@ -27,6 +30,7 @@ import '../pages/exclusive/exclusive_projects_page.dart' show SalesHubPage;
 import '../pages/multi_company/kpi_page.dart';
 import '../pages/cash/cashbox_hub_page.dart';
 import '../pages/leads/leads_dashboard_page.dart';
+import '../pages/wallet/wallet_lists.dart' show openWalletNotification;
 
 /// In-app notification center with an audible ring (no push service on the free plan):
 /// polls the API while the app runs (Android keeps running in the background during a shift),
@@ -70,6 +74,7 @@ class AlertCenter with WidgetsBindingObserver {
       return (Icons.account_balance_wallet_rounded, Ar.amber.shade700);
     }
     if (type.startsWith('commission_')) return (Icons.workspace_premium_rounded, Ar.amber.shade700);
+    if (type.startsWith('wallet_')) return (Icons.savings_rounded, Ar.green.shade700);
     if (type.startsWith('exclusive_') || type.startsWith('sale_')) return (Icons.apartment_rounded, Ar.tan.shade700);
     if (type.contains('unauthorized') || type.contains('overdue')) return (Icons.warning_amber_rounded, Ar.red.shade600);
     if (type.startsWith('checkin') || type.startsWith('checkout') || type.startsWith('attendance')) {
@@ -85,6 +90,8 @@ class AlertCenter with WidgetsBindingObserver {
     final s = JphBridge.session;
     final uid = s.me?['code']?.toString() ?? '', name = s.name, role = s.me?['role_name_ar']?.toString() ?? '';
     Future<void> go(Widget page) => Navigator.of(ctx).push(MaterialPageRoute(builder: (_) => page));
+    // المحفظة الداخلية: the debt or the shared bill the notification is about (never another screen)
+    if (type.startsWith('wallet_')) return openWalletNotification(ctx, type, id);
     if (type.startsWith('request_')) return go(LeaveSummaryPage(uid: uid, name: name, role: role));
     if (type.startsWith('advance_') || type == 'finance_awaiting') return go(AdvanceRequestPage(uid: uid, name: name, role: role));
     if (type.startsWith('commission_')) return go(const CommissionsPage(requestsOnly: true));
@@ -95,10 +102,30 @@ class AlertCenter with WidgetsBindingObserver {
     }
     if (type.startsWith('lead_') && id == null) return go(const LeadsDashboardPage());
     if (await _openSpecial(ctx, type, id)) return;
+    if (!ctx.mounted) return;
+    final me = JphBridge.myId;
+    // an alert about one employee's day (exit without permission, back in the office, tracking stopped / weak GPS,
+    // late back from a permission, not checked in / out): that employee's day, then his attendance report
+    if (_employeeAlerts.contains(type) && id != null && id != me) return showEmployeeDaySheet(ctx, id, type);
+    // my own attendance reminders / alerts: the home screen with the check-in / check-out button
+    if (_myAttendance.contains(type) && (id == null || id == me)) {
+      Navigator.of(ctx).popUntil((r) => r.isFirst);
+      return;
+    }
+    if (type == 'attendance_corrected') return go(AttendanceReportPage(uid: uid, name: name, role: role));
     if (!fromList && ctx.mounted) {
       await go(NotificationsPage(uid: uid, name: name, role: role));
     }
   }
+
+  static const _employeeAlerts = {
+    'unauthorized_exit', 'back_in_office', 'tracking_stopped', 'tracking_weak_gps', 'tracking_phone_off',
+    'outing_overdue_watch', 'not_checked_in', 'not_checked_out',
+  };
+  static const _myAttendance = {
+    'checkin_reminder', 'checkout_reminder', 'unauthorized_exit_self', 'tracking_stopped', 'tracking_weak_gps',
+    'tracking_phone_off', 'not_checked_in', 'not_checked_out',
+  };
 
   /// the leads / tasks / a new phone / a permission waiting for a decision — true when it handled the tap
   Future<bool> _openSpecial(BuildContext ctx, String type, String? id) async {
@@ -130,13 +157,16 @@ class AlertCenter with WidgetsBindingObserver {
       );
       return true;
     }
-    if (id == null || !(type == 'outing_awaiting' || type == 'outing_extension_awaiting')) return false;
+    // a permission / visit: decide it when it waits for me, else its details (approved, refused, late back …)
+    if (id == null || !type.startsWith('outing_') || type == 'outing_overdue_watch') return false;
     final o = await ApiService.post({'action': 'outing_get', 'id': id});
-    if (o['success'] == true && ctx.mounted) {
-      final m = (o['outing'] as Map).cast<String, dynamic>();
-      if (m['canDecide'] == true) {
-        await showOutingDecision(ctx, m, (approve, comment) => ApiService.post({'action': 'outing_decide', 'id': id, 'approve': approve, 'comment': comment}));
-      }
+    if (!ctx.mounted) return true;
+    if (o['success'] != true) return false;
+    final m = (o['outing'] as Map).cast<String, dynamic>();
+    if (m['canDecide'] == true) {
+      await showOutingDecision(ctx, m, (approve, comment) => ApiService.post({'action': 'outing_decide', 'id': id, 'approve': approve, 'comment': comment}));
+    } else {
+      await showOutingDetails(ctx, m);
     }
     return true;
   }
@@ -191,6 +221,11 @@ class AlertCenter with WidgetsBindingObserver {
       final c = nav.currentContext;
       if (c != null) openFor(c, type, id);
     };
+    // a tapped web notification (browser / iPhone Home Screen app): the same
+    WebPush.listenOpen((type, id) {
+      final c = nav.currentContext;
+      if (c != null) openFor(c, type, id);
+    });
     Future.delayed(const Duration(milliseconds: 800), Push.flushPending);
     // «Valunivo Call»: rung while the app is open → its call screen now; rung before (opened the app / screen locked) → on start
     RingAlert.onCall = (kind) => IncomingCall.show(nav, kind);

@@ -23,6 +23,7 @@ import '../pages/projects/marketing_companies_page.dart';
 import '../pages/public_holidays_page.dart';
 import '../pages/sales/sales_page.dart';
 import '../pages/settings/late_rules_page.dart';
+import '../pages/wallet/wallet_page.dart';
 import '../services/api_service.dart';
 import '../services/app_controller.dart';
 import '../services/jph_bridge.dart';
@@ -141,6 +142,8 @@ class AppMenu {
       ]),
       MenuSection('الأعمال', [
         MenuEntry('g_finance', 'المالية', Icons.account_balance_wallet_rounded, children: financeItems()),
+        // المحفظة الداخلية: everyone's own ledger with coworkers (not the company's finance)
+        MenuEntry('wallet', 'المحفظة الداخلية', Icons.savings_rounded, page: () => const WalletPage()),
         if (projects.isNotEmpty) MenuEntry('g_projects', 'المشاريع', Icons.apartment_rounded, children: projects),
         MenuEntry('leave', 'طلبات الإجازة', Icons.beach_access_rounded, page: () => LeaveSummaryPage(uid: uid, name: name, role: role)),
         if (ApiService.can('cash.office'))

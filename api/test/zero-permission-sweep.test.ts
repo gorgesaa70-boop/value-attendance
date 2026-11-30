@@ -52,8 +52,9 @@ async function sweep(idFor: (param: string) => string, token = c.t.solo, others0
           const where = Object.keys(res.body ?? {}).filter((k) => k !== 'best' && seen.some((id) => JSON.stringify(res.body[k]).includes(id)));
           leaks.push(`${r} → another team's numbers (${shownOthers.map((x: any) => x.name).join('/')}) or records in [${where.join(', ')}]`);
         }
-      } else if (r === 'GET /brokerage/people') {
-        // the colleague picker of a brokerage deal: id + name of active employees only (by design), nothing else
+      } else if (r === 'GET /brokerage/people' || r === 'GET /wallet/people') {
+        // the colleague pickers of a brokerage deal and of the internal wallet (102: a debt / shared bill names a coworker):
+        // id + name of active employees only (by design), nothing else
         const extraFields = (res.body?.people ?? []).some((x: any) => Object.keys(x).some((k) => !['id', 'name'].includes(k)));
         if (extraFields) leaks.push(`${r} → more than id / name`);
       } else if (r === ORG_CHART) {
