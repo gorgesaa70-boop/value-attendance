@@ -1,0 +1,65 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { harness } from './helpers.ts';
+import { TABLE_DOMAIN, IN_EVERY_DATABASE, DOMAINS } from '../src/db-domains.ts';
+import { resolveDomainUrls, createDbs, singleDbs, URL_VARIABLE } from '../src/db-split.ts';
+import { sqlUses, crossDomain } from '../src/lib/sql-domains.ts';
+import type { Db } from '../src/db.ts';
+
+/** Phase 0 of the 4-database plan: every table has exactly one home, and the connection layer never half-splits. */
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+test('every table of every migration belongs to exactly one domain (or to every database)', async () => {
+  const h = await harness('2026-11-30T08:00:00Z', { migrationsExcept: [] });   // all of db/migrations, as a deploy applies them
+  try {
+    const tables = (await h.db.query(`SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`)).rows.map((r: any) => r.tablename);
+    const homeless = tables.filter((t: string) => !TABLE_DOMAIN.has(t) && !(IN_EVERY_DATABASE as readonly string[]).includes(t));
+    assert.deepEqual(homeless, [], 'add each new table to src/db-domains.ts');
+    const count = (d: string) => tables.filter((t: string) => TABLE_DOMAIN.get(t) === d).length;
+    assert.deepEqual(Object.fromEntries(DOMAINS.map((d) => [d, count(d)])), { core: 43, crm: 30, finance: 35, realestate: 12 });
+  } finally { await h.close(); }
+});
+
+test('the real-estate money tables live in finance (one database per money operation)', () => {
+  for (const t of ['unit_sales', 'sale_installments', 'ex_installments', 'ex_payments', 'ex_commission_transfers', 'brokerage_shares', 'cash_receipts', 'cash_expenses'])
+    assert.equal(TABLE_DOMAIN.get(t), 'finance', t);
+  for (const t of ['ex_units', 'brokerage_deals', 'developers', 'commission_projects']) assert.equal(TABLE_DOMAIN.get(t), 'realestate', t);
+});
+
+test('single-database build: every domain uses DATABASE_URL whatever the domain variables say', () => {
+  const r = resolveDomainUrls({ DATABASE_URL: 'postgres://a/main', DATABASE_URL_CRM: 'postgres://b/crm', DATABASE_URL_FINANCE: 'postgres://a/main' });
+  assert.deepEqual(r.urls, { core: 'postgres://a/main', crm: 'postgres://a/main', finance: 'postgres://a/main', realestate: 'postgres://a/main' });
+  assert.deepEqual(r.ignored, ['DATABASE_URL_CRM']);
+  assert.throws(() => resolveDomainUrls({}), /DATABASE_URL is not set/);
+});
+
+test('split build: all four variables or none — never a half split', () => {
+  const all = Object.fromEntries(DOMAINS.map((d) => [URL_VARIABLE[d], `postgres://h/${d}`]));
+  assert.deepEqual(resolveDomainUrls(all, true).urls, { core: 'postgres://h/core', crm: 'postgres://h/crm', finance: 'postgres://h/finance', realestate: 'postgres://h/realestate' });
+  assert.deepEqual(resolveDomainUrls({ DATABASE_URL: 'postgres://h/x' }, true).urls.finance, 'postgres://h/x');
+  assert.throws(() => resolveDomainUrls({ DATABASE_URL: 'postgres://h/x', DATABASE_URL_CRM: 'postgres://h/crm' }, true), /all of/);
+});
+
+test('one pool per distinct database; singleDbs shares the one db', () => {
+  let made = 0;
+  const fake = (): Db => ({ query: async () => ({ rows: [], rowCount: 0 }), tx: async (fn) => fn(fake()), end: async () => {} }) as Db;
+  const dbs = createDbs({ core: 'u1', crm: 'u1', finance: 'u2', realestate: 'u1' }, () => { made++; return fake(); });
+  assert.equal(made, 2);
+  assert.ok(dbs.sameDatabase('core', 'crm'));
+  assert.ok(!dbs.sameDatabase('core', 'finance'));
+  assert.equal(dbs.of('realestate'), dbs.core);
+  const one = fake(); const s = singleDbs(one);
+  for (const d of DOMAINS) assert.equal(s.of(d), one);
+});
+
+test('cross-database SQL never grows (phase 1 lowers this baseline module by module)', () => {
+  const base = JSON.parse(readFileSync(join(HERE, 'fixtures', 'cross-domain-baseline.json'), 'utf8'));
+  const now = crossDomain(sqlUses(join(HERE, '..', 'src')));
+  const grown: string[] = [];
+  for (const [f, n] of Object.entries(now.crossPerFile)) if (n > (base.crossPerFile[f] ?? 0)) grown.push(`${f}: ${base.crossPerFile[f] ?? 0} → ${n}`);
+  assert.deepEqual(grown, [], 'a new statement joins tables of two databases: query each database separately and merge in code');
+  assert.ok(now.business <= base.business, `business cross-database statements ${base.business} → ${now.business}`);
+});

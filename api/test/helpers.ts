@@ -17,8 +17,16 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { MIGRATIONS_DIR } from '../src/migrate-core.ts';
 // template name changes whenever a migration changes, so a stale template is never reused
+/**
+ * TEST_EXTRA_MIGRATIONS (optional, comma-separated file names of db/proposed): applied to the template after
+ * db/migrations — runs the WHOLE suite on top of a prepared migration (e.g. 105 archive-instead-of-delete) without
+ * moving it into db/migrations. Part of the template name, so templates with and without it never mix.
+ */
+const PROPOSED_DIR = join(MIGRATIONS_DIR, '..', 'proposed');
+export const EXTRA_MIGRATIONS = (process.env.TEST_EXTRA_MIGRATIONS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const TEMPLATE = 'hr_tpl_' + createHash('sha256').update(readdirSync(MIGRATIONS_DIR).sort()
-  .map((f) => f + readFileSync(join(MIGRATIONS_DIR, f), 'utf8')).join('|')).digest('hex').slice(0, 10);
+  .map((f) => f + readFileSync(join(MIGRATIONS_DIR, f), 'utf8'))
+  .concat(EXTRA_MIGRATIONS.map((f) => 'proposed:' + f + readFileSync(join(PROPOSED_DIR, f), 'utf8'))).join('|')).digest('hex').slice(0, 10);
 
 async function admin<T>(fn: (c: InstanceType<typeof pg.Pool>) => Promise<T>): Promise<T> {
   const p = new pg.Pool({ connectionString: ADMIN_URL, max: 1 });
@@ -45,6 +53,7 @@ async function ensureTemplate() {
           // most suites create employees without files; the documents suite turns this back on
           await db.query(`UPDATE company_settings SET require_employee_documents = false, gps_required = false,
             payroll_auto_deductions = false, deduction_mode = 'per_minute'`); // suites that test the office check turn it on
+          for (const f of EXTRA_MIGRATIONS) await db.query(readFileSync(join(PROPOSED_DIR, f), 'utf8'));
         } finally { await db.end(); }
       }
       await c.query(`SELECT pg_advisory_unlock(424242)`);

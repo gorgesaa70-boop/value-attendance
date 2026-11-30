@@ -42,12 +42,15 @@ export function pooledUrl(raw: string | undefined): string | undefined {
 
 /** the real API: loaded once per instance, only when the guard allows it */
 async function loadApi(): Promise<Handler> {
-  const [{ createDb }, { buildRouter }, { createHandler }, { systemClock }] = await Promise.all([
+  const [{ createDb }, { buildRouter }, { createHandler }, { systemClock }, { resolveDomainUrls, createDbs }] = await Promise.all([
     import('../src/db.ts'), import('../src/app.ts'), import('../src/http/router.ts'), import('../src/lib/time.ts'),
+    import('../src/db-split.ts'),
   ]);
-  const direct = process.env.DATABASE_URL;
-  const url = pooledUrl(direct);
-  if (!url) return refuse(503, { code: 'not_configured', message: 'DATABASE_URL is not set' });
+  // the 4 domain databases (db-split.ts): until the split is enabled in code, all four are DATABASE_URL
+  let resolved: ReturnType<typeof resolveDomainUrls>;
+  try { resolved = resolveDomainUrls(process.env); } catch (e: any) {
+    return refuse(503, { code: 'not_configured', message: String(e?.message ?? e) });
+  }
 
   /** Uses the pooler; if it cannot be reached at all, falls back to the direct connection for the rest of this instance. */
   function resilientDb(pooled: string, plain: string): Db {
@@ -72,7 +75,10 @@ async function loadApi(): Promise<Handler> {
     ...(process.env.CORS_ORIGINS ?? '').split(','),
   ].map((s) => s.trim()).filter(Boolean))];
   const log = (o: object) => console.log(JSON.stringify({ t: new Date().toISOString(), ...o }));
-  return createHandler(buildRouter({ db: resilientDb(url, direct!), clock: systemClock }), { corsOrigins, log });
+  if (resolved.ignored.length)
+    log({ level: 'warn', msg: 'single-database build: domain database variables are set but not used yet', ignored: resolved.ignored });
+  const dbs = createDbs(resolved.urls, (direct) => resilientDb(pooledUrl(direct)!, direct));
+  return createHandler(buildRouter({ db: dbs.core, dbs, clock: systemClock }), { corsOrigins, log });
 }
 
 let api: Promise<Handler> | null = null;
