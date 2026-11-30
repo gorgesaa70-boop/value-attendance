@@ -5,7 +5,7 @@ import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors
 import { date, imageType, monthParam, num, obj, reqStr, time, uuid, isUuid } from '../http/validate.ts';
 import { assertCanRead, audit, authenticate, can, has, notSettled, readableIds, requirePerm, type Actor } from '../auth/context.ts';
 import { cairoInstant, local, nowKey } from '../lib/time.ts';
-import { checkPunchLocation } from './attendance-location.ts';
+import { activeOffices, checkPunchLocation, locationPolicy, officePolygon } from './attendance-location.ts';
 import { computeMonth, metrics } from './attendance-calc.ts';
 import { classifyDay } from './attendance-day.ts';
 import { notify } from './notify.ts';
@@ -88,8 +88,16 @@ export { haversineM } from '../lib/geo.ts';
  * The office check of a punch (lib/geo.ts + modules/attendance-location.ts): polygon or circle, monitor / enforce. Kept
  * under its old name for the callers; `enforce: false` (check-out) only records the place.
  */
-export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean; step?: string; now?: Date } = {}) {
-  return checkPunchLocation(q, body, { step: opts.step ?? 'check_in', enforce: opts.enforce !== false, now: opts.now ?? new Date() });
+/** the location rules as the phone needs them (offices in the shape of /tracking/config) */
+async function phoneLocationPolicy(q: Q, gpsRequired: boolean) {
+  const [pol, offices] = await Promise.all([locationPolicy(q), activeOffices(q)]);
+  return { mode: pol.mode, maxAccuracyM: pol.installed ? pol.maxAccuracyM : 50, boundaryToleranceM: pol.boundaryToleranceM,
+    maxAgeSeconds: pol.maxAgeSeconds, gpsRequired,
+    offices: offices.map((l) => ({ id: l.id, name: l.name, lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l) })) };
+}
+
+export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean; step?: string; now?: Date; employeeId?: string } = {}) {
+  return checkPunchLocation(q, body, { step: opts.step ?? 'check_in', enforce: opts.enforce !== false, now: opts.now ?? new Date(), employeeId: opts.employeeId });
 }
 
 export async function scheduleFor(q: Q, employeeId: string) {
@@ -197,7 +205,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       if (dup) throw conflict('You already checked in today');
       const s = await scheduleFor(q, a.id);
       if (s.attendance_exempt) throw new AppError('unprocessable', 'This account does not use check-in / check-out', { reason: 'attendance_exempt' });
-      const g = await geofence(q, b, { step: 'check_in', now });
+      const g = await geofence(q, b, { step: 'check_in', now, employeeId: a.id });
       const cfg = await one(q, `SELECT selfie_required, selfie_retention_days FROM company_settings`);
       if (s.emp_selfie_required && !selfie) throw new AppError('unprocessable', 'A selfie is required to check in', { reason: 'selfie_required' });
       const inserted = await one(q, `
@@ -238,7 +246,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       if (onBreak) throw conflict('End your break before checking out');
       if (now <= new Date(open.check_in_at)) throw conflict('Check-out must be after check-in');
       // check-out never depends on the office; under «enforce» it needs a valid, fresh GPS reading (attendance-location.ts)
-      const g = await geofence(q, b, { enforce: false, step: 'check_out', now });
+      const g = await geofence(q, b, { enforce: false, step: 'check_out', now, employeeId: a.id });
       const updated = await one(q, `UPDATE attendance SET check_out_at = $2, original_check_out_at = $2,
           check_out_lat = $3, check_out_lng = $4, check_out_accuracy_m = $5, check_out_offline = $6 WHERE id = $1 RETURNING *`,
         [open.id, now, g.lat, g.lng, g.acc, offline]);
@@ -297,7 +305,10 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       isWeekend: s.weekend_days.includes(l.isoDow), holiday: holiday?.name ?? null, gpsRequired: settings.gps_required,
       selfieRequired: s.emp_selfie_required === true, attendanceExempt: s.attendance_exempt === true,
       // the absence threshold (proposed 094): whether registering today's absence is open yet — information only
-      absenceThreshold: await (await import('./presence.ts')).absenceWindow(db, a.id, clock()) });
+      absenceThreshold: await (await import('./presence.ts')).absenceWindow(db, a.id, clock()),
+      // what the phone checks a reading against before it punches (the server still decides): the same offices,
+      // limits and mode as the punch itself (attendance-location.ts), and the server's clock
+      serverTime: clock().toISOString(), locationPolicy: await phoneLocationPolicy(db, settings.gps_required) });
   });
 
   /** Today's board for managers/HR/owner. */

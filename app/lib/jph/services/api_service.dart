@@ -3,6 +3,7 @@ import 'dart:convert' show base64Encode;
 import 'package:geolocator/geolocator.dart';
 import '../../core/api.dart';
 import '../../core/platform_info.dart';
+import '../../core/location_fix.dart';
 import 'jph_bridge.dart';
 import 'alert_center.dart';
 
@@ -211,6 +212,8 @@ class JphRouter {
           return await _today();
         case 'dashboard_month':
           return await _month();
+        case 'location_policy':
+          return await _locationPolicy();
         case 'checkin':
           return await _checkIn(p);
         case 'checkout':
@@ -250,6 +253,8 @@ class JphRouter {
             if ((p['comment'] ?? '').toString().trim().isNotEmpty) 'comment': p['comment'],
           });
           return _ok({'message': p['approve'] == true ? 'تمت الموافقة' : 'تم الرفض'});
+        case 'employee_today':
+          return await _employeeToday('${p['id']}');
         case 'outing_get':
           final r = await _api.get('/outings');
           final one = _list(r['outings']).where((x) => x['id'] == p['id']).toList();
@@ -1001,9 +1006,23 @@ class JphRouter {
   static const noInternetForAttendance =
       'مفيش نت — الحضور والانصراف والرجوع لازم يتسجلوا وإنت متصل بالنت، ومش بيتحفظوا على الموبايل. اتأكد من النت وسجّل تاني.';
 
-  /// the location to send with a punch: a fresh fix taken now (the photo may have been taken minutes ago); the photo's
-  /// own reading only when no fresh fix can be had
+  /// the company's location rules for the phone (offices, accuracy limit, mode), the server clock, and whether the next
+  /// punch is a check-out (checked in and not out yet)
+  static Future<Map<String, dynamic>> _locationPolicy() async {
+    final t = await _api.get('/attendance/today');
+    final a = t['attendance'] as Map?;
+    return _ok({'policy': t['locationPolicy'], 'serverTime': t['serverTime'], 'checkedIn': a != null && a['checkOut'] == null});
+  }
+
+  /// the location to send with a punch: the location check that was just made before it (LocationGate: several
+  /// readings, outliers dropped, settled — core/location_fix.dart) while it is fresh; else a fresh fix taken now (the
+  /// photo may have been taken minutes ago); the photo's own reading only when no fresh fix can be had
   static Future<Map<String, dynamic>> _punchLocation(Object? photoLocation) async {
+    final checked = LocationFix.last;
+    if (checked != null && checked.freshFor(const Duration(seconds: 60))) {
+      final b = checked.body();
+      if (b.isNotEmpty) return b;
+    }
     final fresh = await _gps();
     return fresh.isNotEmpty ? fresh : _loc(photoLocation);
   }
@@ -1673,6 +1692,18 @@ class JphRouter {
       'dueSalary': pay['net'] ?? 0,
       'arrears': pay['arrears'] ?? 0, // still owed from earlier months only
     }});
+  }
+
+  /// one employee's day for a notification about him: today's board row (status, times) + his live follow-up row
+  static Future<Map<String, dynamic>> _employeeToday(String id) async {
+    final board = await _boardRows();
+    final row = board.where((x) => '${x['employeeId']}' == id).firstOrNull;
+    Map<String, dynamic>? live;
+    try {
+      live = _list((await _api.get('/tracking/live'))['live']).where((x) => '${x['employeeId']}' == id).firstOrNull;
+    } catch (_) {/* no follow-up rights: the board row is enough */}
+    if (row == null && live == null) return _fail('الموظف ده مش ضمن اللي تقدر تشوف حضورهم النهارده');
+    return _ok({'board': row, 'live': live});
   }
 
   static Future<List<Map<String, dynamic>>> _boardRows() async {

@@ -95,6 +95,26 @@
       });
     },
   };
+  // a tapped web notification: «type|entityId» for the app (set by the service worker); kept until the app listens
+  var pendingOpen = null;
+  try {
+    var q = new URLSearchParams(location.search).get('va-open');
+    if (q) {
+      pendingOpen = q;
+      var u = new URL(location.href); u.searchParams.delete('va-open');
+      history.replaceState(history.state, '', u.toString());
+    }
+  } catch (_) {}
+  function deliver(v) { if (typeof api.onOpen === 'function') api.onOpen(v); else pendingOpen = v; }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', function (ev) {
+      if (ev.data && typeof ev.data.vaOpen === 'string') deliver(ev.data.vaOpen);
+    });
+  }
+  api.listenOpen = function (fn) {
+    api.onOpen = fn;
+    if (pendingOpen !== null) { var v = pendingOpen; pendingOpen = null; fn(v); }
+  };
   window.vaPush = api;
   if (api.supported()) { try { api.register().catch(function () {}); } catch (_) {} }
 })();
