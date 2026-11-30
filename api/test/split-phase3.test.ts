@@ -72,7 +72,15 @@ const urls = () => ({ source: urlOf(h.dbName), targets: Object.fromEntries(DOMAI
 const count = async (q: Db, t: string) => Number((await q.query(`SELECT count(*)::int AS n FROM ${t}`)).rows[0].n);
 
 test('schema + prepare: four structural clones, each placed as its domain; no foreign key left between two databases', async () => {
+  // a database in use is never prepared: the single database itself given as the crm target is refused, untouched
+  const wrong = { ...targets, crm: h.db } as Targets;
+  const before = (await h.db.query(`SELECT count(*)::int AS n FROM schema_migrations`)).rows[0].n;
+  await assert.rejects(prepare(targets), /the core database has no schema yet/);
   await cloneSchema(h.db, targets, urls());
+  await assert.rejects(prepare(wrong), /the crm database is not a fresh clone \(\d+ table\(s\) hold rows/);
+  for (const d of DOMAINS) assert.equal(await (await import('../src/split/tool.ts')).identity(targets[d]), null, `${d}: nothing installed before the refusal`);
+  assert.equal((await h.db.query(`SELECT to_regclass('public.split_identity') IS NULL AS ok`)).rows[0].ok, true, 'nothing installed');
+  assert.equal((await h.db.query(`SELECT count(*)::int AS n FROM schema_migrations`)).rows[0].n, before);
   await prepare(targets);
   for (const d of DOMAINS) {
     assert.equal((await targets[d].query(`SELECT domain FROM split_identity`)).rows[0].domain, d);

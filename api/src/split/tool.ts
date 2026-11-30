@@ -327,9 +327,25 @@ async function applyFile(q: Db, name: string, sql: string): Promise<boolean> {
 
 /** 105, 106, split/000 and the domain's layout, each once (recorded in that database's schema_migrations) */
 export async function prepare(targets: Targets, log: (s: string) => void = () => {}): Promise<void> {
+  // 1. all four checked before anything is installed in any of them
   for (const d of DOMAINS) {
     const id = await identity(targets[d]);
     if (id && id !== d) throw new Error(`split prepare: the ${d} connection points at the ${id} database`);
+    // never prepared yet: only a fresh clone (schema, no rows) is accepted — a connection string pointing at a database
+    // in use (production, a dry-run branch with data) is refused before anything is installed in it
+    if (!id) {
+      const ts = await tables(targets[d]);
+      if (!ts.includes('schema_migrations')) throw new Error(`split prepare: the ${d} database has no schema yet — run «schema» first`);
+      const busy: string[] = [];
+      for (const t of ts) {
+        if (SETUP_TABLES.has(t) || t === 'schema_migration_rollbacks') continue;
+        if ((await targets[d].query(`SELECT EXISTS (SELECT 1 FROM public.${ident(t)}) AS x`)).rows[0].x) busy.push(t);
+      }
+      if (busy.length) throw new Error(`split prepare: the ${d} database is not a fresh clone (${busy.length} table(s) hold rows, e.g. ${busy.slice(0, 3).join(', ')}) — refused`);
+    }
+  }
+  // 2. then each database, each file once
+  for (const d of DOMAINS) {
     for (const f of [...PREPARE_FILES, domainFile(d)]) {
       if (await applyFile(targets[d], f, readFileSync(join(PROPOSED, f), 'utf8'))) log(`${d}: applied ${f}`);
     }

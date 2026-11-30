@@ -1,0 +1,104 @@
+name: DB split drill (4 databases)
+# Phase 4 of «خطة تقسيم فاليو نيفو على 4 قواعد بيانات». Two jobs:
+#   selftest — always: the whole tools/split sequence on THROWAWAY databases in this job (PostgreSQL 18, like Neon):
+#              a source built like production + demo data, four empty targets, every step and every guard checked.
+#   neon     — only when the environment «split-drill» holds the secrets SPLIT_SOURCE_URL (a Neon BRANCH copy of
+#              valunivo-attendance-eu, never production) and SPLIT_URL_CORE / _CRM / _FINANCE / _REALESTATE (EMPTY
+#              databases on Neon branches, owner role). Runs only the modes asked for (input, or the first line of
+#              .github/split-drill.trigger), never «reverse». Safe by construction: «schema» refuses a target that has
+#              tables, «prepare» one that holds rows, «copy» one not prepared; the source is only read.
+# Output: aggregate figures only (tables, counts, digests) — never a row or a connection string.
+on:
+  workflow_dispatch:
+    inputs:
+      modes: { description: 'neon job: modes in order, e.g. "schema prepare copy verify" (empty = self-test only)', required: false, default: '' }
+  push:
+    branches: [feature/db-split-4-2026-11-30]
+    paths: ['.github/split-drill.trigger', 'tools/split/**', 'api/src/split/**', 'db/proposed/split/**']
+concurrency: { group: db-split-drill, cancel-in-progress: false }
+permissions: { contents: read }
+jobs:
+  selftest:
+    if: github.repository == 'peterbakheetuae-svg/value-attendance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults: { run: { working-directory: api } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '22' }
+      - name: PostgreSQL client 18
+        working-directory: .
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18 >/dev/null
+          { echo "PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump"; echo "PSQL=/usr/lib/postgresql/18/bin/psql"; echo "PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore"; } >> "$GITHUB_ENV"
+      - run: npm ci --include=dev
+      - name: Drill on throwaway databases
+        env: { ADMIN_URL: 'postgres://postgres:ci@localhost:5432/postgres' }
+        run: bash ../tools/split/drill-selftest.sh
+
+  neon:
+    needs: selftest
+    if: github.repository == 'peterbakheetuae-svg/value-attendance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: split-drill
+    defaults: { run: { working-directory: api } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Which modes (and are the secrets there?)
+        id: plan
+        working-directory: .
+        env:
+          INPUT_MODES: ${{ github.event.inputs.modes }}
+          HAS_SOURCE: ${{ secrets.SPLIT_SOURCE_URL != '' }}
+        run: |
+          modes="$INPUT_MODES"
+          if [ -z "$modes" ] && [ -f .github/split-drill.trigger ]; then modes="$(head -1 .github/split-drill.trigger)"; fi
+          for m in $modes; do
+            case "$m" in schema|prepare|copy|verify|verify-after-switch|orphans|reverse-dry|verify-reverse|migrate) ;;
+              *) echo "::error::mode «$m» is not allowed here (reverse is never run from a workflow)"; exit 1 ;; esac
+          done
+          if [ "$HAS_SOURCE" != "true" ] || [ -z "$modes" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "Neon: not configured or no modes asked — nothing to do"; exit 0; fi
+          echo "run=true" >> "$GITHUB_OUTPUT"; echo "modes=$modes" >> "$GITHUB_OUTPUT"; echo "Neon modes: $modes"
+      - if: steps.plan.outputs.run == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '22' }
+      - if: steps.plan.outputs.run == 'true'
+        name: PostgreSQL client 18
+        working-directory: .
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18 >/dev/null
+          { echo "PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump"; echo "PSQL=/usr/lib/postgresql/18/bin/psql"; echo "PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore"; } >> "$GITHUB_ENV"
+      - if: steps.plan.outputs.run == 'true'
+        run: npm ci --include=dev
+      - if: steps.plan.outputs.run == 'true'
+        name: Run the modes in order (stops at the first failure)
+        env:
+          SPLIT_SOURCE_URL: ${{ secrets.SPLIT_SOURCE_URL }}
+          SPLIT_URL_CORE: ${{ secrets.SPLIT_URL_CORE }}
+          SPLIT_URL_CRM: ${{ secrets.SPLIT_URL_CRM }}
+          SPLIT_URL_FINANCE: ${{ secrets.SPLIT_URL_FINANCE }}
+          SPLIT_URL_REALESTATE: ${{ secrets.SPLIT_URL_REALESTATE }}
+          SPLIT_CONFIRM: 'yes'
+          MODES: ${{ steps.plan.outputs.modes }}
+        run: |
+          for m in $MODES; do
+            echo "== $m"
+            npx tsx ../tools/split/split.mts "$m"
+          done

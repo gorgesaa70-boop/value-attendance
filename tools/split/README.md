@@ -48,6 +48,14 @@ in `split_soft_refs` with its full definition: the API checks the row before wri
 plus a manifest; written only if the name is free, read back and checked. Nothing deletes or replaces a backup.
 To open one: `node tools/split/backup-open.mjs <downloaded> out.dump`, then `pg_restore --no-owner --dbname <EMPTY db> out.dump`.
 
+## The drill on GitHub — `.github/workflows/db-split-drill.yml`
+
+`selftest` runs the whole sequence and every guard on throwaway databases (`tools/split/drill-selftest.sh`, PostgreSQL 18)
+on every change to the tool. `neon` runs the modes you ask for (workflow input, or the first line of
+`.github/split-drill.trigger`) against the Neon branches whose connection strings are in the environment `split-drill`;
+never `reverse`. `prepare` refuses any database that is not a fresh, empty clone — checked on all four before anything is
+installed — so a connection string pointing at production by mistake changes nothing.
+
 ## Order of the real run (each step needs the owner's approval)
 
 1. Neon branches: one of `valunivo-attendance-eu` (the source copy) and an empty database in each of the three other projects
