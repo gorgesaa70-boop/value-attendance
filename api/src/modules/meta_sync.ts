@@ -7,6 +7,7 @@ import { seeMetaCampaign } from './partners.ts';
 import { unseal } from '../lib/secretbox.ts';
 import { graphBase, metaFetch } from '../lib/meta-oauth.ts';
 import { Budget, CLAIM_MINUTES, SCHEDULED_BUDGET_MS, eachWithin, passComplete } from '../lib/meta-sync-limits.ts';
+import { pinTo } from '../split/outbox.ts';
 export { CLAIM_MINUTES, SCHEDULED_BUDGET_MS };
 
 /**
@@ -60,6 +61,7 @@ export async function takeMetaLead(db: Db, g: any, now: Date, origin: MetaLeadOr
   const notes = [g.campaign_name ? `حملة: ${g.campaign_name}` : '', g.ad_name ? `إعلان: ${g.ad_name}` : '', ...extra].filter(Boolean).join(' — ').slice(0, 1900);
   const x = readLead({ fullName, phone, email: f.email ?? '', notes, kind: 'fresh' });
   const lead = await db.tx(async (q: Q) => {
+    await pinTo(q, 'crm');
     // one Meta lead at a time across webhook deliveries and sync runs (a transaction-scoped advisory lock, released at
     // commit), then checked again inside the lock: two concurrent takers never both add it, nor hit the unique index
     if (metaId) {

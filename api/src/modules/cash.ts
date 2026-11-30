@@ -11,6 +11,7 @@ import { checkClassification, classificationInstalled } from './expense-classes.
 import { onBrokerageReceiptReversed } from './brokerage.ts';
 import { computePayrollMany, loadRules } from './payroll-calc.ts';
 import { fileSchemaInstalled, readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * Financial system, phase 1 — the office cashbox and the HR cashbox.
@@ -563,6 +564,7 @@ export const sameAmount = (stored: unknown, sent: number) => Math.round(Number(s
 
 /** Writes one numbered receipt (inside the caller's transaction); the same form sent twice gives the same receipt. */
 export async function recordReceipt(q: Q, a: Actor, x: ReceiptInput): Promise<{ id: string; duplicate: boolean }> {
+  await pinTo(q, 'finance');               // a receipt is finance: its locks (client ref, cashbox) are taken there
   if (x.ref) {
     const dup = await priorByClientRef(q, 'cash_receipts', x.ref, a.id, (r) => r.kind === x.kind && r.cashbox === x.box
       && r.actual_recipient_id === x.recipientId && sameAmount(r.amount_egp, x.amount) && r.ex_unit_id == null
@@ -842,6 +844,7 @@ export const cashModule: Module = (r, { db, clock }) => {
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const ref = clientRef(b);
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       if (ref) {
         const dup = await priorByClientRef(q, 'cash_receipts', ref, a.id, (r) => r.kind === 'injection'
           && r.cashbox === (target === 'hr' ? 'hr' : 'office') && r.payment_method === (target === 'bank' ? 'bank_transfer' : 'cash')
@@ -1027,6 +1030,7 @@ export const cashModule: Module = (r, { db, clock }) => {
     const method = oneOf(b, 'paymentMethod', ['cash', 'bank'] as const, true) ?? 'cash';
     const mkId = typeof b.marketingCompanyId === 'string' && isUuid(b.marketingCompanyId) ? b.marketingCompanyId : null;
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       if (mkId && !(await one(q, `SELECT 1 FROM marketing_companies WHERE id = $1`, [mkId]))) throw invalid('اختار شركة التسويق', { field: 'marketingCompanyId' });
       // a marketing company's money waits for the company's code once 084 runs (the same rule as «صرف» from its page)
       const companyOtp = !!mkId && await companyOtpInstalled(q);

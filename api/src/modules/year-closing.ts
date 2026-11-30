@@ -6,6 +6,7 @@ import { isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, can, has, isOwner, type Actor } from '../auth/context.ts';
 import { local } from '../lib/time.ts';
 import { canOffice, cashOverview, ownerBalancesAt, ownerIds } from './cash.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * تقفيل السنة المالية — a review / closing layer OVER the existing financial records (db/proposed/083).
@@ -785,6 +786,7 @@ export const yearClosingModule: Module = (r, { db, clock }) => {
     const y = yearParam(req.params.year);
     if (y > Number(today().slice(0, 4))) throw invalid('لا يمكن مراجعة سنة لسه مبدأتش');
     return db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       await q.query(`SELECT pg_advisory_xact_lock(hashtext('fy_closing:' || $1::text))`, [y]);
       const live = await liveClosing(q, y);
@@ -952,6 +954,7 @@ export const yearClosingModule: Module = (r, { db, clock }) => {
     const notes = (str(b, 'notes', { optional: true, max: 2000 }) ?? '').trim();
     if (b.confirm !== true) throw invalid('الاعتماد لازم يكون صريح (confirm)', { field: 'confirm' });
     return db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       await q.query(`SELECT pg_advisory_xact_lock(hashtext('fy_closing:' || $1::text))`, [y]);
       const c = await liveClosing(q, y, true);
@@ -973,6 +976,7 @@ export const yearClosingModule: Module = (r, { db, clock }) => {
     const b = obj(req.body ?? {});
     if (b.confirm !== `CLOSE ${y}`) throw invalid(`للتأكيد اكتب CLOSE ${y}`, { field: 'confirm' });
     return db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       await q.query(`SELECT pg_advisory_xact_lock(hashtext('fy_closing:' || $1::text))`, [y]);
       const c = await liveClosing(q, y, true);
@@ -1029,6 +1033,7 @@ export const yearClosingModule: Module = (r, { db, clock }) => {
     const reason = str(b, 'reason', { min: 10, max: 2000 })!.trim();
     if (b.confirm !== `REOPEN ${y}`) throw invalid(`للتأكيد اكتب REOPEN ${y}`, { field: 'confirm' });
     return db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       await q.query(`SELECT pg_advisory_xact_lock(hashtext('fy_closing:' || $1::text))`, [y]);
       const c = await liveClosing(q, y, true);

@@ -9,6 +9,7 @@ import { notify } from './notify.ts';
 import { computePayroll, computePayrollMany, loadRules } from './payroll-calc.ts';
 import { legacyCoveredItem } from './legacy-coverage.ts';
 import { companySalaryRows } from './company-payouts.ts';
+import { pinTo } from '../split/outbox.ts';
 
 const KINDS = ['salary', 'advance', 'commission', 'work_expense'] as const;
 export const PAYOUT_AR: Record<string, string> = {
@@ -129,6 +130,7 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     if (entitlementId && (!isUuid(entitlementId) || kind !== 'commission')) throw invalid('entitlementId is invalid', { field: 'entitlementId' });
 
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       // one payout at a time per employee: two taps / two people can not both pass the checks below
       const emp = await one(q, `SELECT id, full_name, status FROM employees WHERE id = $1 FOR UPDATE`, [employeeId]);
       if (!emp || emp.status !== 'active') throw notFound('Employee not found');

@@ -9,6 +9,8 @@ import { local } from '../lib/time.ts';
 import { canHrOperate, canOffice, parseReceipt, recordReceipt, type ReceiptInput } from './cash.ts';
 import { leadForReservation } from './leads.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { defineCommand } from '../split/commands.ts';
+import { sideRead, foreign, pinTo } from '../split/outbox.ts';
 
 /**
  * Resale (إعادة بيع) and rental (إيجار) under «التسويق» — PROPOSED migration 087; until it runs every route answers
@@ -207,7 +209,8 @@ const FIN_KEYS = Object.keys(FINISHING) as (keyof typeof FINISHING)[];
 const MAX_PHOTOS = 8;
 
 export async function listingsInstalled(q: Q) {
-  return !!(await one(q, `SELECT to_regclass('public.brokerage_listings') IS NOT NULL AS ok`))?.ok;
+  // asked in realestate, where the listings live (from a deal's finance transaction too)
+  return !!(await one(foreign(q, 'realestate'), `SELECT to_regclass('public.brokerage_listings') IS NOT NULL AS ok`))?.ok;
 }
 async function needListings(q: Q) {
   if (!(await listingsInstalled(q))) {
@@ -252,14 +255,19 @@ const HANDOVER_OTP_TTL_MIN = Math.min(30, Math.max(2, Number(process.env.PAYOUT_
 const handoverAction = (id: string) => `brokerage:${id}`;
 const handoverHash = (recipient: string, id: string, code: string) =>
   createHash('sha256').update(`${recipient}:${handoverAction(id)}:${code}`).digest('hex');
-/** a listing follows its deal: waiting → pending, collected → sold, rejected / cancelled → available again */
-async function syncListing(q: Q, dealId: string) {
+/**
+ * a listing follows its deal: waiting → pending, collected → sold, rejected / cancelled → available again. The deal is a
+ * finance record and the listing realestate: in the 4-database split this is a command applied in realestate right after
+ * the deal's commit (it reads the deal from realestate's read-only copy); in one database it runs in the same transaction.
+ */
+async function syncListing(q: Q, dealId: string) { await syncListingCmd(q, { dealId }); }
+const syncListingCmd = defineCommand<{ dealId: string }>('brokerage.sync_listing', 'realestate', async (q, { dealId }) => {
   if (!(await listingsInstalled(q))) return;
   await q.query(`
     UPDATE brokerage_listings l SET status = CASE WHEN d.status IN ('proposed', 'approved') THEN 'pending'
                                                   WHEN d.status = 'collected' THEN 'sold' ELSE 'available' END, updated_at = now()
       FROM brokerage_deals d WHERE d.id = $1 AND d.listing_id = l.id AND l.status <> 'withdrawn'`, [dealId]);
-}
+});
 function listingFields(b: Record<string, unknown>, partial = false) {
   const o = { optional: partial };
   const f: Record<string, unknown> = {};
@@ -291,10 +299,18 @@ async function dealLeadInstalled(q: Q) {
  */
 async function leadFromDeal(q: Q, dealId: string, event: 'sold' | 'collected' | 'cancel', byId: string | null, now: Date) {
   if (!(await dealLeadInstalled(q))) return;
-  const d = await one(q, `SELECT d.id, d.kind, d.lead_id, d.price_egp, COALESCE(l.title, d.property) AS title FROM brokerage_deals d LEFT JOIN brokerage_listings l ON l.id = d.listing_id
-                           WHERE d.id = $1`, [dealId]);
+  const d = await one(q, `SELECT d.id, d.kind, d.lead_id, d.price_egp, d.listing_id, d.property FROM brokerage_deals d WHERE d.id = $1`, [dealId]);
   if (!d?.lead_id) return;
-  const lead = await one(q, `SELECT id, stage FROM leads WHERE id = $1 FOR UPDATE`, [d.lead_id]);
+  // the listing's title (realestate) for the lead's line — read there; the lead itself is updated in crm (a command)
+  const title = d.listing_id && await listingsInstalled(q)
+    ? (await sideRead(q, `SELECT title FROM brokerage_listings WHERE id = $1`, [d.listing_id])).rows[0]?.title ?? d.property : d.property;
+  await leadFromDealCmd(q, { leadId: d.lead_id, kind: d.kind, price: N(d.price_egp), title, event, byId, at: now.toISOString() });
+}
+const leadFromDealCmd = defineCommand<{ leadId: string; kind: string; price: number; title: string | null; event: 'sold' | 'collected' | 'cancel';
+  byId: string | null; at: string }>('brokerage.lead_from_deal', 'crm', async (q, { leadId, kind, price, title, event, byId, at }) => {
+  const now = new Date(at);
+  const d = { kind, price_egp: price, title };
+  const lead = await one(q, `SELECT id, stage FROM leads WHERE id = $1 FOR UPDATE`, [leadId]);
   if (!lead || (lead.stage === 'done_deal' && event !== 'collected')) return;
   const what = d.kind === 'rental' ? 'إيجار' : 'بيع';
   const text = {
@@ -309,7 +325,7 @@ async function leadFromDeal(q: Q, dealId: string, event: 'sold' | 'collected' | 
   await q.query(`UPDATE leads SET stage = $2, stage_changed_at = CASE WHEN stage = $2 THEN stage_changed_at ELSE $3 END, next_at = $4, reminded_at = NULL,
       last_action_at = $3, last_action_by = COALESCE($5, last_action_by), last_comment = $6, updated_at = $3 WHERE id = $1`,
     [lead.id, stage, now, next, byId, text]);
-}
+});
 
 const mine = (a: Actor, d: any) => [d.proposed_by, d.contributor_id, d.closer_id, d.sales_manager_id].includes(a.id);
 
@@ -492,6 +508,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     const decision = oneOf(b, 'decision', ['approve', 'reject'] as const)!;
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       const d = await one(q, `SELECT * FROM brokerage_deals WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!d) throw notFound();
@@ -522,6 +539,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     const b = obj(req.body);
     const side = oneOf(b, 'side', ['owner', 'client'] as const)!;
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       const d = await one(q, `SELECT * FROM brokerage_deals WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!d) throw notFound();
@@ -541,6 +559,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     const ref = typeof b.clientRef === 'string' && b.clientRef ? b.clientRef : null;
     if (ref && !isUuid(ref)) throw invalid('clientRef must be a uuid', { field: 'clientRef' });
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       const d = await one(q, `SELECT * FROM brokerage_deals WHERE id = $1 FOR UPDATE`, [req.params.id]);
       const s = d && await one(q, `SELECT * FROM brokerage_shares WHERE id = $1 AND deal_id = $2`, [req.params.shareId, d.id]);
@@ -577,6 +596,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needInstalled(q);
       const d = await one(q, `SELECT * FROM brokerage_deals WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!d) throw notFound();
@@ -682,6 +702,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     if (!canPropose(a)) throw forbidden();
     const b = obj(req.body);
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       await needListings(q);
       const kind = oneOf(b, 'kind', ['resale', 'rental'] as const)!;
       const ref = typeof b.clientRef === 'string' && b.clientRef ? b.clientRef : null;
@@ -797,6 +818,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');                                      // the deal's database: the locks below are taken there
       await needListings(q);
       const ref = typeof b.clientRef === 'string' && b.clientRef ? b.clientRef : null;
       if (ref && !isUuid(ref)) throw invalid('clientRef must be a uuid', { field: 'clientRef' });
@@ -808,9 +830,12 @@ export const brokerageModule: Module = (r, { db, clock }) => {
           return { id: dup.id, duplicate: true };
         }
       }
-      const l = await one(q, `SELECT * FROM brokerage_listings WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      // the listing is realestate, the deal finance: the listing is read there, and two sales of one listing are kept
+      // apart in finance — one at a time per listing (the lock), never a second open deal on it (the check below)
+      await q.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`brokerage-listing:${req.params.id}`]);
+      const l = await one(foreign(q), `SELECT * FROM brokerage_listings WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!l) throw notFound();
-      if (l.status !== 'available') throw new AppError('conflict', l.status === 'withdrawn' ? 'العقار ده اتشال من العرض' : 'العقار ده اتباع أو عليه بيع قبل كده', { reason: 'listing_not_available' });
+      if (l.status !== 'available' || await one(q, `SELECT 1 FROM brokerage_deals WHERE listing_id = $1 AND status IN ('proposed', 'approved', 'collected')`, [l.id])) throw new AppError('conflict', l.status === 'withdrawn' ? 'العقار ده اتشال من العرض' : 'العقار ده اتباع أو عليه بيع قبل كده', { reason: 'listing_not_available' });
       // the client is ALWAYS an existing lead of the sales board (whoever sells — the owner included): never typed by hand.
       // Its name and phone come from the lead; clientName / clientPhone in the request are ignored.
       const leadId = typeof b.leadId === 'string' && b.leadId ? b.leadId : null;
@@ -845,8 +870,8 @@ export const brokerageModule: Module = (r, { db, clock }) => {
         VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,'fixed',0,$8,$9,$10,NULL,$10,$11,$12,$13,$14,$14) RETURNING id`,
         [l.kind, `${l.title} — ${l.address}`.slice(0, 300), l.owner_name.trim().length >= 2 ? l.owner_name.trim() : 'مالك العقار', l.owner_phone,
           clientName, clientPhone, price, commission, lister, a.id, notes, ref, l.id, now]);
-      await q.query(`UPDATE brokerage_listings SET status = 'pending', updated_at = $2 WHERE id = $1`, [l.id, now]);
       await q.query(`UPDATE brokerage_deals SET lead_id = $2 WHERE id = $1`, [d.id, lead.id]);
+      await syncListing(q, d.id);                                   // the listing → «pending» (realestate)
       await leadFromDeal(q, d.id, 'sold', a.id, now);
       if (handover) {
         await q.query(`UPDATE brokerage_deals SET commission_basis = $2, commission_pct = $3, handover_to = $4 WHERE id = $1`,
@@ -963,6 +988,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await needListings(q);
       if (!(await canReceive(q, a))) throw forbidden('استلام العمولة وتقسيمها للمسؤول الإداري أو المدير العام');
       let d = await one(q, `SELECT * FROM brokerage_deals WHERE id = $1 FOR UPDATE`, [req.params.id]);

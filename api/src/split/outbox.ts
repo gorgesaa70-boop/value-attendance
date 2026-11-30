@@ -28,7 +28,17 @@ export interface SplitMark {
   domain(): Domain | null;
   /** the router outside this transaction: reads of another database (names, logos, counts — never a write) */
   side(): Q;
+  /** one database outside this transaction, for statements that name no table (to_regclass, information_schema) */
+  on(domain: Domain): Q;
+  /** puts this transaction on `domain` now (before a statement that names no table, e.g. an advisory lock) */
+  pin(domain: Domain): Promise<void>;
 }
+
+/**
+ * The transaction runs on `domain` from here on (split mode; one database: nothing to do). Use it before a statement
+ * whose database the router cannot see — an advisory lock taken for a finance operation must be taken IN finance.
+ */
+export async function pinTo(q: Q, domain: Domain): Promise<void> { await splitMark(q)?.pin(domain); }
 export function splitMark(q: Q): SplitMark | undefined { return (q as unknown as Record<symbol, SplitMark | undefined>)[SPLIT_Q]; }
 
 /**
@@ -37,13 +47,13 @@ export function splitMark(q: Q): SplitMark | undefined { return (q as unknown as
  * or shows and never writes back to that database: a lead's visibility, a display name, a logo's date. In split mode a
  * FOR UPDATE here locks nothing beyond the statement (the other database is not in this transaction). Writes refused.
  */
-export async function sideRead<R = any>(q: Q, sql: string, values?: unknown[]): Promise<{ rows: R[]; rowCount: number | null }> {
+export async function sideRead<R = any>(q: Q, sql: string, values?: unknown[], on?: Domain): Promise<{ rows: R[]; rowCount: number | null }> {
   if (/^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i.test(sql)) throw new Error('sideRead is for reads only');
   const m = splitMark(q);
-  return m ? m.side().query<R>(sql, values) : q.query<R>(sql, values);
+  return m ? (on ? m.on(on) : m.side()).query<R>(sql, values) : q.query<R>(sql, values);
 }
-/** a Q for the reads of another database (sideRead for every statement) */
-export function foreign(q: Q): Q { return { query: (t: string, v?: unknown[]) => sideRead(q, t, v) } as Q; }
+/** a Q for the reads of another database (sideRead for every statement; `on`: the database of table-less checks) */
+export function foreign(q: Q, on?: Domain): Q { return { query: (t: string, v?: unknown[]) => sideRead(q, t, v, on) } as Q; }
 
 export function markSplit<T extends Q>(q: T, mark: SplitMark): T {
   Object.defineProperty(q, SPLIT_Q, { value: mark, enumerable: false });

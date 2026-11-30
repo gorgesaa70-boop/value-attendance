@@ -30,6 +30,13 @@ export class CrossDatabaseError extends Error {
 const REF = /\b(from|join|into|update|table|truncate)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)/gi;
 const WRITE = /^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i;
 
+/** a statement that takes a lock held until the end of the transaction */
+export const LOCKS = /\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b|pg_advisory_xact_lock/i;
+
+/** a statement on a per-database table (action_otps, form_counters, archive …): its rows are those of the database the
+ *  transaction is on — read or written before the transaction knows its database, they would be core's */
+export const PER_DB_REF = /\b(from|join|into|update)\s+(?:public\.)?(action_otps|form_counters|archived_rows|archive_restores|outbox|inbox_processed)\b/i;
+
 export interface Routed { domains: Domain[]; floating: boolean; writesReplica: boolean }
 
 /** which databases a statement needs: floating = only replicated / per-database tables (runs anywhere) */
@@ -93,7 +100,7 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
     async tx(fn) {
       await ready();
       // the transaction starts on core and moves to the first domain it needs, as long as it has only READ so far
-      let domain: Domain | null = null; let wrote = false; let emitted = false;
+      let domain: Domain | null = null; let wrote = false; let locked = false; let emitted = false;
       let open: { d: Domain; q: Q; done: (ok: boolean) => Promise<void> } | null = null;
       const begin = async (d: Domain) => {
         let release!: (ok: boolean) => void; let ready!: (q: Q) => void;
@@ -102,24 +109,28 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
         const q = await qReady;
         open = { d, q, done: async (ok) => { release(ok); await finished.catch((e) => { if (ok) throw e; }); } };
       };
-      const q: Q = markSplit({
-        async query(t: string, v?: unknown[]) {
-          const r = route(t);
-          if (r.domains.length > 1) throw new CrossDatabaseError(r.domains, t);
-          const need = r.domains[0];
+      const place = async (need: Domain | undefined, t: string) => {
           if (!open) { await begin(need ?? 'core'); domain = need ?? null; }
           else if (need && domain === null && need !== open.d) {
-            if (wrote) throw new CrossDatabaseError([open.d, need], t);
+            // a write — or a lock (FOR UPDATE, an advisory lock) — on the first database would be lost by moving
+            if (wrote || locked) throw new CrossDatabaseError([open.d, need], t);
             await open.done(true);            // only reads so far: nothing to keep atomic
             await begin(need); domain = need;
           } else if (need && need !== open.d) {
             throw new CrossDatabaseError([open.d, need], t);
           } else if (need && domain === null) domain = need;
+      };
+      const q: Q = markSplit({
+        async query(t: string, v?: unknown[]) {
+          const r = route(t);
+          if (r.domains.length > 1) throw new CrossDatabaseError(r.domains, t);
+          await place(r.domains[0], t);
           if (WRITE.test(t)) wrote = true;
+          if (LOCKS.test(t) || (!r.domains.length && PER_DB_REF.test(t))) locked = true;
           if (emits(t, r)) emitted = true;
           return open!.q.query(t, v);
         },
-      } as Q, { domain: () => domain, side: (): Q => router });
+      } as Q, { domain: () => domain, side: (): Q => router, on: (d: Domain): Q => dbs.of(d), pin: (d: Domain) => place(d, `pin ${d}`) });
       let committed: Domain | null = null;
       try {
         const out = await fn(q);
@@ -132,6 +143,6 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
       }
     },
     end: () => dbs.end(),
-  } as Db, { domain: () => null, side: (): Q => router });
+  } as Db, { domain: () => null, side: (): Q => router, on: (d: Domain): Q => dbs.of(d), pin: async () => {} });
   return router;
 }

@@ -15,6 +15,7 @@ import { notify } from './notify.ts';
 import { deliverLead, type RouteMode } from './lead_routing.ts';
 import { canOffice } from './cash.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * شركات التسويق (db/migrations/075_marketing_partners.sql).
@@ -92,6 +93,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
       hash = await hashPassword(String(b.password));
     }
     const c = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before) throw notFound();
       if (!off && !hash && !before.password_hash) throw invalid('اكتب كلمة مرور أول مرة', { field: 'password' });
@@ -255,6 +257,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       campaigns = [...new Set(b.campaignIds.map(String))];
     }
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before) throw notFound();
       const set: Record<string, unknown> = {};
@@ -384,6 +387,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     const norm = phone ? phoneNorm(phone) : null;
     if (phone && norm!.length < 10) throw invalid('رقم الموبايل مش صحيح', { field: 'phone' });
     const c = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [p.companyId]);
       if (phone === null && !before.login_email) throw invalid('لازم يفضل إيميل أو موبايل للدخول', { field: 'phone' });
       if (phone !== undefined) await loginFree(q, null, norm, before.id);

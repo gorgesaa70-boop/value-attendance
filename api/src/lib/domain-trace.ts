@@ -1,7 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import type { Db, Q } from '../db.ts';
 import { TABLE_DOMAIN } from '../db-domains.ts';
-import { route } from '../db-router.ts';
+import { route, LOCKS, PER_DB_REF } from '../db-router.ts';
 import { markSplit, drain, WRITES_OUTBOX } from '../split/outbox.ts';
 import { singleDbs } from '../db-split.ts';
 
@@ -42,19 +42,25 @@ export function traceDb(db: Db, file: string): Db {
     },
     async tx(fn) {
       const seen: string[] = []; const where = caller();
-      let dom: string | null = null; let wrote = false; let refused: string | null = null; let at = ''; let emitted = false;
+      let dom: string | null = null; let wrote = false; let locked = false; let refused: string | null = null; let at = ''; let emitted = false;
       const emulate = await hasOutbox();
-      const out = await db.tx(async (q: Q) => fn(((x: Q) => (emulate ? markSplit(x, { domain: () => dom as any, side: () => self }) : x))({ query: (t: string, v?: unknown[]) => {
+      const out = await db.tx(async (q: Q) => fn(((x: Q) => (emulate ? markSplit(x, { domain: () => dom as any, side: () => self, on: () => self,
+        pin: async (d) => {
+          if (refused) return;
+          if (dom === null) { if ((wrote || locked) && d !== 'core') { refused = (locked && !wrote ? 'lock:' : 'tx:') + 'core+' + d; at = caller(); } dom = d; }
+          else if (dom !== d) { refused = 'tx:' + dom + '+' + d; at = caller(); }
+        } }) : x))({ query: (t: string, v?: unknown[]) => {
         if (WRITES_OUTBOX.test(t)) emitted = true;
         seen.push(...tablesOf(t));
         const r = route(t);
         if (!refused) {
           if (r.domains.length > 1) { refused = 'stmt:' + r.domains.join('+'); at = caller(); }
           else if (r.domains[0]) {
-            if (dom === null) { if (wrote && r.domains[0] !== 'core') { refused = 'tx:core+' + r.domains[0]; at = caller(); } dom = r.domains[0]; }
+            if (dom === null) { if ((wrote || locked) && r.domains[0] !== 'core') { refused = (locked && !wrote ? 'lock:' : 'tx:') + 'core+' + r.domains[0]; at = caller(); } dom = r.domains[0]; }
             else if (dom !== r.domains[0]) { refused = 'tx:' + dom + '+' + r.domains[0]; at = caller(); }
           }
           if (WR.test(t)) wrote = true;
+          if (LOCKS.test(t) || (!r.domains.length && PER_DB_REF.test(t))) locked = true;
         }
         return q.query(t, v);
       } } as Q)));

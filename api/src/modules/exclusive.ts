@@ -8,7 +8,7 @@ import { canHrOperate, canOffice, hrDesk, hrOperators } from './cash.ts';
 import { holdersOf, notify } from './notify.ts';
 import { leadForReservation, leadFromUnit } from './leads.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
-import { sideRead, foreign } from '../split/outbox.ts';
+import { sideRead, foreign, pinTo } from '../split/outbox.ts';
 
 /**
  * المشاريع الحصري — see db/migrations/040_exclusive_projects.sql for the rules.
@@ -440,6 +440,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const amount = num(b, 'amount', { min: 0.01, max: 100_000_000 })!;
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const p = await one(q, `SELECT id FROM commission_projects WHERE id = $1 AND kind = 'exclusive' FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const st = (await projectStats(q, [p.id])).stats[p.id];
@@ -461,6 +462,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const amount = num(b, 'amount', { min: 0.01, max: 100_000_000 })!;
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1 AND kind = 'exclusive' FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const st = (await projectStats(q, [p.id])).stats[p.id];
@@ -769,6 +771,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const leadId = typeof b.leadId === 'string' && isUuid(b.leadId) ? b.leadId : null;
     if (!leadId) throw new AppError('validation_failed', 'اختار العميل من الليدز', { reason: 'lead_required', field: 'leadId' });
     const u = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       // «حجز» from a lead: the lead's salesman reserves for him (the lead shows the reservation, its deposit, the contract)
       const lead = await leadForReservation(q, a, leadId);
       const clientName = String(lead.full_name ?? '').trim().slice(0, 120);
@@ -843,6 +846,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       return { id: dup.id, ref_no: dup.ref_no, duplicate: true };
     };
     const run = () => db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u0 = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u0) throw notFound();
       const again = await sameRetry(q);
@@ -917,6 +921,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     // who may not see the client's contact / identity details can't overwrite them either (the screen sends them blank)
     if (!canClient(a)) { delete b.clientPhone; delete b.clientNationalId; delete b.clientAddress; }
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       if (!ownUnit(a, u) && !canManage(a)) throw forbidden();
@@ -974,6 +979,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1`, [u.project_id]);
@@ -994,6 +1000,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u0 = await one(q, `SELECT id, project_id FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u0) throw notFound();
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [u0.project_id]);
@@ -1101,6 +1108,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const reason = str(obj(req.body), 'reason', { min: 3, max: 500 })!;
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       if (!ownUnit(a, u) && !canManage(a)) throw forbidden();
@@ -1123,6 +1131,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const decision = oneOf(obj(req.body), 'decision', ['approve', 'reject'] as const)!;
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       if (u.status !== 'cancel_pending') throw conflict('مفيش طلب إلغاء على الوحدة دي');
@@ -1156,6 +1165,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const b = obj(req.body);
     const amount = num(b, 'amount', { min: 0.01, max: 10_000_000_000 })!;
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u0 = await one(q, `SELECT id FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u0) throw notFound();
       const [u] = await loadUnits(q, 'u.id = $1', [u0.id]);
@@ -1237,6 +1247,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const d = await resolveDeveloper(q, a, b);
@@ -1327,6 +1338,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       const o = await one(q, `SELECT * FROM developers WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
       const name = (str(b, 'name', { optional: true, min: 2, max: 120 }) ?? o.name).trim();
@@ -1513,6 +1525,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!Array.isArray(b.rows) || !b.rows.length) throw invalid('الملف فاضي', { field: 'rows' });
     if (b.rows.length > 2000) throw invalid('أقصى 2000 وحدة في المرة', { field: 'rows' });
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       const p = await one(q, `SELECT id FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const have = new Set((await q.query(`SELECT lower(trim(unit_no)) k FROM ex_inventory WHERE project_id = $1`, [p.id])).rows.map((x) => x.k as string));
@@ -1634,6 +1647,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const m = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const o = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
       const x = await one(q, `UPDATE marketing_companies SET name = $2, default_pct = $3, monthly_fee = $4, phone = $5, status = $6 WHERE id = $1 RETURNING *`,

@@ -10,6 +10,7 @@ import { pushTo } from '../lib/fcm.ts';
 import { randomUUID } from 'node:crypto';
 import { signedMediaPath, verifyMedia } from '../lib/media.ts';
 import { readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * Endpoints behind the original JPH pages (advances / work expenses, holiday periods,
@@ -81,6 +82,7 @@ export const legacyModule: Module = (r, { db, clock }) => {
     }
     const attFile = await storeAttachment(db, 'advance_attachment', attachment, 'attachment', a.id);
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await q.query(`SELECT 1 FROM employees WHERE id = $1 FOR UPDATE`, [employeeId]);
       if (await one(q, `SELECT 1 FROM advance_requests WHERE employee_id = $1 AND kind = $2 AND status = 'pending'`, [employeeId, kind])) {
         throw new AppError('conflict', 'A request like this is already waiting for approval',

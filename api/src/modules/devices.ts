@@ -5,6 +5,7 @@ import { AppError, conflict, forbidden, notFound } from '../http/errors.ts';
 import { isUuid } from '../http/validate.ts';
 import { audit, authenticate, can, has, type Actor } from '../auth/context.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * ربط الحساب بأكتر من جهاز: the phones linked to an account. The first one is linked at sign-in by itself;
@@ -112,6 +113,7 @@ export const devicesModule: Module = (r, { db }) => {
     if (!isUuid(id) || !/^[0-9a-f]{24}$/.test(String(did))) throw notFound();
     if (!await canApprovePartner(db, a, id)) throw forbidden('Only the general manager or the administrative officer can approve a device');
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const c = await one(q, `SELECT id, name, device_id, pending_device_id, pending_device_label FROM marketing_companies WHERE id = $1 FOR UPDATE`, [id]);
       if (!c) throw notFound();
       if (!c.pending_device_id || deviceRef(c.pending_device_id) !== did) {

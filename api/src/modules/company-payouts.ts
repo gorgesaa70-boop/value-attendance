@@ -8,6 +8,7 @@ import { authenticatePartner } from '../auth/partner.ts';
 import { local } from '../lib/time.ts';
 import { canOffice, hrDesk } from './cash.ts';
 import { PAYOUT_OTP_TTL_MIN } from './payouts.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * The marketing companies' money with the same disbursement code as the employees' (db/proposed/084).
@@ -132,6 +133,7 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
     const method = oneOf(b, 'paymentMethod', ['cash', 'bank'] as const, true) ?? 'cash';
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await need(q);
       const c = await companyForPayment(q, req.params.id);
       if (c.status !== 'active') throw conflict('الشركة دي مش نشطة');
@@ -268,6 +270,7 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
     const b = obj(req.body);
     const day = b.paymentDay === null ? null : num(b, 'paymentDay', { min: 1, max: 28, int: true })!;
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       await need(q);
       const c = await one(q, `SELECT id, payment_day FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!c) throw notFound();
