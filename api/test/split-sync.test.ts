@@ -133,6 +133,28 @@ test('verify finds a copy that drifted; resync repairs it from the owner', async
   assert.ok((await verifyReplicas(dbs)).every((r) => r.same));
 });
 
+test('a follow-up command from a finance transaction is applied in crm once, after the commit; never after a rollback', async () => {
+  const { partnerNotify } = await import('../src/modules/company-payouts.ts');
+  const by = (await hs.core.db.query(`SELECT id FROM employees WHERE code = 'SPL1'`)).rows[0].id;
+  const co = (await db.query(`INSERT INTO marketing_companies (name, kind, created_by) VALUES ('شركة التقسيم', 'fixed', $1) RETURNING id`, [by])).rows[0].id;
+  assert.equal((await hs.finance.db.query(`SELECT name FROM marketing_companies WHERE id = $1`, [co])).rows[0]?.name, 'شركة التقسيم', 'the company reached finance');
+  const inCrm = async (k: string) => (await hs.crm.db.query(`SELECT count(*)::int AS n FROM partner_notifications WHERE company_id = $1 AND key = $2`, [co, k])).rows[0].n;
+  await db.tx(async (q) => {
+    await q.query(`SELECT 1 FROM cash_expenses LIMIT 1`);
+    await partnerNotify(q, { companyId: co, key: 'k1', type: 'payment_otp', title: 't', body: '', entity: 'cash_expense', entityId: co });
+    assert.equal(await inCrm('k1'), 0, 'not before the commit');
+  });
+  assert.equal(await inCrm('k1'), 1);
+  await assert.rejects(db.tx(async (q) => {
+    await q.query(`SELECT 1 FROM cash_expenses LIMIT 1`);
+    await partnerNotify(q, { companyId: co, key: 'k2', type: 'payment_otp', title: 't', body: '', entity: 'cash_expense', entityId: co });
+    throw new Error('rolled back');
+  }), /rolled back/);
+  await drainAll(dbs, deliver);
+  assert.equal(await inCrm('k2'), 0);
+  assert.deepEqual(Object.values(await outboxStatus(dbs)).map((x) => x!.pending), [0, 0, 0, 0], 'nothing left waiting');
+});
+
 test('a connection string pointing at another database stops the split before anything runs', async () => {
   const swapped = createDbs({ core: url2('core'), crm: url2('finance'), finance: url2('finance'), realestate: url2('realestate') }, (u) => createDb(u, 1));
   try {

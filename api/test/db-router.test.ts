@@ -109,3 +109,48 @@ test('split: writing a replicated row (owner database) triggers the relay; readi
   await db.tx(async (q) => { await q.query('UPDATE developers SET name = name'); });
   assert.deepEqual(drained, ['core', 'realestate']);
 });
+
+test('split: a lock taken before the transaction knows its database is never lost by moving — pinTo puts it there first', async () => {
+  const { pinTo } = await import('../src/split/outbox.ts');
+  const { dbs, log } = fakeDbs(); const db = createRouterDb(dbs, true, { afterCommit: async () => {} });
+  // without pin: the advisory lock lands on core; moving to finance would release it → refused, nothing written
+  await assert.rejects(db.tx(async (q) => {
+    await q.query(`SELECT pg_advisory_xact_lock(1)`);
+    await q.query(`INSERT INTO cash_receipts (x) VALUES (1)`);
+  }), CrossDatabaseError);
+  await assert.rejects(db.tx(async (q) => {
+    await q.query(`SELECT * FROM employees WHERE id = 1 FOR UPDATE`);      // a replica row lock, on core
+    await q.query(`INSERT INTO payouts (x) VALUES (1)`);
+  }), CrossDatabaseError);
+  await assert.rejects(db.tx(async (q) => {
+    await q.query(`SELECT * FROM action_otps WHERE id = 1`);               // a per-database table: it would be core's
+    await q.query(`UPDATE payouts SET x = 1`);
+  }), CrossDatabaseError);
+  assert.ok(!log.some((l) => /^\w+: (INSERT|UPDATE)/.test(l)), 'nothing written anywhere: ' + JSON.stringify(log));
+  // with pin: everything on finance, in one transaction
+  log.length = 0;
+  await db.tx(async (q) => {
+    await pinTo(q, 'finance');
+    await q.query(`SELECT pg_advisory_xact_lock(1)`);
+    await q.query(`SELECT * FROM employees WHERE id = 1 FOR UPDATE`);
+    await q.query(`INSERT INTO cash_receipts (x) VALUES (1)`);
+  });
+  assert.deepEqual(log, ['finance: BEGIN', 'finance: SELECT pg_advisory_xact_lock(1)', 'finance: SELECT * FROM employees WHERE id = 1 FOR UPDATE',
+    'finance: INSERT INTO cash_receipts (x) VALUES (1)', 'finance: COMMIT']);
+});
+
+test('split: a command for another database is an outbox event of the transaction; on its own database it runs inline', async () => {
+  const { defineCommand } = await import('../src/split/commands.ts');
+  const ran: string[] = [];
+  const touch = defineCommand<{ id: string }>('test.touch_lead', 'crm', async (q, { id }) => { ran.push(id); await q.query(`UPDATE leads SET x = 1 WHERE id = '${id}'`); });
+  const { dbs, log } = fakeDbs(); const drained: string[] = [];
+  const db = createRouterDb(dbs, true, { afterCommit: async (d) => { drained.push(d); } });
+  await db.tx(async (q) => { await q.query(`UPDATE ex_units SET status = 'contracted'`); await touch(q, { id: 'L1' }); });
+  assert.deepEqual(ran, [], 'not run in the finance transaction');
+  assert.ok(log.some((l) => /^finance: INSERT INTO outbox .*'command'/.test(l.replace(/\s+/g, ' '))));
+  assert.deepEqual(drained, ['finance']);
+  log.length = 0;
+  await db.tx(async (q) => { await q.query(`UPDATE leads SET y = 2`); await touch(q, { id: 'L2' }); });
+  assert.deepEqual(ran, ['L2'], 'already on crm: inline, in the same transaction');
+  assert.deepEqual(log, ['crm: BEGIN', 'crm: UPDATE leads SET y = 2', "crm: UPDATE leads SET x = 1 WHERE id = 'L2'", 'crm: COMMIT']);
+});

@@ -2,6 +2,7 @@ import type { Db, Q } from '../db.ts';
 import type { Dbs } from '../db-split.ts';
 import { DOMAINS, type Domain } from '../db-domains.ts';
 import { REPLICA_OWNER } from './replicas.ts';
+import { route } from '../db-router.ts';
 
 /**
  * The 4-database split, phase 1 step 1 (plan «خطة تقسيم فاليو نيفو»): how the databases stay in step without one
@@ -50,8 +51,19 @@ export function splitMark(q: Q): SplitMark | undefined { return (q as unknown as
 export async function sideRead<R = any>(q: Q, sql: string, values?: unknown[], on?: Domain): Promise<{ rows: R[]; rowCount: number | null }> {
   if (/^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i.test(sql)) throw new Error('sideRead is for reads only');
   const m = splitMark(q);
-  return m ? (on ? m.on(on) : m.side()).query<R>(sql, values) : q.query<R>(sql, values);
+  if (!m) return q.query<R>(sql, values);
+  // already on that database: in the transaction (it sees its own writes)
+  const need = route(sql).domains[0] ?? on;
+  if (need && m.domain() === need) return q.query<R>(sql, values);
+  return (on && !route(sql).domains.length ? m.on(on) : m.side()).query<R>(sql, values);
 }
+/**
+ * One statement on a given database, outside any transaction (split mode; one database: q itself). For a statement the
+ * router cannot place by its tables: a per-database table (action_otps, form_counters …) used outside a transaction —
+ * e.g. counting a wrong code on a payment's OTP, which lives in finance.
+ */
+export function atDomain(q: Q, domain: Domain): Q { const m = splitMark(q); return m ? m.on(domain) : q; }
+
 /** a Q for the reads of another database (sideRead for every statement; `on`: the database of table-less checks) */
 export function foreign(q: Q, on?: Domain): Q { return { query: (t: string, v?: unknown[]) => sideRead(q, t, v, on) } as Q; }
 
@@ -71,7 +83,7 @@ export async function enqueueNotify(q: Q, n: NotifyEvent): Promise<void> {
 }
 
 /** upserts parent tables first, deletes children first (the copies reference each other) */
-export const REPLICA_ORDER = ['departments', 'roles', 'permissions', 'teams', 'employees', 'role_permissions', 'employee_permissions',
+export const REPLICA_ORDER = ['departments', 'roles', 'permissions', 'work_schedules', 'teams', 'employees', 'role_permissions', 'employee_permissions',
   'company_settings', 'developers', 'commission_projects', 'marketing_companies', 'ex_units', 'brokerage_deals'];
 for (const t of REPLICA_OWNER.keys()) if (!REPLICA_ORDER.includes(t)) throw new Error(`outbox: replica ${t} has no apply order`);
 

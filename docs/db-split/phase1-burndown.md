@@ -1,48 +1,40 @@
 # Phase 1 burn-down — what the split router would refuse today
 
-Measured by running the whole API suite (824 tests) with `TEST_DOMAIN_TRACE` (api/src/lib/domain-trace.ts).
-Each row is one place in the code that, with the 4 databases split, hits a statement or a transaction spanning two
-databases (after the identity and project/unit catalogue replicas). Phase 1 is done when this list is empty.
-Re-measure: `TEST_DOMAIN_TRACE=/tmp/t.jsonl npm test`, then summarise the `refused-*` lines.
+Measured by running the whole API suite with the outbox of proposed 106 in the test database and the split emulated
+(`TEST_DOMAIN_TRACE`, api/src/lib/domain-trace.ts): every notification and every follow-up command goes through the
+outbox and the relay, exactly as in split mode. Each row is one place in the code that, with the 4 databases split,
+would run a statement or a transaction spanning two databases — or would lose a lock / read another database's rows by
+moving a transaction. Phase 1 is done when this list holds only the accepted exceptions below.
 
-Total: 37 places (was 109 before the catalogue replicas, 274 before the router).
+Re-measure:
 
-| kind | where | databases | times seen in tests |
+    TEST_EXTRA_MIGRATIONS=106_split_outbox.sql TEST_DOMAIN_TRACE=/tmp/t.jsonl npm test
+    node scripts/split-burndown.mjs /tmp/t.jsonl
+
+## Result (2026-11-30): 274 → 109 → 37 → **0 to fix**, 1 accepted exception
+
+| kind | where | databases | why it stays |
 | --- | --- | --- | --- |
-| refused-stmt | `src/modules/exclusive.ts:51` | crm+finance+realestate | 324 |
-| refused-tx | `src/modules/notify.ts:38` | tx:finance+core | 186 |
-| refused-tx | `src/modules/notify.ts:38` | tx:crm+core | 83 |
-| refused-tx | `src/modules/exclusive.ts:51` | stmt:crm+finance+realestate | 43 |
-| refused-tx | `src/modules/exclusive.ts:789` | tx:crm+realestate | 37 |
-| refused-tx | `src/modules/sales.ts:405` | tx:crm+finance | 20 |
-| refused-tx | `src/modules/brokerage.ts:448` | tx:crm+realestate | 16 |
-| refused-stmt | `src/modules/finance-dashboard.ts:107` | crm+finance | 16 |
-| refused-tx | `src/auth/throttle.ts:72` | tx:crm+core | 15 |
-| refused-tx | `src/modules/attendance-calc.ts:121` | tx:finance+core | 14 |
-| refused-tx | `src/modules/notify.ts:24` | tx:finance+core | 10 |
-| refused-tx | `src/modules/leads.ts:1417` | tx:realestate+crm | 10 |
-| refused-tx | `src/modules/brokerage.ts:158` | tx:finance+realestate | 9 |
-| refused-tx | `src/modules/leads.ts:1398` | tx:realestate+crm | 7 |
-| refused-tx | `src/modules/data-reset.ts:121` | tx:finance+core | 6 |
-| refused-tx | `src/modules/brokerage.ts:190` | tx:finance+realestate | 5 |
-| refused-tx | `src/modules/cash.ts:1047` | tx:crm+finance | 4 |
-| refused-tx | `src/modules/payroll-calc.ts:79` | tx:core+finance | 4 |
-| refused-tx | `src/modules/lead_routing.ts:31` | tx:crm+core | 4 |
-| refused-stmt | `src/modules/exclusive.ts:1596` | crm+finance | 4 |
-| refused-tx | `src/modules/brokerage.ts:588` | tx:finance+realestate | 3 |
-| refused-tx | `src/modules/company-payouts.ts:230` | tx:finance+crm | 3 |
-| refused-tx | `src/modules/brokerage.ts:149` | tx:realestate+finance | 2 |
-| refused-tx | `src/modules/leads.ts:223` | tx:crm+realestate | 2 |
-| refused-tx | `src/modules/cash.ts:583` | tx:core+finance | 1 |
-| refused-tx | `src/modules/brokerage.ts:134` | tx:finance+realestate | 1 |
-| refused-tx | `src/modules/company-payouts.ts:56` | tx:crm+finance | 1 |
-| refused-tx | `src/modules/company-payouts.ts:65` | tx:crm+finance | 1 |
-| refused-tx | `src/modules/company-payouts.ts:48` | tx:finance+crm | 1 |
-| refused-tx | `src/modules/data-reset.ts:275` | tx:finance+crm | 1 |
-| refused-tx | `src/modules/employees.ts:300` | tx:core+finance | 1 |
-| refused-tx | `src/modules/notify.ts:38` | tx:realestate+core | 1 |
-| refused-tx | `src/modules/exclusive.ts:1127` | tx:realestate+finance | 1 |
-| refused-tx | `src/modules/exclusive.ts:951` | tx:finance+realestate | 1 |
-| refused-tx | `src/modules/leads.ts:693` | tx:crm+realestate | 1 |
-| refused-tx | `src/modules/finance.ts:85` | tx:finance+core | 1 |
-| refused-tx | `src/modules/exit-incidents.ts:133` | tx:core+finance | 1 |
+| refused-tx | `src/modules/data-reset.ts` (the wipe itself) | finance+core+crm | One wipe of every table cannot be one transaction across four databases. In split mode it is refused (`split_reset_unavailable`) instead of half done; the dry run still works. **Owner decision needed** on how a reset is done after the split. |
+
+## How each kind of crossing was removed
+
+| what | how | where |
+| --- | --- | --- |
+| identity, permissions, settings, work schedules | read-only copies in every database, synced from core | `split/replicas.ts`, `split/outbox.ts` |
+| projects, developers | read-only copies, synced from realestate | same |
+| marketing companies | read-only copies, synced from crm | same |
+| **ex_units, brokerage_deals** | **moved to finance** (they are the SALE records: client, price, deposit, plan, contract, commission) and copied to the others | `db-domains.ts` |
+| notifications from crm / finance / realestate | outbox event of the same transaction → core after the commit | `notify.ts` |
+| a lead / listing / company notification / login throttle / employee file / salary that follows a money operation | a named command: outbox event → applied once in its database after the commit | `split/commands.ts`; commands: `leads.unit_event`, `brokerage.sync_listing`, `brokerage.lead_from_deal`, `partners.notify`, `auth.clear_account`, `employees.add_raise`, `employees.initial_salary`, `sales.move_lead` |
+| checks and display data from another database (a lead's visibility, attendance for the payroll, sessions for lead routing, a logo) | `sideRead` / `foreign(q)`: read there, outside the transaction (one database: inside, as before) | attendance-calc, exit-incidents, lead_routing, leads, exclusive, brokerage |
+| a lock (FOR UPDATE, advisory) or a per-database table (action_otps, form_counters) used before the transaction knew its database | `pinTo(q, <database>)` at the start of the transaction (39 transactions) — without it the lock / the rows would have been core's | cash, payouts, exclusive, brokerage, commissions, legacy, year-closing, partners, devices, meta_sync, sales, company-payouts |
+| a per-database table outside a transaction | `atDomain(db, <database>)` | payouts, brokerage, company-payouts (wrong-code counters), integrations (Meta OAuth state, verify-token code) |
+
+## Changed behaviour in split mode (none in today's single database)
+
+- A follow-up in another database (the lead's line, the listing's status …) lands a moment after the money commits
+  (right after the commit, in the same request; the minute heartbeat retries anything that failed).
+- A check read from another database (a lead's visibility from a reservation) is not locked with the transaction.
+- Two sales of one brokerage listing are kept apart in finance (an advisory lock + an open-deal check), not by locking
+  the listing row in realestate.

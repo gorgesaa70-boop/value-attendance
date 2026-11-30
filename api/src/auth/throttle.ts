@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Q } from '../db.ts';
+import { defineCommand } from '../split/commands.ts';
 import { one } from '../db.ts';
 
 /**
@@ -67,8 +68,12 @@ export async function clear(q: Q, b: Bucket) {
   await q.query(`UPDATE login_throttle SET fails = 0, blocked_until = NULL WHERE key = $1`, [b.key]);
 }
 
-/** HR / owner reset a password: every bucket of that account starts over */
-export async function clearAccount(q: Q, account: string) {
+/**
+ * HR / owner reset a password: every bucket of that account starts over. The buckets are core; a marketing company's
+ * new password is set in crm — in the 4-database split this then runs in core right after that commit (a command).
+ */
+export async function clearAccount(q: Q, account: string) { await clearAccountCmd(q, { account }); }
+const clearAccountCmd = defineCommand<{ account: string }>('auth.clear_account', 'core', async (q, { account }) => {
   await q.query(`UPDATE login_throttle SET fails = 0, blocked_until = NULL
                   WHERE key = $1 OR key LIKE $2 OR key LIKE $3`, [`acct:${account}`, `pair:${account}|%`, `dev:${account}|%`]);
-}
+});

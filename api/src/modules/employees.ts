@@ -8,6 +8,7 @@ import { assertCanRead, audit, authenticate, can, has, isOwner, readableIds, req
 import { hashPassword, passwordPolicyError, tempPassword, tempPin, PIN_RE, PIN_ROLES } from '../auth/password.ts';
 import { clearAccount } from '../auth/throttle.ts';
 import { fileSchemaInstalled, readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { defineCommand } from '../split/commands.ts';
 
 const ROLES = ['owner', 'manager', 'hr_manager', 'accountant', 'sales_manager', 'sales_employee'] as const;
 const PRIVILEGED = new Set(['owner', 'manager', 'hr_manager', 'accountant']);
@@ -163,6 +164,12 @@ async function pinFor(q: Q, kind: unknown, role: string): Promise<boolean> {
   return true;
 }
 
+/** a new employee's starting salary (finance), set right after the employee is created in core */
+const initialSalary = defineCommand<{ employeeId: string; salary: number; by: string }>('employees.initial_salary', 'finance', async (q, x) => {
+  await q.query(`INSERT INTO employee_salaries (employee_id, base_salary, updated_by) VALUES ($1,$2,$3)
+                 ON CONFLICT (employee_id) DO NOTHING`, [x.employeeId, x.salary, x.by]);
+});
+
 export const employeesModule: Module = (r, { db, clock }) => {
   r.get('/employees', async (req) => {
     const a = await authenticate(db, req);
@@ -296,9 +303,7 @@ export const employeesModule: Module = (r, { db, clock }) => {
          role, f.joiningDate, f.scheduleId, f.ecName, f.ecPhone, f.notes, hash, !usePin,
          JSON.stringify(b.legacyFields === undefined ? {} : legacyFields(b.legacyFields)), pos.positionKey,
          f.generalManagerId, exempt, hours.start, hours.end, deviceLock, selfieReq]);
-      if (salary !== undefined) {
-        await q.query(`INSERT INTO employee_salaries (employee_id, base_salary, updated_by) VALUES ($1,$2,$3)`, [e.id, salary, a.id]);
-      }
+      if (salary !== undefined) await initialSalary(q, { employeeId: e.id, salary, by: a.id });   // finance (a command)
       for (const [k, docId] of Object.entries(docIds)) {
         const d = await one(q, `UPDATE employee_documents SET employee_id = $1, staged_by = NULL
                                  WHERE id = $2 AND employee_id IS NULL AND staged_by = $3 AND kind = $4 RETURNING id`, [e.id, docId, a.id, k]);

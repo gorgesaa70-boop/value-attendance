@@ -5,9 +5,16 @@ import { imageAttachment, monthParam, num, obj, oneOf, reqStr, str, uuid, isUuid
 import { audit, authenticate, requirePerm } from '../auth/context.ts';
 import { holdersOf, notify } from './notify.ts';
 import { fileSchemaInstalled, readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
+import { defineCommand } from '../split/commands.ts';
 
 /** Salary adjustments (EGP). Four-eyes: the creator, the subject and the approver are three different people. */
 const KIND_AR: Record<string, string> = { deduction: 'جزاء', bonus: 'علاوة', raise: 'زيادة راتب' };
+
+/** «الزيادة» on the employee's file (core) after a raise is approved in finance — once, right after the approval */
+const addRaise = defineCommand<{ employeeId: string; amount: number }>('employees.add_raise', 'core', async (q, { employeeId, amount }) => {
+  await q.query(`UPDATE employees SET legacy_fields = jsonb_set(COALESCE(legacy_fields, '{}'::jsonb), '{increase}',
+                   to_jsonb((COALESCE(NULLIF(legacy_fields->>'increase', '')::numeric, 0) + $2)::text)) WHERE id = $1`, [employeeId, amount]);
+});
 
 export const financeModule: Module = (r, { db }) => {
   r.get('/finance/adjustments/:id/attachment', async (req) => {
@@ -82,8 +89,7 @@ export const financeModule: Module = (r, { db }) => {
       if (status === 'approved' && s.kind === 'raise') {
         // زيادة راتب: added to the employee's "الزيادة" and to his monthly salary (starting salary + raises)
         const amt = Number(s.amount_egp);
-        await q.query(`UPDATE employees SET legacy_fields = jsonb_set(COALESCE(legacy_fields, '{}'::jsonb), '{increase}',
-                         to_jsonb((COALESCE(NULLIF(legacy_fields->>'increase', '')::numeric, 0) + $2)::text)) WHERE id = $1`, [s.employee_id, amt]);
+        await addRaise(q, { employeeId: s.employee_id, amount: amt });   // the employee file is core (a command)
         const cur = await one(q, `SELECT base_salary FROM employee_salaries WHERE employee_id = $1 FOR UPDATE`, [s.employee_id]);
         if (cur) await q.query(`UPDATE employee_salaries SET base_salary = base_salary + $2, updated_by = $3, updated_at = now() WHERE employee_id = $1`, [s.employee_id, amt, a.id]);
         else await q.query(`INSERT INTO employee_salaries (employee_id, base_salary, updated_by) VALUES ($1, $2, $3)`, [s.employee_id, amt, a.id]);

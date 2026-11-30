@@ -8,7 +8,8 @@ import { authenticatePartner } from '../auth/partner.ts';
 import { local } from '../lib/time.ts';
 import { canOffice, hrDesk } from './cash.ts';
 import { PAYOUT_OTP_TTL_MIN } from './payouts.ts';
-import { pinTo } from '../split/outbox.ts';
+import { pinTo, atDomain } from '../split/outbox.ts';
+import { defineCommand } from '../split/commands.ts';
 
 /**
  * The marketing companies' money with the same disbursement code as the employees' (db/proposed/084).
@@ -46,11 +47,21 @@ export async function companyForPayment(q: Q, id: string) {
 
 /** the company is told a payment waits for its code — the code itself is never in a notification */
 export async function tellCompany(q: Q, x: { id: string; marketing_company_id: string; amount_egp: unknown }, payerName: string, what: string) {
-  await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
-                 VALUES ($1, $2, 'payment_otp', $3, $4, 'cash_expense', $5, now()) ON CONFLICT (company_id, key) DO NOTHING`,
-    [x.marketing_company_id, `payment:${x.id}`, `${what}: ${r2(N(x.amount_egp))} جنيه — مستني تأكيدك`,
-      `افتح التطبيق: هيظهرلك كود من 4 أرقام، قوله لـ ${payerName} وهو يكتبه`, x.id]);
+  await partnerNotify(q, { companyId: x.marketing_company_id, key: `payment:${x.id}`, type: 'payment_otp',
+    title: `${what}: ${r2(N(x.amount_egp))} جنيه — مستني تأكيدك`, body: `افتح التطبيق: هيظهرلك كود من 4 أرقام، قوله لـ ${payerName} وهو يكتبه`,
+    entity: 'cash_expense', entityId: x.id });
 }
+
+/**
+ * A marketing company's notification (crm) from a payment (finance): once per (company, key) — in the 4-database split
+ * applied in crm right after the payment's commit, never when it rolled back (split/commands.ts).
+ */
+export const partnerNotify = defineCommand<{ companyId: string; key: string; type: string; title: string; body: string; entity: string; entityId: string }>(
+  'partners.notify', 'crm', async (q, n) => {
+  await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, now()) ON CONFLICT (company_id, key) DO NOTHING`,
+    [n.companyId, n.key, n.type, n.title, n.body, n.entity, n.entityId]);
+});
 
 /** a fixed company's fee for a month: due, paid (posted), waiting for the code, left */
 async function feeOf(q: Q, c: any, period: string) {
@@ -229,14 +240,13 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
       // posted now: the cashbox pays it today (cash_ledger dates an expense by approved_at)
       await q.query(`UPDATE cash_expenses SET status = 'posted', approved_by = COALESCE(approved_by, $2), approved_at = $3 WHERE id = $1`, [x.id, a.id, clock()]);
       await audit(q, a.id, 'cash.company_payment.verified', 'cash_expense', x.id, { status: x.status }, { status: 'posted', by: 'otp', company: x.marketing_company_id });
-      await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
-                     VALUES ($1, $2, 'payment_received', $3, '', 'cash_expense', $4, now()) ON CONFLICT (company_id, key) DO NOTHING`,
-        [x.marketing_company_id, `payment:${x.id}:received`, `اتأكد استلامكم ${r2(N(x.amount_egp))} جنيه`, x.id]);
+      await partnerNotify(q, { companyId: x.marketing_company_id, key: `payment:${x.id}:received`, type: 'payment_received',
+        title: `اتأكد استلامكم ${r2(N(x.amount_egp))} جنيه`, body: '', entity: 'cash_expense', entityId: x.id });
       return { ok: true as const };
     });
     if ('fail' in res) {
       if (res.wrong) {
-        await db.query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);
+        await atDomain(db, 'finance').query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);   // the code lives in finance
         await audit(db, a.id, 'cash.company_payment.code_wrong', 'cash_expense', req.params.id);
       }
       throw bad(res.fail);

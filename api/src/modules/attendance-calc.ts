@@ -3,6 +3,7 @@ import { one } from '../db.ts';
 import { settledFromSql } from '../auth/context.ts';
 import { daysInMonth, isoDow, local, timeToMinutes } from '../lib/time.ts';
 import type { AbsencePolicy } from '../lib/attendance-policy.ts';
+import { foreign } from '../split/outbox.ts';
 
 export interface AttendanceRow {
   id: string; work_date: string; check_in_at: Date; check_out_at: Date | null;
@@ -92,17 +93,17 @@ const EMP_MONTH_SQL = (where: string) => `
      WHERE ${where}`;
 
 async function fetchMonth(q: Q, employeeId: string, period: string): Promise<MonthData> {
-  const emp = await one(q, EMP_MONTH_SQL('e.id = $1'), [employeeId]);
+  const emp = await one(foreign(q), EMP_MONTH_SQL('e.id = $1'), [employeeId]);   // core (attendance, the file's audit)
   const days = daysInMonth(period);
   const first = days[0], last = days[days.length - 1];
   const [att, hol, abs, hourly, cfg] = await Promise.all([
-    q.query<AttendanceRow & { has_selfie: boolean }>(`SELECT a.*, EXISTS (SELECT 1 FROM attendance_selfies s WHERE s.attendance_id = a.id) AS has_selfie
+    foreign(q).query<AttendanceRow & { has_selfie: boolean }>(`SELECT a.*, EXISTS (SELECT 1 FROM attendance_selfies s WHERE s.attendance_id = a.id) AS has_selfie
                                 FROM attendance a WHERE a.employee_id = $1 AND a.work_date BETWEEN $2 AND $3`, [employeeId, first, last]),
-    q.query(`SELECT day, name FROM holidays WHERE day BETWEEN $1 AND $2`, [first, last]),
-    q.query(`SELECT start_date, end_date, absence_type FROM requests
+    foreign(q).query(`SELECT day, name FROM holidays WHERE day BETWEEN $1 AND $2`, [first, last]),
+    foreign(q).query(`SELECT start_date, end_date, absence_type FROM requests
               WHERE employee_id = $1 AND type = 'full_day_absence' AND status = 'approved'
                 AND start_date <= $3 AND end_date >= $2`, [employeeId, first, last]),
-    q.query(`SELECT day, duration_minutes FROM requests
+    foreign(q).query(`SELECT day, duration_minutes FROM requests
               WHERE employee_id = $1 AND type IN ('hourly_permission','short_leave','emergency_permission')
                 AND status = 'approved' AND day BETWEEN $2 AND $3`, [employeeId, first, last]),
     q.query(CFG_SQL),
@@ -118,14 +119,14 @@ export async function fetchMonthMany(q: Q, employeeIds: string[], period: string
   const days = daysInMonth(period);
   const first = days[0], last = days[days.length - 1];
   const [emps, att, hol, abs, hourly, cfg] = await Promise.all([
-    q.query(EMP_MONTH_SQL('e.id = ANY($1::uuid[])'), [employeeIds]),
-    q.query(`SELECT a.*, EXISTS (SELECT 1 FROM attendance_selfies s WHERE s.attendance_id = a.id) AS has_selfie
+    foreign(q).query(EMP_MONTH_SQL('e.id = ANY($1::uuid[])'), [employeeIds]),   // core (attendance, the file's audit)
+    foreign(q).query(`SELECT a.*, EXISTS (SELECT 1 FROM attendance_selfies s WHERE s.attendance_id = a.id) AS has_selfie
                FROM attendance a WHERE a.employee_id = ANY($1::uuid[]) AND a.work_date BETWEEN $2 AND $3`, [employeeIds, first, last]),
-    q.query(`SELECT day, name FROM holidays WHERE day BETWEEN $1 AND $2`, [first, last]),
-    q.query(`SELECT employee_id, start_date, end_date, absence_type FROM requests
+    foreign(q).query(`SELECT day, name FROM holidays WHERE day BETWEEN $1 AND $2`, [first, last]),
+    foreign(q).query(`SELECT employee_id, start_date, end_date, absence_type FROM requests
               WHERE employee_id = ANY($1::uuid[]) AND type = 'full_day_absence' AND status = 'approved'
                 AND start_date <= $3 AND end_date >= $2`, [employeeIds, first, last]),
-    q.query(`SELECT employee_id, day, duration_minutes FROM requests
+    foreign(q).query(`SELECT employee_id, day, duration_minutes FROM requests
               WHERE employee_id = ANY($1::uuid[]) AND type IN ('hourly_permission','short_leave','emergency_permission')
                 AND status = 'approved' AND day BETWEEN $2 AND $3`, [employeeIds, first, last]),
     q.query(CFG_SQL),

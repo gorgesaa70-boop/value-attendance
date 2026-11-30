@@ -9,7 +9,7 @@ import { notify } from './notify.ts';
 import { computePayroll, computePayrollMany, loadRules } from './payroll-calc.ts';
 import { legacyCoveredItem } from './legacy-coverage.ts';
 import { companySalaryRows } from './company-payouts.ts';
-import { pinTo } from '../split/outbox.ts';
+import { pinTo, atDomain } from '../split/outbox.ts';
 
 const KINDS = ['salary', 'advance', 'commission', 'work_expense'] as const;
 export const PAYOUT_AR: Record<string, string> = {
@@ -266,6 +266,7 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     const period = monthParam(typeof b.month === 'string' && b.month ? b.month : local(clock()).date.slice(0, 7));
     const rules = await loadRules(db);
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'finance');                    // a salary payment: its lock on the employee is taken in finance
       const emp = await one(q, `SELECT id, full_name, code, status FROM employees WHERE id = $1 FOR UPDATE`, [employeeId]);
       if (!emp || emp.status !== 'active') throw notFound('Employee not found');
       const x = await salaryRow(q, emp, period, rules, local(clock()).date);
@@ -342,7 +343,7 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     if ('fail' in res) {
       // a wrong try is counted on its own (outside the refused step, so it is never rolled back)
       if (res.wrong) {
-        await db.query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);
+        await atDomain(db, 'finance').query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);   // the code lives in finance
         await audit(db, a.id, 'payout.code_wrong', 'payout', req.params.id);
       }
       throw bad(res.fail);

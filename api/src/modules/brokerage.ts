@@ -10,7 +10,7 @@ import { canHrOperate, canOffice, parseReceipt, recordReceipt, type ReceiptInput
 import { leadForReservation } from './leads.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
 import { defineCommand } from '../split/commands.ts';
-import { sideRead, foreign, pinTo } from '../split/outbox.ts';
+import { sideRead, foreign, pinTo, atDomain } from '../split/outbox.ts';
 
 /**
  * Resale (إعادة بيع) and rental (إيجار) under «التسويق» — PROPOSED migration 087; until it runs every route answers
@@ -934,6 +934,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     if (typeof code !== 'string' || !/^\d{4}$/.test(code)) throw bad();
     const now = clock();
     const res = await db.tx(async (q) => {
+      await pinTo(q, 'finance');                                      // the deal and its code are finance
       await needHandover(q);
       const d = await one(q, `SELECT * FROM brokerage_deals WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!d || !d.handover_to || d.proposed_by !== a.id) throw notFound(); // the seller of this very deal
@@ -973,7 +974,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
     if ('fail' in res) {
       // a wrong try is counted on its own (outside the refused step, so it is never rolled back)
       if (res.wrong) {
-        await db.query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);
+        await atDomain(db, 'finance').query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);   // the code lives in finance
         await audit(db, a.id, 'brokerage.handover_code_wrong', 'brokerage_deal', req.params.id);
       }
       throw bad(res.fail);

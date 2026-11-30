@@ -217,12 +217,18 @@ async function findDuplicate(q: Q, phones: string[]) {
                   ORDER BY l.created_at LIMIT 1`, [norms]);
 }
 
+/** the unit sales (finance) of a lead that joins another one follow it — in the split, right after the lead's commit */
+const moveUnitsLead = defineCommand<{ fromId: string; intoId: string }>('sales.move_lead', 'finance', async (q, { fromId, intoId }) => {
+  await q.query(`UPDATE ex_units SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+});
+
 /** a repeated lead joins another one: its comments, steps, files, visits, shares, requests and chats move over; then it goes */
 async function mergeLead(q: Q, fromId: string, intoId: string) {
   await q.query(`DELETE FROM lead_referrals f WHERE f.lead_id = $1 AND EXISTS (SELECT 1 FROM lead_referrals t WHERE t.lead_id = $2 AND t.employee_id = f.employee_id)`, [fromId, intoId]);
   await q.query(`DELETE FROM lead_requests WHERE lead_id = $1 AND EXISTS (SELECT 1 FROM lead_requests WHERE lead_id = $2)`, [fromId, intoId]);
-  for (const t of ['lead_actions', 'lead_attachments', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp', 'tasks', 'deals', 'ex_units'])
+  for (const t of ['lead_actions', 'lead_attachments', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp', 'tasks', 'deals'])
     await q.query(`UPDATE ${t} SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+  await moveUnitsLead(q, { fromId, intoId });                     // the unit sales are finance (a command)
   await q.query(`UPDATE leads SET duplicate_of = $2 WHERE duplicate_of = $1`, [fromId, intoId]);
   await q.query(`UPDATE leads SET updated_at = now() WHERE id = $1`, [intoId]);
   await q.query(`DELETE FROM leads WHERE id = $1`, [fromId]);
@@ -692,7 +698,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       await q.query(`UPDATE leads SET duplicate_of = NULL, updated_at = $2 WHERE id = $1`, [rep.id, now]);
       // the same customer's other records follow the lead that stays: other repeats, reservations, deals
       await q.query(`UPDATE leads SET duplicate_of = $2 WHERE duplicate_of = $1`, [orig.id, rep.id]);
-      await q.query(`UPDATE ex_units SET lead_id = $2 WHERE lead_id = $1`, [orig.id, rep.id]);
+      await moveUnitsLead(q, { fromId: orig.id, intoId: rep.id });   // the unit sales are finance (a command)
       await q.query(`UPDATE deals SET lead_id = $2 WHERE lead_id = $1`, [orig.id, rep.id]);
       await q.query(`UPDATE tasks SET lead_id = NULL WHERE lead_id = $1`, [orig.id]);
       // (each written out: the least-privilege role's DELETE grants are checked against these statements)
