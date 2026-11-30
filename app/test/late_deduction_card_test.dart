@@ -13,6 +13,7 @@ import 'package:jph_real_estate_hr/jph/services/api_service.dart';
 import 'package:jph_real_estate_hr/jph/services/jph_bridge.dart';
 import 'package:jph_real_estate_hr/jph/services/app_controller.dart';
 import 'package:jph_real_estate_hr/jph/pages/attendance/attendance_expandable_cards.dart';
+import 'package:jph_real_estate_hr/jph/pages/attendance/attendance_report_page.dart';
 
 Map<String, dynamic> day({num? deduction}) => <String, Object>{
       'date': '2026-11-10', 'workDate': '2026-11-10', 'startTime': '10:40', 'endTime': '18:00', 'startImage': '',
@@ -55,7 +56,69 @@ final server = MockClient((r) async {
   return _json({});
 });
 
+final now = DateTime.now();
+String ymd(int d) => '${now.year}-${now.month.toString().padLeft(2, '0')}-${d.toString().padLeft(2, '0')}';
+
+final pageServer = MockClient((r) async {
+  final p = r.url.path;
+  if (p == '/me') {
+    return _json({'employee': {'id': '11111111-1111-1111-1111-111111111111', 'code': 'E1', 'full_name': 'موظف', 'role_key': 'owner'}, 'permissions': <String>[]});
+  }
+  if (p == '/employees') {
+    return _json({'employees': [{'id': '11111111-1111-1111-1111-111111111111', 'code': 'E1', 'full_name': 'موظف', 'status': 'active', 'role_key': 'sales_employee'}]});
+  }
+  if (p == '/attendance/range') {
+    return _json({'days': [
+      {'id': 'a1', 'workDate': ymd(1), 'checkIn': '${ymd(1)}T08:40:00Z', 'checkOut': '${ymd(1)}T16:00:00Z', 'workedMinutes': 440,
+        'lateMinutes': 40, 'isLate': true, 'schedule': {'start': '10:00:00', 'end': '18:00:00'}, 'outings': [], 'hasSelfie': false},
+    ]});
+  }
+  if (p == '/attendance') {
+    return _json({'days': [{'date': ymd(1), 'status': 'present', 'hourlyPermissionMinutes': 0}],
+      'summary': {'attendedDays': 1, 'lateMinutes': 40, 'unapprovedAbsenceDays': 0, 'unpaidAbsenceDays': 0}});
+  }
+  if (p.startsWith('/payroll/employee/')) {
+    return _json({'payroll': {'baseSalary': 6000, 'attendanceSalary': 6000, 'net': 5900, 'late': {'days': 1, 'minutes': 40, 'amount': 100,
+      'byDay': [{'date': ymd(1), 'minutes': 40, 'amount': 100}]}, 'absence': {'amount': 0}}});
+  }
+  return _json({});
+});
+
 void main() {
+  testWidgets('the whole page: «خصم التأخير» box → the deducted day → open it, no error', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final api = ApiClient(baseUrl: 'http://x', client: pageServer)..token = 'tok';
+    JphBridge.session = Session(api)
+      ..me = {'id': '11111111-1111-1111-1111-111111111111', 'code': 'E1', 'full_name': 'موظف', 'role_key': 'owner'}
+      ..permissions = {'attendance.read_all', 'employee.read_all', 'employee.salary_read'};
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    final errors = <FlutterErrorDetails>[];
+    final old = FlutterError.onError;
+    FlutterError.onError = errors.add;
+    addTearDown(() => FlutterError.onError = old);
+    await tester.pumpWidget(host(const AttendanceReportPage(uid: 'E1', name: 'موظف', role: 'owner')));
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final box = find.text('خصم التأخير').evaluate().isNotEmpty ? find.text('خصم التأخير') : find.text('late_deduction');
+    expect(box, findsWidgets, reason: 'the monthly box is shown');
+    await tester.tap(box.first, warnIfMissed: false);
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text(ymd(1)), findsWidgets, reason: 'the deducted day is listed');
+    await tester.tap(find.text(ymd(1)).first, warnIfMissed: false);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(errors.map((e) => e.exceptionAsString()).where((e) => !e.contains('overflowed')).toList(), isEmpty);
+    expect(find.text('مبلغ الخصم'), findsOneWidget);
+  });
+
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     final api = ApiClient(baseUrl: 'http://x', client: server)..token = 'tok';
