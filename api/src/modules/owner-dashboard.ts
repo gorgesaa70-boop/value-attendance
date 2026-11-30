@@ -441,8 +441,8 @@ async function employeesView(db: Db, t: string, range: number, from: string, now
       { label: 'الحضور النهارده', value: Math.round(pct * 100), format: 'pct', highlight: true, progress: r2(pct),
         foot: `${today.present} من ${today.active} · انصرف ${today.out_done}`, route: 'attendance_today', icon: 'checkin' },
       { label: 'عدد الموظفين', value: today.active, format: 'count', foot: `${today.on_leave} في إجازة النهارده`, route: 'employees', icon: 'people' },
-      { label: 'التأخير', value: today.late, format: 'count', foot: `${monthLate} يوم تأخير الشهر ده`, route: 'attendance_report', icon: 'late', tone: today.late ? 'warn' : null },
-      { label: 'الغياب', value: absent.length, format: 'count', foot: absent.slice(0, 2).join('، ') || 'محدش غايب', route: 'attendance_today', icon: 'absent', tone: absent.length ? 'bad' : null },
+      { label: 'التأخير', value: today.late, format: 'count', foot: `${monthLate} يوم تأخير الشهر ده`, route: 'attendance_today_late', icon: 'late', tone: today.late ? 'warn' : null },
+      { label: 'الغياب', value: absent.length, format: 'count', foot: absent.slice(0, 2).join('، ') || 'محدش غايب', route: 'attendance_today_absent', icon: 'absent', tone: absent.length ? 'bad' : null },
     ],
     chart: {
       title: 'الحضور اليومي', sub: 'عدد الحاضرين كل يوم — العمود الملوّن يوم الكل حضر فيه', unit: 'count',
@@ -499,7 +499,7 @@ async function employeesView(db: Db, t: string, range: number, from: string, now
     attention: {
       title: 'محتاج انتباه', sub: 'النهارده', route: 'attendance_today',
       rows: [
-        absent.length ? { icon: 'absent', title: `غياب: ${absent.length}`, sub: absent.join('، '), button: 'الحضور', route: 'attendance_today' } : null,
+        absent.length ? { icon: 'absent', title: `غياب: ${absent.length}`, sub: absent.join('، '), button: 'الحضور', route: 'attendance_today_absent' } : null,
         late.length ? { icon: 'late', title: `تأخير: ${late.length}`, sub: late.join('، '), button: 'التقرير', route: 'attendance_report' } : null,
         forgot.rows.length ? { icon: 'clock', title: `نسيوا الانصراف امبارح: ${forgot.rows.length}`, sub: forgot.rows.map((x) => x.full_name).join('، '), button: 'تعديل', route: 'attendance_report' } : null,
         outs.late_back ? { icon: 'alert', title: `${outs.late_back} اتأخر في الرجوع`, sub: 'من إذن خروج أو معاينة', button: 'متابعة', route: 'attendance_today' } : null,

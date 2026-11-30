@@ -47,6 +47,8 @@ class AttendanceReportPage extends StatefulWidget {
 
 class _AttendanceReportPageState extends State<AttendanceReportPage> {
   bool isMonthly = true;
+  /// a monthly box opened the days of one kind (work · unpaid · leave · sick · absent · late); null = every day
+  String? _dayFilter;
   int selMonth = DateTime.now().month;
   int selYear = DateTime.now().year;
   DateTime rangeStart = DateTime.now().subtract(const Duration(days: 30));
@@ -550,7 +552,10 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
                     Tabs(
                       isMonthly: isMonthly,
                       onTabChange: (value) {
-                        setState(() => isMonthly = value);
+                        setState(() {
+                          isMonthly = value;
+                          _dayFilter = null;
+                        });
                         if (value && monthly.isEmpty) loadMonthlyReport();
                         if (!value && daily.isEmpty) loadDailyReport();
                       },
@@ -668,13 +673,25 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
           safeToInt: safeToInt,
           formatMoney: formatMoney,
           formatOvertime: formatOvertime,
+          onFilter: _openFilter,
         ),
       );
     } else {
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 120),
         child: AttendanceExpandableCards(
-          days: daily,
+          days: _dayFilter == null ? daily : daily.where((d) => dayMatches(_dayFilter!, '${d['status'] ?? ''}')).toList(),
+          header: _dayFilter == null
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Wrap(children: [
+                    InputChip(
+                      label: Text('${dayFilterLabel(_dayFilter!)} — ${_monthNameAr(selMonth)} $selYear'),
+                      onDeleted: () => setState(() => _dayFilter = null),
+                    ),
+                  ]),
+                ),
           isDark: isDark,
           expandedCards: _expandedCards,
           onToggle: _toggleCard,
@@ -682,6 +699,20 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
         ),
       );
     }
+  }
+
+  /// a monthly box → the daily report of that month, showing only the days of its kind
+  void _openFilter(String kind) {
+    final first = DateTime(selYear, selMonth, 1);
+    final last = DateTime(selYear, selMonth + 1, 0);
+    final today = DateTime.now();
+    setState(() {
+      rangeStart = first;
+      rangeEnd = last.isAfter(today) ? DateTime(today.year, today.month, today.day) : last;
+      isMonthly = false;
+      _dayFilter = kind;
+    });
+    loadDailyReport();
   }
 
   Widget _buildErrorState(
@@ -832,6 +863,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
                 selMonth = month;
                 selYear = year;
                 isMonthly = true;
+                _dayFilter = null;
               });
               Navigator.pop(sheetContext);
               loadMonthlyReport();
@@ -854,6 +886,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
                 rangeStart = start;
                 rangeEnd = end;
                 isMonthly = false;
+                _dayFilter = null;
               });
               Navigator.pop(sheetContext);
               loadDailyReport();

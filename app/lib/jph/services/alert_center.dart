@@ -45,6 +45,17 @@ class AlertCenter with WidgetsBindingObserver {
   /// notification id → related record id (filled when the notifications list loads)
   static final Map<String, String> entityOf = {};
 
+  /// A tapped local notification («type|entityId», or the type alone from older builds): open what it is about.
+  /// Calls («Valunivo Call») have their own screen and are left to IncomingCall.
+  void openPayload(String payload) {
+    final parts = payload.split('|');
+    final type = parts.first;
+    if (type.isEmpty || RingAlert.callKind(type) != null) return;
+    final id = parts.length > 1 && parts[1].isNotEmpty ? parts[1] : null;
+    final c = _nav?.currentContext;
+    if (c != null) openFor(c, type, id);
+  }
+
   /// Tap on a notification in the list: open the related request when there is one to act on.
   Future<void> openRelated(BuildContext ctx, String notificationId, String type) =>
       openFor(ctx, type, entityOf[notificationId], fromList: true);
@@ -175,6 +186,12 @@ class AlertCenter with WidgetsBindingObserver {
     _restoreSeen();
     _timer = Timer.periodic(const Duration(seconds: 20), (_) => poll());
     Push.onMessage = poll; // a phone push while the app is open → ring + dialog now
+    // a tapped phone notification opens its own screen (the leave requests, the lead, the permission …)
+    Push.onOpen = (type, id) {
+      final c = nav.currentContext;
+      if (c != null) openFor(c, type, id);
+    };
+    Future.delayed(const Duration(milliseconds: 800), Push.flushPending);
     // «Valunivo Call»: rung while the app is open → its call screen now; rung before (opened the app / screen locked) → on start
     RingAlert.onCall = (kind) => IncomingCall.show(nav, kind);
     Future.delayed(const Duration(milliseconds: 600), () => IncomingCall.check(nav));

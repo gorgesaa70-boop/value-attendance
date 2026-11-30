@@ -1,6 +1,5 @@
 import '../../widgets/side_sheet.dart';
 import 'package:flutter/material.dart' hide Text;
-import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
@@ -11,7 +10,7 @@ import '../../widgets/app_background.dart';
 import '../../widgets/glass_ui_widgets.dart';
 import '../../services/api_service.dart';
 import '../../widgets/glass_ui.dart';
-import 'package:flutter/widgets.dart' as fw;
+import 'office_map.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// Company information & office location — same glass UI as the original company screen,
@@ -181,7 +180,7 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
                 subtitle: Text(
                   _offices.isEmpty
                       ? 'حدد مكان المكتب الأول تحت — من غيره مفيش متابعة'
-                      : 'بعد تسجيل الحضور بنتابع مكان الموظف، ولو خرج من دايرة المكتب من غير إذن ساعات أو معاينة معتمدة '
+                      : 'بعد تسجيل الحضور بنتابع مكان الموظف، ولو خرج من حدود المكتب من غير إذن ساعات أو معاينة معتمدة '
                           'الموبايل بتاعه بيرن، وبيوصل تنبيه لمديره العام والمسؤول الإداري. المتابعة بتقف لوحدها بعد الانصراف. '
                           'ولكل موظف «التتبع أثناء الشغل» في ملفه.',
                   style: const TextStyle(height: 1.45),
@@ -195,13 +194,13 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
             ),
             const SizedBox(height: 16),
           ],
-          const Text('موقع المكتب ودايرة الحضور', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          const Text('موقع المكتب وحدوده', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           const SizedBox(height: 12),
           GlassCard(
             padding: const EdgeInsets.all(8),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(18),
-              child: SizedBox(height: 260, child: _map(active)),
+              child: SizedBox(height: 300, child: OfficeMap(offices: active)),
             ),
           ),
           const SizedBox(height: 12),
@@ -225,7 +224,10 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
                       if (_canEdit) IconButton(icon: const Icon(Icons.edit_location_alt_outlined), onPressed: () => _editOffice(o)),
                     ]),
                     _row('الإحداثيات', '${(o['lat'] as num).toStringAsFixed(6)}, ${(o['lng'] as num).toStringAsFixed(6)}'),
-                    _row('نصف قطر الدايرة', '${o['radius_m']} متر'),
+                    if (officePolygon(o) != null)
+                      _row('حدود المكتب', 'مرسومة على الخريطة (${officePolygon(o)!.length} نقط)')
+                    else
+                      _row('حدود المكتب', 'دايرة نصف قطرها ${o['radius_m']} متر'),
                   ]),
                 ),
               )),
@@ -239,43 +241,6 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
     if (d == null) return '';
     String two(int v) => v.toString().padLeft(2, '0');
     return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
-  }
-
-  Widget _map(List<Map<String, dynamic>> offices, {LatLng? pick, double? radius, void Function(LatLng)? onTap}) {
-    final points = offices.map((o) => LatLng((o['lat'] as num).toDouble(), (o['lng'] as num).toDouble())).toList();
-    final center = pick ?? (points.isNotEmpty ? points.first : const LatLng(30.0444, 31.2357)); // Cairo by default
-    return FlutterMap(
-      options: MapOptions(
-        initialCenter: center,
-        initialZoom: points.isEmpty && pick == null ? 11 : 16,
-        onTap: onTap == null ? null : (_, p) => onTap(p),
-      ),
-      children: [
-        TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-          userAgentPackageName: 'com.jph.valueattendance',
-        ),
-        CircleLayer(circles: [
-          for (final o in offices)
-            CircleMarker(
-              point: LatLng((o['lat'] as num).toDouble(), (o['lng'] as num).toDouble()),
-              radius: (o['radius_m'] as num).toDouble(),
-              useRadiusInMeter: true,
-              color: AppColors.primary.withOpacity(0.18),
-              borderColor: AppColors.primary,
-              borderStrokeWidth: 2,
-            ),
-          if (pick != null && radius != null)
-            CircleMarker(point: pick, radius: radius, useRadiusInMeter: true,
-                color: AppColors.secondary.withOpacity(0.2), borderColor: AppColors.secondary, borderStrokeWidth: 2),
-        ]),
-        MarkerLayer(markers: [
-          for (final p in points) Marker(point: p, width: 36, height: 36, child: const Icon(Icons.location_on, color: AppColors.primary, size: 36)),
-          if (pick != null) Marker(point: pick, width: 36, height: 36, child: const Icon(Icons.location_on, color: AppColors.secondary, size: 36)),
-        ]),
-        const SimpleAttributionWidget(source: fw.Text('OpenStreetMap')),
-      ],
-    );
   }
 
   InputDecoration _input(String label) => InputDecoration(
@@ -320,6 +285,11 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
     final radius = TextEditingController(text: '${o?['radius_m'] ?? 100}');
     LatLng? pick = o == null ? null : LatLng((o['lat'] as num).toDouble(), (o['lng'] as num).toDouble());
     bool active = o?['active'] != false;
+    final saved = o == null ? null : officePolygon(o);
+    // «حدود المكتب»: the real outline of the office, tapped corner by corner on the satellite photo (the default);
+    // the circle stays as the fallback for an office without an outline
+    bool outline = saved != null || o == null;
+    final corners = <LatLng>[...?saved];
     await showAppSheet(
       context: context,
       isScrollControlled: true,
@@ -328,23 +298,78 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
         final r = double.tryParse(radius.text) ?? 100;
         return _sheet(ctx, o == null ? 'إضافة مكتب' : 'تعديل المكتب', [
           TextField(controller: name, decoration: _input('اسم المكتب')),
-          const SizedBox(height: 10),
-          Text('دوس على الخريطة لتحديد مكان المكتب', style: TextStyle(color: AppColors.onSurfaceVariantLight)),
+          const SizedBox(height: 12),
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: true, icon: Icon(Icons.pentagon_outlined), label: Text('حدود المكتب')),
+              ButtonSegment(value: false, icon: Icon(Icons.radio_button_unchecked), label: Text('دايرة')),
+            ],
+            selected: {outline},
+            onSelectionChanged: (v) => set(() => outline = v.first),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            outline
+                ? 'دوس على أركان المكتب على الخريطة واحد ورا التاني بالترتيب حوالين المكتب (3 نقط على الأقل). '
+                    'الحضور بيتقبل لما موقع الموبايل يكون جوه الحدود ودقة الـ GPS كويسة.'
+                : 'دوس على الخريطة لتحديد مكان المكتب، واكتب نصف قطر الدايرة.',
+            style: TextStyle(color: AppColors.onSurfaceVariantLight, height: 1.4),
+          ),
           const SizedBox(height: 6),
           ClipRRect(
             borderRadius: BorderRadius.circular(16),
-            child: SizedBox(height: 240, child: _map(const [], pick: pick, radius: r, onTap: (p) => set(() => pick = p))),
+            child: SizedBox(
+              height: 320,
+              child: OfficeMap(
+                pick: pick,
+                radius: outline ? null : r,
+                draft: outline ? corners : null,
+                onTap: (p) => set(() {
+                  if (outline) {
+                    corners.add(p);
+                  } else {
+                    pick = p;
+                  }
+                }),
+              ),
+            ),
           ),
+          if (outline)
+            Row(children: [
+              Expanded(child: Text('${corners.length} نقط', style: const TextStyle(fontWeight: FontWeight.w600))),
+              TextButton.icon(
+                icon: const Icon(Icons.undo_rounded),
+                label: const Text('رجوع'),
+                onPressed: corners.isEmpty ? null : () => set(() => corners.removeLast()),
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.delete_outline_rounded),
+                label: const Text('امسح'),
+                onPressed: corners.isEmpty ? null : () => set(corners.clear),
+              ),
+            ]),
           TextButton.icon(
             icon: const Icon(Icons.my_location_rounded),
-            label: const Text('استخدم موقعي الحالي'),
+            label: Text(outline ? 'ضيف موقعي الحالي كركن' : 'استخدم موقعي الحالي'),
             onPressed: () async {
               try {
                 var perm = await Geolocator.checkPermission();
                 if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
                 final pos = await Geolocator.getCurrentPosition(
                     locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 25)));
-                set(() => pick = LatLng(pos.latitude, pos.longitude));
+                if (pos.accuracy > 30 && ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                      content: Text('دقة الـ GPS دلوقتي ${pos.accuracy.round()} متر — الأفضل تحدد الأركان من صورة القمر الصناعي'),
+                      backgroundColor: Ar.amber));
+                }
+                final here = LatLng(pos.latitude, pos.longitude);
+                set(() {
+                  if (outline) {
+                    corners.add(here);
+                  } else {
+                    pick = here;
+                  }
+                });
               } catch (_) {
                 if (ctx.mounted) {
                   ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('شغّل الـ GPS واسمح للتطبيق بالموقع'), backgroundColor: Ar.red));
@@ -352,24 +377,45 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
               }
             },
           ),
-          if (pick != null) Text('${pick!.latitude.toStringAsFixed(6)}, ${pick!.longitude.toStringAsFixed(6)}', textAlign: TextAlign.center),
-          const SizedBox(height: 10),
-          TextField(
-            controller: radius,
-            keyboardType: TextInputType.number,
-            decoration: _input('نصف قطر الدايرة (متر) — من 5 لـ 5000'),
-            onChanged: (_) => set(() {}),
-          ),
+          if (!outline && pick != null)
+            Text('${pick!.latitude.toStringAsFixed(6)}, ${pick!.longitude.toStringAsFixed(6)}', textAlign: TextAlign.center),
+          if (!outline) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: radius,
+              keyboardType: TextInputType.number,
+              decoration: _input('نصف قطر الدايرة (متر) — من 5 لـ 5000'),
+              onChanged: (_) => set(() {}),
+            ),
+          ],
           if (o != null) SwitchListTile(contentPadding: EdgeInsets.zero, value: active, title: const Text('المكتب شغال'), onChanged: (v) => set(() => active = v)),
           const SizedBox(height: 12),
           _saveButton(ctx, () async {
-            final rm = int.tryParse(radius.text.trim());
-            if (pick == null || rm == null || rm < 5 || rm > 5000 || name.text.trim().length < 2) {
-              ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('حدد المكان على الخريطة واكتب الاسم ونصف القطر (من 5 لـ 5000 متر)'), backgroundColor: Ar.red));
+            void err(String m) => ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(m), backgroundColor: Ar.red));
+            if (name.text.trim().length < 2) {
+              err('اكتب اسم المكتب');
               return;
             }
-            final res = await ApiService.post({'action': 'save_office', if (o != null) 'id': o['id'], 'name': name.text.trim(),
-              'lat': pick!.latitude, 'lng': pick!.longitude, 'radiusM': rm, if (o != null) 'active': active});
+            LatLng? center = pick;
+            int? rm = int.tryParse(radius.text.trim());
+            if (outline) {
+              if (corners.length < 3) {
+                err('ارسم حدود المكتب: 3 نقط على الأقل');
+                return;
+              }
+              // the circle is kept as the fallback: the middle of the outline and a radius that holds all of it
+              center = polygonCenter(corners);
+              rm = coveringRadius(center, corners);
+            } else if (pick == null || rm == null || rm < 5 || rm > 5000) {
+              err('حدد المكان على الخريطة واكتب نصف القطر (من 5 لـ 5000 متر)');
+              return;
+            }
+            final res = await ApiService.post({
+              'action': 'save_office', if (o != null) 'id': o['id'], 'name': name.text.trim(),
+              'lat': center!.latitude, 'lng': center.longitude, 'radiusM': rm, if (o != null) 'active': active,
+              if (outline) 'polygon': [for (final c in corners) {'lat': c.latitude, 'lng': c.longitude}]
+              else if (saved != null) 'polygon': null,
+            });
             _snack(res);
             if (res['success'] == true && ctx.mounted) Navigator.pop(ctx);
           }),

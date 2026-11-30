@@ -145,6 +145,28 @@ const IN_MONTH = (col: string) => `${col} >= ($2::date::timestamp AT TIME ZONE '
 const VALID_UNIT = `u.contracted_at IS NOT NULL AND (u.status = 'contracted' OR (u.status = 'cancel_pending' AND u.previous_status = 'contracted'))`;
 const VALID_BROKERAGE = `b.status IN ('approved', 'collected') AND b.decided_at IS NOT NULL`;
 const TEAM = `SELECT e.id FROM employees e LEFT JOIN teams t ON t.id = e.team_id WHERE (t.manager_id = $1 OR e.sales_manager_id = $1) AND e.id <> $1`;
+/**
+ * Achievement of the monthly sales targets (lead_targets) for a set of people — `members` is SQL selecting their ids
+ * ($1 = the KPI's employee). Per target that was set (> 0): min(actual ÷ target, 1); the result is their average × 100,
+ * NULL when no target was set. The actuals are counted exactly like the sales dashboard (leads2.ts progress()).
+ * `only` limits it to some targets: c calls/actions, mt meetings, r reservations, d contracts, v contract value.
+ */
+export function targetPct(members: string, only: ('c' | 'mt' | 'r' | 'd' | 'v')[] = ['c', 'mt', 'r', 'd', 'v']) {
+  const keep = only.map((k) => `'${k}'`).join(', ');
+  return `WITH m AS (${members}),
+    t AS (SELECT COALESCE(sum(calls), 0) c, COALESCE(sum(meetings), 0) mt, COALESCE(sum(reservations), 0) r,
+                 COALESCE(sum(deals), 0) d, COALESCE(sum(deals_value), 0) v
+            FROM lead_targets WHERE employee_id IN (SELECT id FROM m) AND month = $2::date),
+    a AS (SELECT
+      (SELECT count(*) FROM lead_actions x WHERE x.by_id IN (SELECT id FROM m) AND x.parent_id IS NULL AND NOT x.auto AND ${IN_MONTH('x.created_at')}) c,
+      (SELECT count(*) FROM lead_actions x WHERE x.by_id IN (SELECT id FROM m) AND x.stage = 'meeting' AND ${IN_MONTH('x.created_at')}) mt,
+      (SELECT count(*) FROM ex_units u WHERE u.sales_id IN (SELECT id FROM m) AND u.status <> 'cancelled' AND ${IN_MONTH('u.created_at')}) r,
+      (SELECT count(*) FROM ex_units u WHERE u.sales_id IN (SELECT id FROM m) AND ${IN_MONTH('u.contracted_at')}) d,
+      (SELECT COALESCE(sum(u.unit_price), 0) FROM ex_units u WHERE u.sales_id IN (SELECT id FROM m) AND ${IN_MONTH('u.contracted_at')}) v),
+    p AS (SELECT x.k, x.act, x.tgt FROM a, t, LATERAL (VALUES ('c', a.c::numeric, t.c::numeric), ('mt', a.mt, t.mt), ('r', a.r, t.r),
+                                               ('d', a.d, t.d), ('v', a.v, t.v)) AS x(k, act, tgt))
+    SELECT round(avg(LEAST(act / tgt, 1)) * 100, 1) AS n FROM p WHERE tgt > 0 AND k IN (${keep})`;
+}
 export const KPI_CALCULATORS: Record<string, Calculator> = {
   lead_actions: { label: 'كل الإجراءات اليدوية على الليدز', formula: 'count(lead_actions) by the employee, not automatic, in the month',
     sql: `SELECT count(*)::int n FROM lead_actions WHERE by_id = $1 AND NOT auto AND ${IN_MONTH('created_at')}` },
@@ -181,6 +203,28 @@ export const KPI_CALCULATORS: Record<string, Calculator> = {
     formula: 'tasks assigned to the employee (not cancelled) due in the month and already due: done on or before due_at ÷ all × 100; none due = no value',
     sql: `SELECT CASE WHEN count(*) = 0 THEN NULL ELSE round(100.0 * count(*) FILTER (WHERE t.status = 'done' AND t.done_at <= t.due_at) / count(*), 1) END AS n
             FROM tasks t WHERE t.assigned_to = $1 AND t.status <> 'cancelled' AND t.due_at <= now() AND ${IN_MONTH('t.due_at')}` },
+  // 2026-11-30 (owner, in chat): «تحقيق التارجت» comes from the monthly targets of the sales dashboard (lead_targets:
+  // calls/actions, meetings, reservations, contracts, contract value) — not a fixed amount. Each target that was set
+  // counts, achievement capped at 100 % per target, then averaged; no target set = no value. The actuals are the
+  // dashboard's own (leads2.ts progress()). A manager's team target = the sum of his team members' targets
+  // (= the employee target × the team size), against the sum of their actuals.
+  sales_target_achievement: { label: 'تحقيق تارجت الشهر (من لوحة السيلز)',
+    formula: 'avg over the monthly lead_targets set (> 0) of min(actual ÷ target, 1) × 100 — actuals as the sales dashboard counts them',
+    sql: targetPct(`SELECT $1::uuid AS id`) },
+  team_sales_target_achievement: { label: 'تحقيق تارجت الفريق (مجموع تارجت أعضاء الفريق)',
+    formula: 'the same, with targets and actuals summed over the manager\'s team members (the manager excluded)',
+    sql: targetPct(TEAM) },
+  team_deals_target: { label: 'تعاقدات الفريق من تارجت التعاقدات',
+    formula: 'min(team contracts in the month ÷ sum of the team members\' monthly contract targets, 1) × 100; no target = no value',
+    sql: targetPct(TEAM, ['d']) },
+  qualified_to_opportunity: { label: 'العملاء المؤهلين اللي اتحولوا لفرص حقيقية',
+    formula: "of the leads of the manager and his team that became 'qualified' in the month: those that reached a meeting, a reservation or a deal ÷ all × 100; none = no value",
+    sql: `WITH m AS (SELECT $1::uuid AS id UNION ${TEAM}),
+          q AS (SELECT DISTINCT e.lead_id FROM lead_quality_events e JOIN leads l ON l.id = e.lead_id
+                 WHERE l.assigned_to IN (SELECT id FROM m) AND e.to_q = 'qualified' AND ${IN_MONTH('e.at')})
+          SELECT CASE WHEN count(*) = 0 THEN NULL ELSE round(100.0 * count(*) FILTER (WHERE EXISTS (
+                   SELECT 1 FROM lead_actions x WHERE x.lead_id = q.lead_id AND x.stage IN ('meeting', 'after_meeting', 'reservation', 'done_deal'))) / count(*), 1) END AS n
+            FROM q` },
   qualified_leads: { label: 'ليدز اتصنفت مؤهلة', formula: "count(distinct leads assigned to the employee whose quality became 'qualified' in the month)",
     sql: `SELECT count(DISTINCT e.lead_id)::int n FROM lead_quality_events e JOIN leads l ON l.id = e.lead_id
            WHERE l.assigned_to = $1 AND e.to_q = 'qualified' AND ${IN_MONTH('e.at')}` },

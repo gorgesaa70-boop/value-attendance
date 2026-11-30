@@ -50,7 +50,14 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
   String? _selectedEmployeeName;
   bool _isLoadingEmployees = true;
 
+  /// «إذن ساعات» is an hourly permission (one day, from / to time) — sent as hourly_permission, never as a full-day leave
+  static const hourlyPermission = 'إذن ساعات';
+  TimeOfDay? _fromTime;
+  TimeOfDay? _toTime;
+  bool get _isHourly => _leaveType == hourlyPermission;
+
   final List<String> _leaveTypes = [
+    hourlyPermission,
     'إجازة بدون راتب',
     'إجازة مرضية',
     'إجازة عادية',
@@ -58,6 +65,7 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
   ];
 
   final Map<String, IconData> _leaveTypeIcons = {
+    hourlyPermission: Icons.timer_outlined,
     'إجازة بدون راتب': Icons.money_off_rounded,
     'إجازة مرضية': Icons.medical_services_rounded,
     'إجازة عادية': Icons.beach_access_rounded,
@@ -65,6 +73,7 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
   };
 
   final Map<String, Color> _leaveTypeColors = {
+    hourlyPermission: Ar.info,
     'إجازة بدون راتب': Ar.grey,
     'إجازة مرضية': Ar.red,
     'إجازة عادية': Ar.green,
@@ -308,6 +317,10 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
 
                                       // زر اختيار فترة الإجازة
                                       _buildDateRangeButton(isDark, textColor, subduedTextColor, primaryColor),
+                                      if (_isHourly) ...[
+                                        const SizedBox(height: 16),
+                                        _buildTimeRow(isDark, textColor, subduedTextColor, primaryColor),
+                                      ],
 
                                       const SizedBox(height: 16),
 
@@ -954,6 +967,37 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
     );
   }
 
+  String _hhmm(TimeOfDay t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  /// «إذن ساعات»: from / to time on the chosen day
+  Widget _buildTimeRow(bool isDark, Color textColor, Color subduedTextColor, Color primaryColor) {
+    Widget pick(String label, TimeOfDay? v, ValueChanged<TimeOfDay> set) => Expanded(
+          child: GestureDetector(
+            onTap: () async {
+              final t = await showTimePicker(context: context, initialTime: v ?? TimeOfDay.now());
+              if (t != null && mounted) setState(() => set(t));
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              decoration: Glass.panel(isDark, r: 16),
+              child: Row(children: [
+                Icon(Icons.schedule_rounded, color: primaryColor, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(v == null ? label : '$label ${_hhmm(v)}',
+                      style: TextStyle(fontWeight: FontWeight.w700, color: v == null ? subduedTextColor : textColor)),
+                ),
+              ]),
+            ),
+          ),
+        );
+    return Row(children: [
+      pick('من الساعة', _fromTime, (t) => _fromTime = t),
+      const SizedBox(width: 10),
+      pick('إلى الساعة', _toTime, (t) => _toTime = t),
+    ]);
+  }
+
   Widget _buildDateRangeButton(bool isDark, Color textColor, Color subduedTextColor, Color primaryColor) {
     return GestureDetector(
       onTap: () => _openDateRangeSheet(isDark),
@@ -1558,6 +1602,21 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
       return;
     }
 
+    if (_isHourly) {
+      if (_fromTime == null || _toTime == null) {
+        _showErrorDialog('اختار وقت بداية ونهاية الإذن');
+        return;
+      }
+      if (_toTime!.hour * 60 + _toTime!.minute <= _fromTime!.hour * 60 + _fromTime!.minute) {
+        _showErrorDialog('وقت نهاية الإذن لازم يكون بعد وقت البداية');
+        return;
+      }
+      if (!DateUtils.isSameDay(_fromDate, _toDate)) {
+        _showErrorDialog('إذن الساعات بيكون في يوم واحد — اختار نفس اليوم');
+        return;
+      }
+    }
+
     if (_selectedEmployeeId == null) {
       _showErrorDialog('يرجى اختيار الموظف');
       return;
@@ -1581,6 +1640,8 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
         toDate: DateFormat('yyyy-MM-dd').format(_toDate!),
         reason: _reason,
         image: imageBase64,
+        fromTime: _isHourly ? _hhmm(_fromTime!) : null,
+        toTime: _isHourly ? _hhmm(_toTime!) : null,
       );
 
       if (!mounted) return;
@@ -1593,6 +1654,8 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
           _fromDate = null;
           _toDate = null;
           _leaveType = 'إجازة بدون راتب';
+          _fromTime = null;
+          _toTime = null;
           _reason = '';
           _selectedImage = null;
           _selectedEmployeeId = null;

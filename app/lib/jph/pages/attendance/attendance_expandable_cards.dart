@@ -12,6 +12,8 @@ class AttendanceExpandableCards extends StatefulWidget {
   final Function(String) onToggle;
   /// المدير / HR / المالك: edit the day's check-in / check-out times
   final void Function(Map<String, dynamic> day)? onEdit;
+  /// shown above the cards (e.g. the active filter)
+  final Widget? header;
 
   const AttendanceExpandableCards({
     super.key,
@@ -20,6 +22,7 @@ class AttendanceExpandableCards extends StatefulWidget {
     required this.expandedCards,
     required this.onToggle,
     this.onEdit,
+    this.header,
   });
 
   @override
@@ -59,7 +62,7 @@ class _AttendanceExpandableCardsState extends State<AttendanceExpandableCards> {
   @override
   Widget build(BuildContext context) {
     // a phone: one under the other; a computer: 2–4 per row by the width
-    return ResponsiveGrid(
+    final grid = ResponsiveGrid(
       minTileWidth: 340,
       maxCols: 4,
       spacing: 12,
@@ -68,13 +71,20 @@ class _AttendanceExpandableCardsState extends State<AttendanceExpandableCards> {
           AttendanceExpandableCard(
             dayData: day,
             isDark: widget.isDark,
-            isExpanded: widget.expandedCards[day['cardId'] ?? ''] ?? false,
-            onTap: () => widget.onToggle(day['cardId'] ?? ''),
+            isExpanded: widget.expandedCards[day['cardId'] ?? day['workDate'] ?? ''] ?? false,
+            onTap: () => widget.onToggle(day['cardId'] ?? day['workDate'] ?? ''),
             openMap: _openMap, // 🔥 تمرير الدالة للبطاقة
             onEdit: widget.onEdit == null ? null : () => widget.onEdit!(day),
           ),
       ],
     );
+    if (widget.header == null) return grid;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      widget.header!,
+      if (widget.days.isEmpty)
+        const Padding(padding: EdgeInsets.all(24), child: Text('مفيش أيام من النوع ده في الشهر ده', textAlign: TextAlign.center)),
+      grid,
+    ]);
   }
 }
 
@@ -116,7 +126,14 @@ class AttendanceExpandableCard extends StatelessWidget {
     if (attendanceStatus.contains('منصرف')) {
       statusColor = isDark ? Ar.green.shade300 : Ar.green.shade700;
       statusIcon = Icons.check_circle;
-    } else if (attendanceStatus.contains('اجازه') || attendanceStatus.contains('عطلة')) {
+    } else if (attendanceStatus.contains('متأخر بإذن')) {
+      statusColor = isDark ? Ar.info.shade300 : Ar.info.shade700;
+      statusIcon = Icons.verified_user_outlined;
+    } else if (attendanceStatus.contains('متأخر')) {
+      statusColor = isDark ? Ar.amber.shade300 : Ar.amber.shade800;
+      statusIcon = Icons.schedule_rounded;
+    } else if (attendanceStatus.contains('اجازه') || attendanceStatus.contains('إجازة') || attendanceStatus.contains('عطلة') ||
+        attendanceStatus.contains('مأمورية')) {
       statusColor = isDark ? Ar.amber.shade300 : Ar.amber.shade700;
       statusIcon = Icons.emoji_events;
     } else if (attendanceStatus.contains('غياب')) {
@@ -543,3 +560,24 @@ class AttendanceExpandableCard extends StatelessWidget {
     );
   }
 }
+
+/// the daily statuses a monthly box opens (work · unpaid · leave · sick · absent · late)
+bool dayMatches(String kind, String status) => switch (kind) {
+      'work' => const ['حاضر', 'متأخر', 'متأخر بإذن', 'بدون انصراف', 'منصرف'].contains(status),
+      'unpaid' => status == 'إجازة بدون راتب',
+      'leave' => status == 'إجازة' || status == 'مأمورية' || status.startsWith('عطلة رسمية'),
+      'sick' => status == 'إجازة مرضية',
+      'absent' => status == 'غياب',
+      'late' => status == 'متأخر' || status == 'متأخر بإذن',
+      _ => true,
+    };
+
+String dayFilterLabel(String kind) => switch (kind) {
+      'work' => 'أيام العمل',
+      'unpaid' => 'إجازات بدون راتب',
+      'leave' => 'الإجازات',
+      'sick' => 'الإجازات المرضية',
+      'absent' => 'أيام الغياب',
+      'late' => 'أيام التأخير',
+      _ => 'كل الأيام',
+    };

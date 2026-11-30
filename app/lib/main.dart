@@ -74,7 +74,8 @@ Future<void> main() async {
   // notifications / push start after the first screen is up (never delay opening the app)
   Future(() async {
     try {
-      await NotificationService().initialize();
+      // a tap on a phone notification opens what it is about (payload «type|entityId»)
+      await NotificationService().initialize(onNotificationTapCallback: (payload) => AlertCenter.instance.openPayload(payload));
       await Push.init();
     } catch (_) {}
   });

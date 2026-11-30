@@ -22,7 +22,7 @@ Future<void> pushBackgroundHandler(RemoteMessage m) async {
       id: '${m.data['id'] ?? m.messageId}'.hashCode & 0x7fffffff,
       title: '${m.data['title'] ?? 'تنبيه'}',
       body: '${m.data['body'] ?? ''}',
-      payload: '${m.data['type'] ?? ''}',
+      payload: '${m.data['type'] ?? ''}|${m.data['entityId'] ?? ''}',
     );
   } catch (_) {}
 }
@@ -33,6 +33,26 @@ class Push {
   static String? _token;
   static String? _sentFor; // "<token>|<session token>" already registered
   static void Function()? onMessage;
+  /// set by the running app: a tapped push opens what it is about (type, entityId). A tap that opened the app before
+  /// the app was ready waits in [_pending] until [onOpen] is set ([flushPending]).
+  static void Function(String type, String? entityId)? onOpen;
+  static Map<String, dynamic>? _pending;
+  static void _opened(Map<String, dynamic> d) {
+    final type = '${d['type'] ?? ''}';
+    if (type.isEmpty) return;
+    final h = onOpen;
+    if (h == null) {
+      _pending = d;
+    } else {
+      final id = '${d['entityId'] ?? ''}';
+      h(type, id.isEmpty ? null : id);
+    }
+  }
+  static void flushPending() {
+    final d = _pending;
+    _pending = null;
+    if (d != null) _opened(d);
+  }
 
   /// Pushes are reaching this device (the system shows them; no extra local notification needed).
   static bool get active => _ready && _sentFor != null;
@@ -54,7 +74,13 @@ class Push {
       m.onTokenRefresh.listen((t) { _token = t; _sentFor = null; });
       // app open: let the in-app alert center ring + show the dialog right away
       FirebaseMessaging.onMessage.listen((_) => onMessage?.call());
-      FirebaseMessaging.onMessageOpenedApp.listen((_) => onMessage?.call());
+      FirebaseMessaging.onMessageOpenedApp.listen((msg) {
+        onMessage?.call();
+        _opened(msg.data);
+      });
+      // the app was closed and this push's notification opened it
+      final first = await m.getInitialMessage();
+      if (first != null) _opened(first.data);
       _ready = true;
     } catch (_) {
       // no Google Play services / offline: polling alerts still work

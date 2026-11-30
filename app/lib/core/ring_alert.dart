@@ -54,7 +54,7 @@ class RingAlert {
   static const callCheckIn = 7100, callExit = 7001;
 
   /// the call screen a notification type opens: 'checkin' / 'exit', or null (a normal ringing alert)
-  static String? callKind(String? type) => switch (type) {
+  static String? callKind(String? payload) => switch (payload?.split('|').first) {
         'checkin_other_phone' || 'tracking_phone_off' => 'checkin',
         'unauthorized_exit_self' => 'exit',
         _ => null,

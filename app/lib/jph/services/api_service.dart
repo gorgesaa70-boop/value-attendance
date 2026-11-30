@@ -289,13 +289,23 @@ class JphRouter {
             'radiusM': p['radiusM'],
             if (p['active'] != null) 'active': p['active'],
           };
-          final id = (p['id'] ?? '').toString();
+          var id = (p['id'] ?? '').toString();
           if (id.isEmpty) {
-            await _api.post('/work-locations', body);
+            final r = await _api.post('/work-locations', body);
+            id = '${((r['location'] as Map?) ?? const {})['id'] ?? ''}';
           } else {
             await _api.patch('/work-locations/$id', body);
           }
-          return _ok({'message': 'تم حفظ موقع المكتب'});
+          // the office outline (owner / administrative officer only): a list of {lat,lng} = the outline, null = back
+          // to the circle; left out = unchanged. Sent on its own so a refused outline never loses the saved circle.
+          if (p.containsKey('polygon') && id.isNotEmpty) {
+            try {
+              await _api.patch('/work-locations/$id', {'polygon': p['polygon']});
+            } on ApiException catch (e) {
+              return _fail('اتحفظ مكان المكتب والدايرة، لكن حدود المكتب ماتحفظتش: ${_message(e)}');
+            }
+          }
+          return _ok({'message': p['polygon'] is List ? 'تم حفظ حدود المكتب ✅' : 'تم حفظ موقع المكتب'});
         case 'get_work_locations':
           final r = await _api.get('/work-locations');
           return _ok({
@@ -1061,7 +1071,8 @@ class JphRouter {
 
   // ------------------------------------------------------------------ leave
   static Map<String, dynamic> _leaveItem(Map<String, dynamic> r) {
-    final type = _leaveKeyToType[r['absence_type']] ?? 'إجازة';
+    final hourly = r['type'] == 'hourly_permission';
+    final type = hourly ? 'إذن ساعات' : (_leaveKeyToType[r['absence_type']] ?? 'إجازة');
     final status = _leaveStatus(_s(r['status'], 'pending'));
     return {
       'id': r['id'],
@@ -1069,13 +1080,17 @@ class JphRouter {
       'employeeId': _s(r['employee_code']),
       'employeeName': _s(r['employee_name']),
       'leaveType': type,
-      'fromDate': _date(r['start_date']),
-      'toDate': _date(r['end_date']),
-      'startDate': _date(r['start_date']),
-      'endDate': _date(r['end_date']),
-      'days': r['days_count'] ?? 0,
-      'daysCount': r['days_count'] ?? 0,
-      'reason': _s(r['reason'], 'لا يوجد سبب'),
+      'fromDate': _date(hourly ? r['day'] : r['start_date']),
+      'toDate': _date(hourly ? r['day'] : r['end_date']),
+      'startDate': _date(hourly ? r['day'] : r['start_date']),
+      'endDate': _date(hourly ? r['day'] : r['end_date']),
+      'days': hourly ? 0 : (r['days_count'] ?? 0),
+      'daysCount': hourly ? 0 : (r['days_count'] ?? 0),
+      if (hourly) 'fromTime': _s(r['from_time']).length >= 5 ? _s(r['from_time']).substring(0, 5) : _s(r['from_time']),
+      if (hourly) 'toTime': _s(r['to_time']).length >= 5 ? _s(r['to_time']).substring(0, 5) : _s(r['to_time']),
+      'reason': hourly
+          ? '${_s(r['from_time']).length >= 5 ? _s(r['from_time']).substring(0, 5) : ''} → ${_s(r['to_time']).length >= 5 ? _s(r['to_time']).substring(0, 5) : ''} • ${_s(r['reason'], '')}'
+          : _s(r['reason'], 'لا يوجد سبب'),
       'notes': r['status'] == 'pending_hr' ? 'وافق المدير — بانتظار الموارد البشرية' : (r['status'] == 'pending_manager' ? 'بانتظار المدير المباشر / المدير العام' : ''),
       'approvedBy': _s(r['approved_by_names'], ''),
       // approve / reject only for whoever may decide now (never the employee himself)
@@ -1089,10 +1104,15 @@ class JphRouter {
   }
 
   static Future<Map<String, dynamic>> _leaves({bool mineOnly = false, bool pendingOnly = false}) async {
-    final q = <String, String?>{'type': 'full_day_absence'};
-    if (mineOnly) q['scope'] = 'mine';
-    if (pendingOnly) q['awaitingMe'] = '1';
-    final rows = _list((await _api.get('/requests', q))['requests']).map(_leaveItem).toList();
+    final rows = <Map<String, dynamic>>[];
+    // full-day leaves and hourly permissions (each with its own type — a permission is never shown as a full day)
+    for (final type in const ['full_day_absence', 'hourly_permission']) {
+      final q = <String, String?>{'type': type};
+      if (mineOnly) q['scope'] = 'mine';
+      if (pendingOnly) q['awaitingMe'] = '1';
+      rows.addAll(_list((await _api.get('/requests', q))['requests']).map(_leaveItem));
+    }
+    rows.sort((a, b) => '${b['createdAt']}'.compareTo('${a['createdAt']}'));
     final st = {'pending': 0, 'approved': 0, 'rejected': 0, 'cancelled': 0};
     for (final r in rows) {
       final k = switch (r['status']) { 'مقبؤل' => 'approved', 'مرفوض' => 'rejected', 'ملغي' => 'cancelled', _ => 'pending' };
@@ -1104,6 +1124,20 @@ class JphRouter {
   static Future<Map<String, dynamic>> _submitLeave(Map<String, dynamic> p) async {
     final emp = await _id(p['employeeId'] ?? p['uid']);
     final reason = (p['reason'] ?? '').toString().trim();
+    // «إذن ساعات»: an hourly permission on one day (from / to time) — never recorded as a full-day leave
+    if (p['leaveType'] == 'إذن ساعات') {
+      if (p['fromTime'] == null || p['toTime'] == null) return _fail('اختار وقت بداية ونهاية الإذن');
+      final rq = await _api.postOrQueue('/requests', <String, dynamic>{
+        'type': 'hourly_permission',
+        'day': _date(p['fromDate']),
+        'fromTime': p['fromTime'],
+        'toTime': p['toTime'],
+        'reason': reason.length >= 3 ? reason : 'طلب إذن',
+        if (emp != JphBridge.myId) 'employeeId': emp,
+      }, label: 'طلب إذن');
+      if (rq['queued'] == true) return _ok({'message': 'الطلب اتحفظ على الموبايل 📴 وهيتبعت أول ما النت يرجع'});
+      return _ok({'message': emp == JphBridge.myId ? 'تم إرسال طلب الإذن ✅' : 'تمت إضافة الإذن للموظف ✅'});
+    }
     final body = <String, dynamic>{
       'type': 'full_day_absence',
       'startDate': _date(p['fromDate']),
@@ -1534,7 +1568,62 @@ class JphRouter {
         'lateMinutes': '${d['lateMinutes'] ?? 0}',
       };
     }).toList();
+    if (expanded) await _addCalendarDays(id, _date(p['from']), _date(p['to']), rows, days);
     return _ok({'days': days, 'count': days.length});
+  }
+
+  /// the label of a day with no attendance row (GET /attendance?month — the same calendar as the monthly report)
+  static String? calendarDayLabel(Map<String, dynamic> e) => switch ('${e['status']}') {
+        'approved_absence' => e['absenceType'] == 'sick' ? 'إجازة مرضية' : 'إجازة',
+        'unpaid_absence' => 'إجازة بدون راتب',
+        'mission' => 'مأمورية',
+        'holiday' => 'عطلة رسمية${e['holidayName'] != null ? ' — ${e['holidayName']}' : ''}',
+        'weekend' => 'إجازة أسبوعية',
+        'absent' => 'غياب',
+        _ => null, // future / before joining / settled: not a day of the report
+      };
+
+  /// a late arrival covered by an approved hourly permission (request or «إذن ساعات») that day
+  static bool lateWithPermission(Map<String, dynamic> day, Map<String, dynamic>? calendar) =>
+      day['isLate'] == true &&
+      (((calendar?['hourlyPermissionMinutes'] as num?) ?? 0) > 0 || _list(day['outings']).any((o) => o['kind'] != 'visit'));
+
+  /// the daily report shows EVERY day of the range: leave, absence, holidays and weekly rest too (not only the days
+  /// with attendance), and a late arrival with a permission as «متأخر بإذن»
+  static Future<void> _addCalendarDays(String id, String from, String to, List<Map<String, dynamic>> rows, List<Map<String, dynamic>> days) async {
+    final start = DateTime.tryParse(from), end = DateTime.tryParse(to);
+    if (start == null || end == null || end.isBefore(start)) return;
+    final cal = <String, Map<String, dynamic>>{};
+    for (var m = DateTime(start.year, start.month); !m.isAfter(DateTime(end.year, end.month)); m = DateTime(m.year, m.month + 1)) {
+      try {
+        final r = await _api.get('/attendance', {'employeeId': id, 'month': '${m.year}-${_two(m.month)}'});
+        for (final e in _list(r['days'])) {
+          cal['${e['date']}'] = e;
+        }
+      } catch (_) {
+        return; // the calendar is extra information: the attendance days are still shown
+      }
+    }
+    final attended = <String>{};
+    for (var i = 0; i < rows.length; i++) {
+      final date = _date(rows[i]['workDate']);
+      attended.add(date);
+      if (lateWithPermission(rows[i], cal[date])) days[i]['status'] = 'متأخر بإذن';
+    }
+    for (final e in cal.values) {
+      final date = '${e['date']}';
+      if (attended.contains(date) || date.compareTo(from) < 0 || date.compareTo(to) > 0) continue;
+      final label = calendarDayLabel(e);
+      if (label == null) continue;
+      days.add({
+        'date': date, 'workDate': date, 'status': label, 'startTime': '--', 'endTime': '--', 'startImage': '--', 'endImage': '--',
+        'startLocation': '--', 'endLocation': '--', 'workHours': '--', 'lateTime': '--', 'projectName': '--', 'projectId': '--',
+        'breakStart': '--', 'breakEnd': '--', 'scheduleStart': '--', 'scheduleEnd': '--', 'outings': const [],
+        'startForemanName': '--', 'startForemanId': '--', 'endForemanName': '--', 'endForemanId': '--',
+        'startCeoConfirm': '--', 'endCeoConfirm': '--', 'correctedBy': '', 'lateMinutes': '0', 'noAttendance': true,
+      });
+    }
+    days.sort((a, b) => '${b['workDate']}'.compareTo('${a['workDate']}'));
   }
 
   static Future<Map<String, dynamic>> _monthlyReport(Map<String, dynamic> p) async {

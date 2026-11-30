@@ -95,8 +95,12 @@ class LeaveRequestApi {
     required String toDate,
     required String reason,
     String? image,
+    String? fromTime,
+    String? toTime,
   }) async {
     final data = {
+      if (fromTime != null) "fromTime": fromTime,
+      if (toTime != null) "toTime": toTime,
       "action": "submitLeaveRequestByManager",
       "uid": uid, // المدير
       "employeeId": employeeId, // الموظف
