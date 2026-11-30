@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show visibleForTesting, defaultTargetPlatform, TargetPlatform, kIsWeb;
+import 'dart:convert' show base64Encode;
 import 'package:geolocator/geolocator.dart';
 import '../../core/api.dart';
 import '../../core/platform_info.dart';

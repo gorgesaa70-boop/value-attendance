@@ -163,7 +163,7 @@ class _KpiPeriodsPageState extends State<KpiPeriodsPage> {
             Text(closed ? 'مقفول' : 'مفتوح', style: TextStyle(fontWeight: FontWeight.w700, color: closed ? Ar.red : Ar.green)),
           ]),
           if (closed && p?['closed_by_name'] != null)
-            Padding(padding: const EdgeInsets.only(top: 4), child: Text('اتقفل بواسطة ${p!['closed_by_name']} — ${_when(p!['closed_at'])}', style: sub)),
+            Padding(padding: const EdgeInsets.only(top: 4), child: Text('اتقفل بواسطة ${p!['closed_by_name']} — ${_when(p['closed_at'])}', style: sub)),
           for (final h in history)
             Text('${h['action'] == 'close' ? 'قفل' : 'فتح'} • ${h['by'] ?? '—'} • ${_when(h['at'])}${h['reason'] != null ? ' • ${h['reason']}' : ''}', style: sub),
           if (_canManage)
