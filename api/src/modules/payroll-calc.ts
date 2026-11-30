@@ -151,6 +151,9 @@ export function buildPayroll(data: PayrollData, period: string, now: string, rul
   const minuteWage = dayWage === null ? null : dayWage / shiftMin;
 
   let lateMin = 0, earlyMin = 0, lateDays = 0, earlyDays = 0, lateAmt = 0, earlyAmt = 0;
+  // each late day that is deducted: its minutes (after the permission and the grace) and its amount — the daily report
+  // shows it on the day, and the «خصم التأخير» box opens exactly these days
+  const lateByDay: { date: string; minutes: number; amount: number }[] = [];
   for (const d of days) {
     const a = attBy.get(d.date);
     if (!a || !d.attendance) continue;
@@ -168,16 +171,16 @@ export function buildPayroll(data: PayrollData, period: string, now: string, rul
     const late = lateRaw - useLate, early = earlyRaw - useEarly;
     if (rules.mode === 'per_minute') {
       const l = Math.max(0, late - a.late_grace_minutes), e = Math.max(0, early - a.early_grace_minutes);
-      if (l) { lateDays++; lateMin += l; }
+      if (l) { lateDays++; lateMin += l; lateByDay.push({ date: d.date, minutes: l, amount: minuteWage === null ? 0 : l * minuteWage }); }
       if (e) { earlyDays++; earlyMin += e; }
     } else if (rules.mode === 'hourly') {
       const la = hourlyLateAmount(rules, late, minuteWage);
-      if (la) { lateDays++; lateMin += late; lateAmt += la; }
+      if (la) { lateDays++; lateMin += late; lateAmt += la; lateByDay.push({ date: d.date, minutes: late, amount: la }); }
       const ea = hourlyLateAmount(rules, early, minuteWage);
       if (ea) { earlyDays++; earlyMin += early; earlyAmt += ea; }
     } else {
       const la = tierAmount(rules.lateTiers, late), ea = tierAmount(rules.earlyTiers, early);
-      if (la) { lateDays++; lateMin += late; lateAmt += la; }
+      if (la) { lateDays++; lateMin += late; lateAmt += la; lateByDay.push({ date: d.date, minutes: late, amount: la }); }
       if (ea) { earlyDays++; earlyMin += early; earlyAmt += ea; }
     }
   }
@@ -221,7 +224,9 @@ export function buildPayroll(data: PayrollData, period: string, now: string, rul
     rules: { auto: rules.auto, mode: rules.mode, dayDivisor: rules.dayDivisor, absencePenaltyDays: rules.absencePenaltyDays,
       lateFixedAfterMinutes: rules.lateFixedAfterMinutes, lateFixedAmount: rules.lateFixedAmount, lateHourAmount: rules.lateHourAmount,
       earlyDeduction: rules.earlyDeduction },
-    late: { days: lateDays, minutes: lateMin, amount: auto ? r2(lateAmt) : 0 },
+    late: { days: lateDays, minutes: lateMin, amount: auto ? r2(lateAmt) : 0,
+      // the deducted late days (none when the automatic deductions are off for him / the company)
+      byDay: auto ? lateByDay.filter((x) => x.amount > 0).map((x) => ({ ...x, amount: r2(x.amount) })) : [] },
     early: { days: earlyDays, minutes: earlyMin, amount: auto ? r2(earlyAmt) : 0 },
     absence: { days: absentDays, amount: auto ? r2(absenceAmt) : 0 },
     unauthorizedExit: { incidents: data.exits?.count ?? 0, amount: auto ? r2(exitAmt) : 0 },
