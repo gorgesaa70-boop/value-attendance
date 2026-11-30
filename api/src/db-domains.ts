@@ -5,7 +5,11 @@
  *   crm        → valunivo-crm-eu        : leads, campaigns, deals, tasks, marketing companies, partner portal, Meta
  *   finance    → valunivo-finance-eu    : cash, expenses, payroll, advances, commissions, owners, fiscal year — AND the
  *                                          real-estate money tables (sales, installments, payments, shares), so every
- *                                          money operation commits inside one database
+ *                                          money operation commits inside one database. 2026-11-30 (phase 1): also the
+ *                                          two SALE records — ex_units (an exclusive project's unit sale: client,
+ *                                          price, deposit, payment plan, contract, commission) and brokerage_deals (a
+ *                                          brokerage deal and its commission) — for the same reason; the inventory
+ *                                          (ex_inventory) and the listings stay in realestate
  *   realestate → valunivo-realestate-eu : developers, projects, units, inventory, brokerage listings and deals, images
  * Every table of every migration must be listed here: test/db-domains.test.ts fails on a table without a domain.
  */
@@ -24,14 +28,14 @@ const LIST: Record<Domain, string> = {
     custody_assets custody_items employee_salaries expense_categories expense_group_categories expense_groups
     fixed_expenses fy_closings fy_issues fy_opening_balances fy_reconciliations fy_review_items payouts
     payroll_batch_lines payroll_batches salary_adjustments
-    unit_sales sale_installments ex_installments ex_payments ex_commission_transfers brokerage_shares`,
+    unit_sales sale_installments ex_installments ex_payments ex_commission_transfers brokerage_shares ex_units brokerage_deals`,
   crm: `leads lead_actions lead_attachments lead_campaign_owners lead_campaigns lead_cancel_reasons lead_channels lead_checkins
     lead_exports lead_logs lead_quality_events lead_referrals lead_requests lead_routes lead_stages lead_targets
     lead_templates lead_whatsapp deals tasks marketing_companies marketing_company_files meta_data_deletion_requests
     meta_insights_daily meta_pages meta_seen_campaigns integrations partner_email_otps partner_notifications
     partner_sessions`,
-  realestate: `brokerage_deals brokerage_listing_photos brokerage_listings developers developer_images ex_inventory
-    ex_unit_files ex_units project_images partner_projects partner_units commission_projects`,
+  realestate: `brokerage_listing_photos brokerage_listings developers developer_images ex_inventory
+    ex_unit_files project_images partner_projects partner_units commission_projects`,
 };
 
 /**

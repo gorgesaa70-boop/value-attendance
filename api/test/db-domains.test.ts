@@ -19,14 +19,16 @@ test('every table of every migration belongs to exactly one domain (or to every 
     const homeless = tables.filter((t: string) => !TABLE_DOMAIN.has(t) && !(IN_EVERY_DATABASE as readonly string[]).includes(t));
     assert.deepEqual(homeless, [], 'add each new table to src/db-domains.ts');
     const count = (d: string) => tables.filter((t: string) => TABLE_DOMAIN.get(t) === d).length;
-    assert.deepEqual(Object.fromEntries(DOMAINS.map((d) => [d, count(d)])), { core: 43, crm: 30, finance: 35, realestate: 12 });
+    assert.deepEqual(Object.fromEntries(DOMAINS.map((d) => [d, count(d)])), { core: 43, crm: 30, finance: 37, realestate: 10 });
   } finally { await h.close(); }
 });
 
 test('the real-estate money tables live in finance (one database per money operation)', () => {
   for (const t of ['unit_sales', 'sale_installments', 'ex_installments', 'ex_payments', 'ex_commission_transfers', 'brokerage_shares', 'cash_receipts', 'cash_expenses'])
     assert.equal(TABLE_DOMAIN.get(t), 'finance', t);
-  for (const t of ['ex_units', 'brokerage_deals', 'developers', 'commission_projects']) assert.equal(TABLE_DOMAIN.get(t), 'realestate', t);
+  // the two sale records go with their money (phase 1): an exclusive unit's sale and a brokerage deal
+  for (const t of ['ex_units', 'brokerage_deals']) assert.equal(TABLE_DOMAIN.get(t), 'finance', t);
+  for (const t of ['developers', 'commission_projects', 'ex_inventory', 'brokerage_listings']) assert.equal(TABLE_DOMAIN.get(t), 'realestate', t);
 });
 
 test('single-database build: every domain uses DATABASE_URL whatever the domain variables say', () => {

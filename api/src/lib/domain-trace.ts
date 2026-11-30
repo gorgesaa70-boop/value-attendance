@@ -34,7 +34,7 @@ export function traceDb(db: Db, file: string): Db {
   let outbox: Promise<boolean> | null = null;
   const hasOutbox = () => (outbox ??= db.query<{ ok: boolean }>(`SELECT to_regclass('public.outbox') IS NOT NULL AS ok`).then((r) => r.rows[0].ok));
   const deliver = async (q: Q, n: any) => (await import('../modules/notify.ts')).notify(q, n);
-  return {
+  const self: Db = {
     async query(t, v) {
       const r = route(t); const where = caller();
       if (r.domains.length > 1) write({ kind: 'refused-stmt', where, domains: r.domains, sql: t.replace(/\s+/g, ' ').slice(0, 200) });
@@ -44,7 +44,7 @@ export function traceDb(db: Db, file: string): Db {
       const seen: string[] = []; const where = caller();
       let dom: string | null = null; let wrote = false; let refused: string | null = null; let at = ''; let emitted = false;
       const emulate = await hasOutbox();
-      const out = await db.tx(async (q: Q) => fn(((x: Q) => (emulate ? markSplit(x, { domain: () => dom as any }) : x))({ query: (t: string, v?: unknown[]) => {
+      const out = await db.tx(async (q: Q) => fn(((x: Q) => (emulate ? markSplit(x, { domain: () => dom as any, side: () => self }) : x))({ query: (t: string, v?: unknown[]) => {
         if (WRITES_OUTBOX.test(t)) emitted = true;
         seen.push(...tablesOf(t));
         const r = route(t);
@@ -68,4 +68,5 @@ export function traceDb(db: Db, file: string): Db {
     },
     end: () => db.end(),
   };
+  return self;
 }

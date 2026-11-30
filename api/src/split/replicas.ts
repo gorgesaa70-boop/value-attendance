@@ -2,13 +2,15 @@ import type { Domain } from '../db-domains.ts';
 
 /**
  * Read-only copies kept in every database, synced from the owner database through the outbox:
- *   identity from core (employees, teams, roles, permissions, settings) and the project / unit catalogue from
- *   realestate (commission_projects, developers, ex_units, brokerage_deals) — read everywhere, written only by the owner.
+ *   identity from core (employees, teams, roles, permissions, settings), the project catalogue from realestate
+ *   (commission_projects, developers) and the two sale records from finance (ex_units, brokerage_deals — read on the
+ *   leads, projects and listings screens) — read everywhere, written only by the owner.
  */
 export const REPLICA_OWNER: ReadonlyMap<string, Domain> = new Map<string, Domain>([
   ...['employees', 'teams', 'departments', 'roles', 'permissions', 'role_permissions', 'employee_permissions', 'company_settings']
     .map((t) => [t, 'core'] as [string, Domain]),
-  ...['commission_projects', 'developers', 'ex_units', 'brokerage_deals'].map((t) => [t, 'realestate'] as [string, Domain]),
+  ...['commission_projects', 'developers'].map((t) => [t, 'realestate'] as [string, Domain]),
+  ...['ex_units', 'brokerage_deals'].map((t) => [t, 'finance'] as [string, Domain]),
 ]);
 export const REPLICATED = new Set(REPLICA_OWNER.keys());
 export const PER_DATABASE = new Set(['audit_log', 'schema_migrations', 'archived_rows', 'archive_restores', 'outbox',

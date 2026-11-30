@@ -83,8 +83,8 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
     if (r.domains.length > 1) throw new CrossDatabaseError(r.domains, sql);
     return r.domains[0] ?? current ?? 'core';
   };
-  return markSplit({
-    query: async (t, v) => {
+  const router: Db = markSplit({
+    query: async (t: string, v?: unknown[]) => {
       await ready();
       const d = pick(t); const out = await dbs.of(d).query(t, v);
       if (emits(t, route(t))) await afterCommit(d);
@@ -119,7 +119,7 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
           if (emits(t, r)) emitted = true;
           return open!.q.query(t, v);
         },
-      } as Q, { domain: () => domain });
+      } as Q, { domain: () => domain, side: (): Q => router });
       let committed: Domain | null = null;
       try {
         const out = await fn(q);
@@ -132,5 +132,6 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
       }
     },
     end: () => dbs.end(),
-  } as Db, { domain: () => null });
+  } as Db, { domain: () => null, side: (): Q => router });
+  return router;
 }

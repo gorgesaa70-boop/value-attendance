@@ -9,6 +9,8 @@
 --                         kind 'replica' : rows of a replicated table changed here (the capture trigger writes it)
 --                         kind 'notify'  : a notification for the core database (notify() in a crm / finance /
 --                                          realestate transaction)
+--                         kind 'command' : a follow-up write another database owns (e.g. a lead marked won when its
+--                                          unit's contract is approved in finance) — api/src/split/commands.ts
 --                       pending = the databases that have not received it yet; delivered_at once nobody is left.
 --   * inbox_processed — in the RECEIVING database: one row per (source database, outbox id) applied, written in the
 --                       same transaction as the apply → an event is applied exactly once even if the relay is
@@ -25,7 +27,7 @@ CREATE TABLE IF NOT EXISTS split_identity (
 
 CREATE TABLE IF NOT EXISTS outbox (
   id            bigserial PRIMARY KEY,
-  kind          text NOT NULL CHECK (kind IN ('replica', 'notify')),
+  kind          text NOT NULL CHECK (kind IN ('replica', 'notify', 'command')),
   payload       jsonb NOT NULL,
   pending       text[] NOT NULL,
   attempts      integer NOT NULL DEFAULT 0,

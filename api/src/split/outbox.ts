@@ -24,8 +24,24 @@ import { REPLICA_OWNER } from './replicas.ts';
 
 /** marks a Q handed out by the split router: which database its transaction is on (null: nothing pinned yet) */
 export const SPLIT_Q = Symbol.for('valunivo.split-q');
-export interface SplitMark { domain(): Domain | null }
+export interface SplitMark {
+  domain(): Domain | null;
+  /** the router outside this transaction: reads of another database (names, logos, counts — never a write) */
+  side(): Q;
+}
 export function splitMark(q: Q): SplitMark | undefined { return (q as unknown as Record<symbol, SplitMark | undefined>)[SPLIT_Q]; }
+
+/**
+ * A READ of another database's tables from inside a transaction (split mode: outside the transaction, on that
+ * database; single database: in the transaction, as before). Only for what the transaction shows or checks and never
+ * writes back from — display names, a logo's date, a total for a screen. A write here is refused.
+ */
+export async function sideRead<R = any>(q: Q, sql: string, values?: unknown[]): Promise<{ rows: R[]; rowCount: number | null }> {
+  if (/^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i.test(sql) || /\bfor\s+(update|share|no\s+key)/i.test(sql))
+    throw new Error('sideRead is for reads only');
+  const m = splitMark(q);
+  return m ? m.side().query<R>(sql, values) : q.query<R>(sql, values);
+}
 export function markSplit<T extends Q>(q: T, mark: SplitMark): T {
   Object.defineProperty(q, SPLIT_Q, { value: mark, enumerable: false });
   return q;
@@ -46,7 +62,7 @@ export const REPLICA_ORDER = ['departments', 'roles', 'permissions', 'teams', 'e
   'company_settings', 'developers', 'commission_projects', 'ex_units', 'brokerage_deals'];
 for (const t of REPLICA_OWNER.keys()) if (!REPLICA_ORDER.includes(t)) throw new Error(`outbox: replica ${t} has no apply order`);
 
-interface Event { id: number; kind: 'replica' | 'notify'; payload: any; pending: Domain[] }
+interface Event { id: number; kind: 'replica' | 'notify' | 'command'; payload: any; pending: Domain[] }
 
 const ident = (s: string) => '"' + s.replace(/"/g, '""') + '"';
 
@@ -134,6 +150,12 @@ async function applyBatch(dbs: Dbs, source: Domain, target: Domain, events: Even
     const tables = REPLICA_ORDER.filter((x) => byTable.has(x));
     for (const table of tables) { const b = byTable.get(table)!; await applyReplica(dbs, table, b.all ? 'all' : b.keys, target, t, 'upsert'); }
     for (const table of [...tables].reverse()) { const b = byTable.get(table)!; await applyReplica(dbs, table, b.all ? 'all' : b.keys, target, t, 'delete'); }
+    // follow-up writes this database owns, in the order they were made
+    const fresh2 = fresh.filter((x) => x.kind === 'command');
+    if (fresh2.length) {
+      const { runCommand } = await import('./commands.ts');
+      for (const e of fresh2) await runCommand(t, target, e.payload);
+    }
     for (const e of fresh.filter((x) => x.kind === 'notify')) {
       if (target !== 'core') throw new Error(`notify event addressed to ${target}`);
       await deliverNotify(t, e.payload as NotifyEvent);
