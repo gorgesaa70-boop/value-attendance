@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'office_geofence.dart';
+import 'office_wifi.dart';
 import 'ring_alert.dart';
 import 'token_store.dart';
 
@@ -117,6 +118,7 @@ class _Worker {
   bool _done = false;
   bool _urgent = false;
   DateTime? _recheckAt;
+  ({String bssid, String? ssid})? _wifi;
 
   static const _queueKey = 'bg_ping_queue';
 
@@ -166,6 +168,7 @@ class _Worker {
     if (p.getBool('bg_tracking_on') != true || token == null || token.isEmpty) return finish();
     api.token = token;
     final rangBefore = p.getBool('bg_ringed_outside') == true;
+    _wifi = await OfficeWifi.current();
     final outside = await _checkOffice(p, pos);
     if (_done) return; // switched off for this employee: stopped, nothing sent
     // the phone rang just now: tell the server at once (it alerts the managers), not at the next interval
@@ -180,7 +183,8 @@ class _Worker {
     _recheckAt = null;
     _lastSent = DateTime.now();
     await _flush(p);
-    final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true};
+    final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
+      if (_wifi != null) 'wifiBssid': _wifi!.bssid};
     try {
       final r = await api.post('/tracking/ping', body);
       if (r['recheckSeconds'] is num) _recheckAt = DateTime.now().add(Duration(seconds: (r['recheckSeconds'] as num).toInt()));
@@ -252,7 +256,10 @@ class _Worker {
         ? null
         : (lat: lastLat, lng: lastLng, at: DateTime.fromMillisecondsSinceEpoch(lastAt));
     final now = DateTime.now();
-    final ev = exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now);
+    // connected to the office Wi-Fi: in the office, whatever the GPS says indoors (a fake location never counts)
+    final ev = !pos.isMocked && OfficeWifi.onOffice(_wifi?.bssid, offices)
+        ? Evidence.inside
+        : exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now);
     if (ev != Evidence.none) {
       await p.setDouble('bg_trusted_lat', pos.latitude);
       await p.setDouble('bg_trusted_lng', pos.longitude);

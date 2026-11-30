@@ -15,6 +15,7 @@
  * Before 099 is installed every column read here is missing: the policy falls back to today's values and the punch
  * works exactly as before (the evidence row simply has no location_check).
  */
+import { officeByWifi } from '../lib/office-wifi.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, invalid, type ErrorCode } from '../http/errors.ts';
 import { num } from '../http/validate.ts';
@@ -56,10 +57,12 @@ export async function locationPolicy(q: Q): Promise<LocationPolicy & { installed
 }
 
 /** the active offices, each with its outline when one was saved (and 099 is installed), else its circle */
-export async function activeOffices(q: Q): Promise<(Office & { id: string; name: string })[]> {
-  const poly = await one(q, `SELECT 1 AS ok FROM information_schema.columns
-                              WHERE table_schema = current_schema() AND table_name = 'work_locations' AND column_name = 'polygon'`);
-  return (await q.query(`SELECT id, name, lat, lng, radius_m${poly ? ', polygon' : ', NULL::jsonb AS polygon'} FROM work_locations WHERE active`)).rows;
+export async function activeOffices(q: Q): Promise<(Office & { id: string; name: string; wifi_networks?: { bssid: string; ssid: string | null }[] })[]> {
+  const cols = new Set((await q.query(`SELECT column_name FROM information_schema.columns
+                              WHERE table_schema = current_schema() AND table_name = 'work_locations' AND column_name IN ('polygon', 'wifi_networks')`)).rows
+    .map((r) => r.column_name));
+  return (await q.query(`SELECT id, name, lat, lng, radius_m${cols.has('polygon') ? ', polygon' : ', NULL::jsonb AS polygon'}
+                              ${cols.has('wifi_networks') ? ', wifi_networks' : ", '[]'::jsonb AS wifi_networks"} FROM work_locations WHERE active`)).rows;
 }
 
 const timeOrNull = (v: unknown): Date | null => {
@@ -147,6 +150,8 @@ export interface LocationCheck {
   mock: 'mocked' | 'clean' | 'unavailable' | 'not_reported';
   /** how the phone got the fix (locationSchema 3), and the speed from the previous known place */
   samples: number | null; spreadM: number | null; stable: boolean | null; approximate: boolean; frozen: boolean; jumpKmh: number | null;
+  /** connected to this office's Wi-Fi at the punch (103) */
+  wifiOffice?: string | null;
   policy: { maxAccuracyM: number; boundaryToleranceM: number; maxAgeSeconds: number; maxClockSkewSeconds: number; maxNetworkDelaySeconds: number; requireFixTime: boolean };
 }
 
@@ -164,6 +169,7 @@ export function locationFlags(c: LocationCheck | null): string[] {
   if (c.mock === 'not_reported' || c.mock === 'unavailable') f.push('mock_unknown');
   if (c.legacy !== c.strict) f.push('strict_differs');
   if (c.stable === false) f.push('location_unstable');
+  if (c.wifiOffice) f.push('office_wifi');
   if (c.approximate) f.push('location_approximate');
   if (c.frozen) f.push('location_frozen');
   if (c.jumpKmh !== null && c.jumpKmh > IMPOSSIBLE_KMH) f.push('impossible_jump');
@@ -262,6 +268,10 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   const policy = await locationPolicy(q);
   const reading = readingOf(body);
   const prev = reading && opts.employeeId && policy.installed ? await previousPoint(q, opts.employeeId, opts.now) : null;
+  // connected to an office's Wi-Fi (103): recorded on the evidence; at check-in it stands in for a GPS fix that is
+  // too weak / on the edge / bounced outside indoors — never for a fake, stale, approximate or suspicious one
+  const wifiOffice = await officeByWifi(q, body.wifiBssid);
+  const withWifi = (c: LocationCheck | null) => (c && wifiOffice ? { ...c, wifiOffice: wifiOffice.name } : c);
   if (!opts.enforce && offices.length && policy.installed && policy.mode === 'enforce') {
     // check-out under «enforce»: a valid, fresh GPS reading is required (never the office itself)
     if (lat === undefined || lng === undefined || acc === undefined) {
@@ -269,17 +279,19 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
     }
     const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, 'evidence', prev);
     if (refusal) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = check; throw refusal; }
-    return { ...notRequired, check };
+    return { ...notRequired, check: withWifi(check) };
   }
   if (!offices.length || !opts.enforce) {
     // never blocks: the reading (if any) is still judged and recorded
     const check = reading && offices.length ? judgeReading(reading, offices, policy, opts.now, opts.step, false, prev).check : null;
-    return { ...notRequired, check: policy.installed ? check : null };
+    return { ...notRequired, check: policy.installed ? withWifi(check) : null };
   }
   if (lat === undefined || lng === undefined || acc === undefined) throw invalid('لازم الموقع عشان تسجّل الحضور — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
   const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, true, prev);
-  if (refusal) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = policy.installed ? check : undefined; throw refusal; }
-  return { status: 'inside' as const, lat, lng, acc, check: policy.installed ? check : null };
+  const wifiCovers = refusal && wifiOffice && ['outside_office', 'location_uncertain', 'accuracy_insufficient']
+    .includes(String((refusal as AppError & { details?: { reason?: string } }).details?.reason ?? ''));
+  if (refusal && !wifiCovers) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = policy.installed ? check : undefined; throw refusal; }
+  return { status: 'inside' as const, lat, lng, acc, check: policy.installed ? withWifi(check) : null };
 }
 
 /** the outline an office row carries (for the settings screen and the phone) — null = circle */

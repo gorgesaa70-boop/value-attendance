@@ -93,7 +93,8 @@ async function phoneLocationPolicy(q: Q, gpsRequired: boolean) {
   const [pol, offices] = await Promise.all([locationPolicy(q), activeOffices(q)]);
   return { mode: pol.mode, maxAccuracyM: pol.installed ? pol.maxAccuracyM : 50, boundaryToleranceM: pol.boundaryToleranceM,
     maxAgeSeconds: pol.maxAgeSeconds, gpsRequired,
-    offices: offices.map((l) => ({ id: l.id, name: l.name, lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l) })) };
+    offices: offices.map((l) => ({ id: l.id, name: l.name, lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),
+      wifi: (l.wifi_networks ?? []).map((w) => w.bssid) })) };
 }
 
 export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean; step?: string; now?: Date; employeeId?: string } = {}) {

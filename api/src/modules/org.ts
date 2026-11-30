@@ -8,6 +8,7 @@ import { assertDelegable, assertNoLockout, assertNotOwnProfile } from '../auth/p
 import { isRegistered } from '../lib/permission-registry.ts';
 import { validateExitTiers } from '../lib/attendance-policy.ts';
 import { validatePolygon } from '../lib/geo.ts';
+import { validateWifi } from '../lib/office-wifi.ts';
 
 function dayDivisor(b: Record<string, unknown>) {
   if (b.dayDivisor === undefined) return undefined;
@@ -222,6 +223,15 @@ export const orgModule: Module = (r, { db }) => {
         polygon = { set: true, value: v.vertices };
       }
     }
+    // the office Wi-Fi (103): the access points that put a connected phone in this office — the same two roles
+    let wifi: { bssid: string; ssid: string | null }[] | null = null;
+    if (b.wifi !== undefined) {
+      if (!('wifi_networks' in before)) throw new AppError('unprocessable', 'The office Wi-Fi needs migration 103', { reason: 'not_installed' });
+      await requireOwnerOrAdminOfficer(db, a);
+      const v = validateWifi(b.wifi);
+      if (!v.ok) throw invalid(v.error, { field: 'wifi' });
+      wifi = v.list;
+    }
     let l = await one(db, `UPDATE work_locations SET name=$2, lat=$3, lng=$4, radius_m=$5, active=$6 WHERE id = $1 RETURNING *`, [
       before.id, str(b, 'name', { optional: true, min: 2, max: 80 }) ?? before.name,
       num(b, 'lat', { optional: true, min: -90, max: 90 }) ?? before.lat, num(b, 'lng', { optional: true, min: -180, max: 180 }) ?? before.lng,
@@ -230,6 +240,7 @@ export const orgModule: Module = (r, { db }) => {
       l = await one(db, `UPDATE work_locations SET polygon = $2::jsonb, polygon_updated_at = now(), polygon_updated_by = $3 WHERE id = $1 RETURNING *`,
         [l.id, polygon.value === null ? null : JSON.stringify(polygon.value), a.id]);
     }
+    if (wifi) l = await one(db, `UPDATE work_locations SET wifi_networks = $2::jsonb WHERE id = $1 RETURNING *`, [l.id, JSON.stringify(wifi)]);
     await audit(db, a.id, 'location.update', 'work_location', l.id, before, l);
     return ok({ location: l });
   });
