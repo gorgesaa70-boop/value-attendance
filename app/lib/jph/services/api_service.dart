@@ -1615,7 +1615,16 @@ class JphRouter {
     final start = DateTime.tryParse(from), end = DateTime.tryParse(to);
     if (start == null || end == null || end.isBefore(start)) return;
     final cal = <String, Map<String, dynamic>>{};
+    // the late days that were deducted, and how much (the payroll's own calculation; only for whoever may read it)
+    final deducted = <String, num>{};
     for (var m = DateTime(start.year, start.month); !m.isAfter(DateTime(end.year, end.month)); m = DateTime(m.year, m.month + 1)) {
+      try {
+        final pay = (await _api.get('/payroll/employee/$id', {'month': '${m.year}-${_two(m.month)}'}))['payroll'] as Map?;
+        for (final x in _list((pay?['late'] as Map?)?['byDay'])) {
+          final a = (x['amount'] as num?) ?? 0;
+          if (a > 0) deducted['${x['date']}'] = a;
+        }
+      } catch (_) {/* no salary rights: the days show without amounts */}
       try {
         final r = await _api.get('/attendance', {'employeeId': id, 'month': '${m.year}-${_two(m.month)}'});
         for (final e in _list(r['days'])) {
@@ -1630,6 +1639,7 @@ class JphRouter {
       final date = _date(rows[i]['workDate']);
       attended.add(date);
       if (lateWithPermission(rows[i], cal[date])) days[i]['status'] = 'متأخر بإذن';
+      if (deducted[date] != null) days[i]['lateDeduction'] = deducted[date];
     }
     for (final e in cal.values) {
       final date = '${e['date']}';

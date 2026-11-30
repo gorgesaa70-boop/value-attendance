@@ -508,6 +508,20 @@ class AttendanceExpandableCard extends StatelessWidget {
                         ),
                       ),
 
+                    // a late arrival that was deducted: the deduction instead of the working hours
+                    if (((dayData['lateDeduction'] as num?) ?? 0) > 0)
+                      _buildSection(
+                        title: 'خصم التأخير',
+                        items: [
+                          _buildDetailItem(
+                            icon: Icons.money_off_rounded,
+                            label: 'مبلغ الخصم',
+                            value: '${_money(dayData['lateDeduction'] as num)} ج.م',
+                            valueColor: Ar.red,
+                          ),
+                        ],
+                      )
+                    else
                     // 🔥 مواعيد الدوام المطلوبة
                     _buildSection(
                       title: 'مواعيد العمل',
@@ -562,14 +576,18 @@ class AttendanceExpandableCard extends StatelessWidget {
 }
 
 /// the daily statuses a monthly box opens (work · unpaid · leave · sick · absent · late)
+String _money(num v) => v % 1 == 0 ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
 /// `lateMinutes`: a late day whose card says «بدون انصراف» still belongs to the late days.
-bool dayMatches(String kind, String status, {int lateMinutes = 0}) => switch (kind) {
+/// `lateDeduction`: the amount deducted for that day's late arrival («خصم التأخير» opens only those days).
+bool dayMatches(String kind, String status, {int lateMinutes = 0, num lateDeduction = 0}) => switch (kind) {
       'work' => const ['حاضر', 'متأخر', 'متأخر بإذن', 'بدون انصراف', 'منصرف', 'مأمورية'].contains(status),
       'unpaid' => status == 'إجازة بدون راتب',
       'leave' => status == 'إجازة' || status == 'إجازة أسبوعية' || status.startsWith('عطلة رسمية'),
       'sick' => status == 'إجازة مرضية',
       'absent' => status == 'غياب',
       'late' => status == 'متأخر' || status == 'متأخر بإذن' || lateMinutes > 0,
+      'late_deduction' => lateDeduction > 0,
       _ => true,
     };
 
@@ -580,5 +598,6 @@ String dayFilterLabel(String kind) => switch (kind) {
       'sick' => 'الإجازات المرضية',
       'absent' => 'أيام الغياب',
       'late' => 'أيام التأخير',
+      'late_deduction' => 'أيام خصم التأخير',
       _ => 'كل الأيام',
     };

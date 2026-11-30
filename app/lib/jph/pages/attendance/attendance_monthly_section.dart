@@ -215,7 +215,7 @@ class MonthlySection extends StatelessWidget {
               const SizedBox(height: 12),
               MonthlyRow(
                 left: MonthlyMini(
-                  onTap: onFilter == null ? null : () => onFilter!('late'),
+                  onTap: onFilter == null ? null : () => onFilter!('late_deduction'),
                   top: "ج.م $oa",
                   bottom: overtimeAmountText,
                   bottomColor: isDark ? AppColors.primaryLight : AppColors.primary,

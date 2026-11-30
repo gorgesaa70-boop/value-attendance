@@ -680,7 +680,8 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 120),
         child: AttendanceExpandableCards(
-          days: _dayFilter == null ? daily : daily.where((d) => dayMatches(_dayFilter!, '${d['status'] ?? ''}', lateMinutes: int.tryParse('${d['lateMinutes'] ?? 0}') ?? 0)).toList(),
+          days: _dayFilter == null ? daily : daily.where((d) => dayMatches(_dayFilter!, '${d['status'] ?? ''}', lateMinutes: int.tryParse('${d['lateMinutes'] ?? 0}') ?? 0,
+              lateDeduction: (d['lateDeduction'] as num?) ?? 0)).toList(),
           header: _dayFilter == null
               ? null
               : Padding(
@@ -703,7 +704,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
 
   /// a monthly box → the daily report of that month, showing only the days of its kind; a money box → its items
   void _openDayFilter(String kind) {
-    if (!const ['work', 'unpaid', 'leave', 'sick', 'absent', 'late'].contains(kind)) {
+    if (!const ['work', 'unpaid', 'leave', 'sick', 'absent', 'late', 'late_deduction'].contains(kind)) {
       _openItems(kind);
       return;
     }
