@@ -42,3 +42,43 @@ export async function officeByWifi(q: Q, bssid: unknown): Promise<{ id: string; 
     throw e;
   }
 }
+
+/** a signal at least this loud (dBm) = the phone is inside, a wall or two from the router (the app uses the same) */
+export const WIFI_STRONG_RSSI = -75;
+/** a scan older than this (seconds) says nothing */
+export const WIFI_MAX_AGE_S = 180;
+
+/** the access points a phone reports hearing (`wifiSeen`): [{ bssid, rssi, ageSec }] — at most 20, bad entries dropped */
+export function parseSeen(v: unknown): { bssid: string; rssi: number; ageS: number }[] {
+  if (!Array.isArray(v)) return [];
+  const out: { bssid: string; rssi: number; ageS: number }[] = [];
+  for (const x of v.slice(0, 20)) {
+    const bssid = normBssid((x as any)?.bssid);
+    const rssi = (x as any)?.rssi, age = (x as any)?.ageSec ?? 0;
+    if (!bssid || typeof rssi !== 'number' || !Number.isFinite(rssi) || rssi > 0 || rssi < -127) continue;
+    if (typeof age !== 'number' || !Number.isFinite(age) || age < 0) continue;
+    out.push({ bssid, rssi, ageS: age });
+  }
+  return out;
+}
+
+/**
+ * What the office Wi-Fi says (next to the GPS): «connected» to an office access point / «strong» = hears one loudly
+ * (in the office) / «weak» = hears one faintly (near it) / null = hears none, or no office Wi-Fi is registered.
+ */
+export async function officeWifiPresence(q: Q, connected: unknown, seen: unknown): Promise<'connected' | 'strong' | 'weak' | null> {
+  if (await officeByWifi(q, connected)) return 'connected';
+  const fresh = parseSeen(seen).filter((s) => s.ageS <= WIFI_MAX_AGE_S);
+  if (!fresh.length) return null;
+  let known: string[];
+  try {
+    known = (await q.query(`SELECT DISTINCT w->>'bssid' AS bssid FROM work_locations l, jsonb_array_elements(COALESCE(l.wifi_networks, '[]'::jsonb)) w
+                             WHERE l.active AND w->>'bssid' = ANY($1::text[])`, [fresh.map((s) => s.bssid)])).rows.map((r: any) => r.bssid);
+  } catch (e: any) {
+    if (e?.code === '42703') return null; // 103 not installed yet
+    throw e;
+  }
+  const mine = fresh.filter((s) => known.includes(s.bssid));
+  if (!mine.length) return null;
+  return mine.some((s) => s.rssi >= WIFI_STRONG_RSSI) ? 'strong' : 'weak';
+}

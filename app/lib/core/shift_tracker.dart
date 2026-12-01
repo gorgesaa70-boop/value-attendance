@@ -56,6 +56,7 @@ class ShiftTracker {
   DateTime? _pendingOut;
   bool _urgent = false;
   ({String bssid, String? ssid})? _wifi;
+  List<WifiSighting> _seen = const [];
 
   Future<bool> _checkOffice(Position pos) async {
     // the server's rule (office_geofence.dart): the saved outline when there is one, else the circle; a weak reading
@@ -65,11 +66,15 @@ class ShiftTracker {
     final now = DateTime.now();
     final frozen = seenBefore(_recent, pos.latitude, pos.longitude);
     _recent = remember(_recent, pos.latitude, pos.longitude);
-    final ev = !pos.isMocked && OfficeWifi.onOffice(_wifi?.bssid, _offices)
-        ? Evidence.inside
-        : exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now);
+    // + the office Wi-Fi (connected, or heard in a scan): loud = in the office whatever the GPS says indoors; faint =
+    // near it, so only a strong GPS reading is an exit; not heard = the GPS decides (a fake location never counts)
+    final strong = strongOutside(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM);
+    final ev = OfficeWifi.withWifi(
+        exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now),
+        OfficeWifi.presence(_wifi?.bssid, _seen, _offices),
+        mocked: pos.isMocked, strongGpsOutside: strong);
     if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
-    final c = confirmExit(ev, now, _pendingOut, strong: strongOutside(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM));
+    final c = confirmExit(ev, now, _pendingOut, strong: strong);
     _pendingOut = c.pendingSince;
     if (ev == Evidence.none) return false;
     if (ev == Evidence.inside) {
@@ -186,6 +191,7 @@ class ShiftTracker {
 
   Future<void> _send(Position pos) async {
     _wifi = await OfficeWifi.current();
+    _seen = await OfficeWifi.nearby();
     final rang = await _checkOffice(pos);
     if (!running) return; // switched off for this employee: stopped, nothing sent
     final now = DateTime.now();
@@ -200,7 +206,9 @@ class ShiftTracker {
       // no internet: the point is kept with its time and sent later (offline tracking)
       final r = await _api?.postOrQueue('/tracking/ping',
           {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
-            if (_wifi != null) 'wifiBssid': _wifi!.bssid}, label: 'موقع');
+            if (_wifi != null) 'wifiBssid': _wifi!.bssid,
+            if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
+              'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()]}, label: 'موقع');
       // following was turned off for this employee (or the company): stop
       if (r != null && r['tracking'] == false) {
         final p = await SharedPreferences.getInstance();

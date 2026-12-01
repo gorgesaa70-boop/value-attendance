@@ -119,6 +119,8 @@ class _Worker {
   bool _urgent = false;
   DateTime? _recheckAt;
   ({String bssid, String? ssid})? _wifi;
+  List<WifiSighting> _seen = const [];
+  List<Map<String, dynamic>> _offices = const [];
 
   static const _queueKey = 'bg_ping_queue';
 
@@ -169,6 +171,7 @@ class _Worker {
     api.token = token;
     final rangBefore = p.getBool('bg_ringed_outside') == true;
     _wifi = await OfficeWifi.current();
+    _seen = await OfficeWifi.nearby();
     final outside = await _checkOffice(p, pos);
     if (_done) return; // switched off for this employee: stopped, nothing sent
     // the phone rang just now: tell the server at once (it alerts the managers), not at the next interval
@@ -184,7 +187,9 @@ class _Worker {
     _lastSent = DateTime.now();
     await _flush(p);
     final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
-      if (_wifi != null) 'wifiBssid': _wifi!.bssid};
+      if (_wifi != null) 'wifiBssid': _wifi!.bssid,
+      if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
+        'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()]};
     try {
       final r = await api.post('/tracking/ping', body);
       if (r['recheckSeconds'] is num) _recheckAt = DateTime.now().add(Duration(seconds: (r['recheckSeconds'] as num).toInt()));
@@ -246,6 +251,7 @@ class _Worker {
       margin = ((j['margin'] ?? 0) as num).toDouble();
       weakFixM = ((j['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
     } catch (_) {}
+    _offices = offices;
     // the server's Confidence Engine (office_geofence.dart): outline or circle; a weak, edge, frozen-network or
     // impossible-jump reading is evidence of nothing; an exit needs one strong reading or two a minute apart
     final recent = p.getStringList('bg_recent_coords') ?? const <String>[];
@@ -256,18 +262,20 @@ class _Worker {
         ? null
         : (lat: lastLat, lng: lastLng, at: DateTime.fromMillisecondsSinceEpoch(lastAt));
     final now = DateTime.now();
-    // connected to the office Wi-Fi: in the office, whatever the GPS says indoors (a fake location never counts)
-    final ev = !pos.isMocked && OfficeWifi.onOffice(_wifi?.bssid, offices)
-        ? Evidence.inside
-        : exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now);
+    // the office Wi-Fi (connected, or heard in a scan): loud = in the office whatever the GPS says indoors; faint = near
+    // it, so only a strong GPS reading is an exit; not heard = the GPS decides (a fake location never counts)
+    final strong = strongOutside(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin);
+    final ev = OfficeWifi.withWifi(
+        exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now),
+        OfficeWifi.presence(_wifi?.bssid, _seen, offices),
+        mocked: pos.isMocked, strongGpsOutside: strong);
     if (ev != Evidence.none) {
       await p.setDouble('bg_trusted_lat', pos.latitude);
       await p.setDouble('bg_trusted_lng', pos.longitude);
       await p.setInt('bg_trusted_at', now.millisecondsSinceEpoch);
     }
     final pendingMs = p.getInt('bg_out_pending');
-    final c = confirmExit(ev, now, pendingMs == null ? null : DateTime.fromMillisecondsSinceEpoch(pendingMs),
-        strong: strongOutside(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin));
+    final c = confirmExit(ev, now, pendingMs == null ? null : DateTime.fromMillisecondsSinceEpoch(pendingMs), strong: strong);
     if (c.pendingSince == null) {
       await p.remove('bg_out_pending');
     } else {

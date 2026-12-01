@@ -9,8 +9,8 @@ import { local, timeToMinutes, actionTime } from '../lib/time.ts';
 import { punchRefusalOf } from './attendance.ts';
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
-import { decide, evidenceOf, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { officeByWifi } from '../lib/office-wifi.ts';
+import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
+import { officeWifiPresence } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -363,11 +363,15 @@ export const trackingModule: Module = (r, { db, clock }) => {
                          AND z.at > $3::timestamptz - interval '14 days') AS frozen`,
         [a.id, deviceKey, now, lat, lng, PENDING_MAX_MIN]);
       const trusted = hist?.trusted ? { lat: Number(hist.trusted.lat), lng: Number(hist.trusted.lng), at: new Date(hist.trusted.at), inside: hist.trusted.inside === true } : null;
-      // connected to the office Wi-Fi: in the office, whatever the GPS says indoors (a fake location still is an exit)
-      const viaWifi = !mocked && !!(await officeByWifi(q, b.wifiBssid));
-      const ev = mocked ? { evidence: 'outside' as Evidence, why: 'mocked' }
-        : viaWifi ? { evidence: 'inside' as Evidence, why: 'office_wifi' }
+      // the office Wi-Fi (connected, or heard in the phone's scan): loud = in the office whatever the GPS says indoors;
+      // faint = near it, so only a strong GPS reading counts as outside; not heard = the GPS decides (a fake location
+      // still is an exit)
+      const wifi = mocked ? null : await officeWifiPresence(q, b.wifiBssid, b.wifiSeen);
+      const viaWifi = wifi === 'connected' || wifi === 'strong';
+      let ev = mocked ? { evidence: 'outside' as Evidence, why: 'mocked' as string | null }
+        : viaWifi ? { evidence: 'inside' as Evidence, why: wifi === 'connected' ? 'office_wifi' : 'office_wifi_scan' }
         : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
+      if (wifi === 'weak' && ev.evidence === 'outside' && !strongOutside(reading, distAll!, marginM)) ev = { evidence: null, why: 'office_wifi_near' };
       const dec = mocked
         ? { state: false, exitAt: wasInside === false ? null : now, returned: false, recheckSeconds: null }
         : decide({ state: wasInside, evidence: ev.evidence, reading: viaWifi ? { ...reading, acc: 0 } : reading, distanceM: distAll, marginM,
