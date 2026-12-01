@@ -110,6 +110,9 @@ test('templates and targets', async () => {
 });
 
 test('reports: hourly, yearly, distribution; the export log', async () => {
+  // the assignment log rows take the database's now() (the real date), not the test clock — pin them to the test's
+  // timeline so the November figures below hold whatever month the suite runs in
+  await h.db.query(`UPDATE lead_logs SET created_at = $1 WHERE kind = 'assign' AND created_at > $2`, ['2026-11-14T08:00:00Z', '2026-11-30T22:00:00Z']);
   const hr = (await h.call(c.t.acc, 'GET', '/leads/reports/hourly?from=2026-11-14&to=2026-11-14')).body;
   assert.ok(hr.people.some((p: any) => p.total > 0 && p.hours.length === 24));
   const yr = (await h.call(c.t.e1, 'GET', '/leads/reports/yearly?year=2026')).body;
