@@ -143,6 +143,10 @@ export async function sweep(q: Q, now: Date) {
            EXISTS (SELECT 1 FROM requests r WHERE r.employee_id = e.id AND r.status = 'approved'
                      AND r.type = 'full_day_absence' AND r.start_date <= $1 AND r.end_date >= $1) AS on_leave,
            EXISTS (SELECT 1 FROM attendance_breaks b WHERE b.attendance_id = a.id AND b.ended_at IS NULL) AS on_break,
+           -- out on an approved permission (before its return time) / a visit (not back yet) right now
+           EXISTS (SELECT 1 FROM outing_requests o WHERE o.employee_id = e.id AND o.work_date = $1 AND o.status = 'approved'
+                     AND o.returned_at IS NULL AND COALESCE(o.starts_at, o.requested_at) <= $2
+                     AND (o.kind = 'visit' OR o.expected_return_at > $2)) AS on_outing,
            (SELECT max(ts.last_ping_at) FROM tracking_state ts WHERE ts.employee_id = e.id AND ts.work_date = $1) AS last_ping_at,
            (SELECT ts.accuracy_m FROM tracking_state ts WHERE ts.employee_id = e.id AND ts.work_date = $1
              ORDER BY ts.last_ping_at DESC LIMIT 1) AS last_acc,
@@ -150,7 +154,7 @@ export async function sweep(q: Q, now: Date) {
       FROM employees e
       JOIN work_schedules ws ON ws.id = COALESCE(e.schedule_id, (SELECT id FROM work_schedules WHERE is_default))
       LEFT JOIN attendance a ON a.employee_id = e.id AND a.work_date = $1
-     WHERE e.status = 'active' AND NOT e.attendance_exempt AND ${notSettled('e')} AND e.joining_date <= $1`, [l.date]);
+     WHERE e.status = 'active' AND NOT e.attendance_exempt AND ${notSettled('e')} AND e.joining_date <= $1`, [l.date, now]);
   // approved permission / visit whose return time passed: ring the employee and the approvers once
   const overdue = await q.query(`
     SELECT o.*, e.full_name FROM outing_requests o JOIN employees e ON e.id = o.employee_id
@@ -169,7 +173,8 @@ export async function sweep(q: Q, now: Date) {
   for (const r of rows.rows) {
     if (r.on_leave || (r.weekend_days as number[]).includes(l.isoDow)) continue;
     const start = timeToMinutes(r.start_time), end = timeToMinutes(r.end_time);
-    if (remind > 0 && !r.att_id && l.minutes >= start + remind && l.minutes < end) {
+    // out on an approved permission / visit since before checking in: no «didn't check in» reminder while it lasts
+    if (remind > 0 && !r.att_id && !r.on_outing && l.minutes >= start + remind && l.minutes < end) {
       await notify(q, { to: r.id, type: 'checkin_reminder', title: 'سجّلت حضورك النهارده؟ ⏰', body: 'لسه مسجلتش حضور.',
         dedupeKey: `checkin_reminder:${l.date}` });
       await tellWatchers(q, r.id, 'not_checked_in', `${r.full_name} لسه مسجلش حضور`, `عدّى ${remind} دقيقة على ميعاد الحضور.`,
