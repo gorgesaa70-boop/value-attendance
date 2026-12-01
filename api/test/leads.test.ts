@@ -212,6 +212,9 @@ test('«حجز» from a lead: reserved → deposit received → contract = تم 
     unitPrice: 2_000_000, depositAmount: 50_000, leadId: l.id });
   assert.equal(u.status, 201, JSON.stringify(u.body));
   assert.equal(u.body.unit.leadId, l.id);
+  // ex_units.created_at is the database's now() (the real date), not the test clock — pin it to the test's day so the
+  // November report below counts it whatever month the suite runs in
+  await h.db.query(`UPDATE ex_units SET created_at = $2 WHERE id = $1`, [u.body.unit.id, '2026-11-14T16:00:00Z']);
   let d = (await h.call(c.t.e1, 'GET', `/leads/${l.id}`)).body;
   assert.equal(d.lead.stage, 'reservation');
   assert.equal(d.units[0].status, 'reserving');
