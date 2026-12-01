@@ -38,6 +38,44 @@ export function metrics(a: AttendanceRow, today: string): DayMetrics {
     isLate: late > 0, isEarly: early > 0, missingCheckout: missing };
 }
 
+/** An approved permission (إذن ساعات) / visit (معاينة) of the day — an extension is a row of its own. */
+export interface OutingSpan {
+  day: string; kind: 'permission' | 'visit'; from_at: Date | string; expected_return_at: Date | string; returned_at: Date | string | null;
+}
+
+/**
+ * The late minutes an approved permission / visit covers (2026-12-01). Out on an approved outing when the shift starts
+ * = not late for that time:
+ *  - a permission (إذن ساعات) covers from its start to its APPROVED return time — coming back after it is late for the
+ *    minutes past it (an approved extension moves it);
+ *  - a visit (معاينة) has no fixed return: it covers from its start until he is back (the return / the check-in).
+ * Only the minutes between the shift start and the check-in are looked at; a time before the outing began stays late.
+ * Pure — the month view, the boards, the reports and the payroll all use it.
+ */
+export function outingLateCover(checkInAt: Date | string, scheduleStart: string, workDate: string, outs: OutingSpan[]): number {
+  const start = timeToMinutes(scheduleStart);
+  const inMin = local(new Date(checkInAt)).minutes;
+  if (inMin <= start || !outs.length) return 0;
+  const min = (v: Date | string) => { const l = local(new Date(v)); return l.date < workDate ? 0 : l.date > workDate ? 24 * 60 : l.minutes; };
+  const spans = outs
+    .map((o) => [min(o.from_at), o.kind === 'visit' ? (o.returned_at ? Math.max(min(o.returned_at), 0) : inMin) : min(o.expected_return_at)] as const)
+    .map(([f, t]) => [Math.max(f, start), Math.min(t, inMin)] as const)
+    .filter(([f, t]) => t > f)
+    .sort((x, y) => x[0] - y[0]);
+  let covered = 0, curF = -1, curT = -1;
+  for (const [f, t] of spans) {
+    if (f > curT) { covered += curT - curF; curF = f; curT = t; } else curT = Math.max(curT, t);
+  }
+  covered += curT - curF;
+  return Math.max(0, covered);
+}
+
+/** today, no check-in yet: out on an approved permission (before its return time) / a visit (not back yet) right now */
+export function outingOpenAt(nowMin: number, workDate: string, outs: OutingSpan[]): boolean {
+  const min = (v: Date | string) => { const l = local(new Date(v)); return l.date < workDate ? 0 : l.date > workDate ? 24 * 60 : l.minutes; };
+  return outs.some((o) => min(o.from_at) <= nowMin && (o.kind === 'visit' ? !o.returned_at : nowMin < min(o.expected_return_at)));
+}
+
 export type DayStatus =
   | 'present' | 'absent' | 'weekend' | 'holiday' | 'approved_absence' | 'unpaid_absence'
   | 'mission' | 'before_joining' | 'future' | 'inactive'
@@ -48,6 +86,8 @@ export interface DayEntry {
   date: string; status: DayStatus; holidayName?: string; absenceType?: string;
   attendance?: { id: string; checkIn: Date; checkOut: Date | null; corrected: boolean; hasSelfie: boolean } & DayMetrics;
   hourlyPermissionMinutes: number;
+  /** late minutes covered by an approved permission / visit he was out on when the shift started (outingLateCover) */
+  outingLateCoverMinutes?: number;
 }
 
 export interface MonthSummary {
@@ -72,6 +112,8 @@ export interface MonthData {
   hol: { day: string; name: string }[];
   abs: { start_date: string; end_date: string; absence_type: string }[];
   hourly: { day: string; duration_minutes: number }[];
+  /** approved permissions / visits (outing_requests) of the month */
+  outs?: OutingSpan[];
   weekendRule: boolean;
   /** the company's absence threshold (proposed 094) — informational here: it never changes a day's status (an absence is
    *  only ever what the employee registers and HR approves) */
@@ -97,11 +139,35 @@ const EMP_MONTH_SQL = (where: string) => `
       LEFT JOIN work_schedules dws ON dws.is_default
      WHERE ${where}`;
 
+/** the approved permissions / visits of a period (an extension is its own row: its own start and return time) */
+const OUTS_SQL = (where: string) => `
+    SELECT employee_id, to_char(work_date, 'YYYY-MM-DD') AS day, kind, COALESCE(starts_at, requested_at) AS from_at,
+           expected_return_at, returned_at
+      FROM outing_requests WHERE ${where} AND status = 'approved' AND work_date BETWEEN $2 AND $3`;
+
+/** the approved permissions / visits of some employees between two days (for the day views: today, the board, a range) */
+export async function fetchOuts(q: Q, employeeIds: string[], from: string, to: string): Promise<(OutingSpan & { employee_id: string })[]> {
+  if (!employeeIds.length) return [];
+  return (await q.query(OUTS_SQL('employee_id = ANY($1::uuid[])'), [employeeIds, from, to])).rows;
+}
+
+/** one day's metrics with the late minutes an approved permission / visit covers taken off (the month view's rule) */
+export function metricsWithOutings(a: AttendanceRow, today: string, outs: OutingSpan[]): DayMetrics {
+  const m = metrics(a, today);
+  const cover = outingLateCover(a.check_in_at, a.schedule_start, String(a.work_date).slice(0, 10), outs);
+  if (cover && m.isLate) {
+    const left = Math.max(0, local(new Date(a.check_in_at)).minutes - timeToMinutes(a.schedule_start) - cover);
+    m.lateMinutes = left > a.late_grace_minutes ? left : 0;
+    m.isLate = m.lateMinutes > 0;
+  }
+  return m;
+}
+
 async function fetchMonth(q: Q, employeeId: string, period: string): Promise<MonthData> {
   const emp = await one(q, EMP_MONTH_SQL('e.id = $1'), [employeeId]);
   const days = daysInMonth(period);
   const first = days[0], last = days[days.length - 1];
-  const [att, hol, abs, hourly, cfg] = await Promise.all([
+  const [att, hol, abs, hourly, cfg, outs] = await Promise.all([
     q.query<AttendanceRow & { has_selfie: boolean }>(`SELECT a.*, EXISTS (SELECT 1 FROM attendance_selfies s WHERE s.attendance_id = a.id) AS has_selfie
                                 FROM attendance a WHERE a.employee_id = $1 AND a.work_date BETWEEN $2 AND $3`, [employeeId, first, last]),
     q.query(`SELECT day, name FROM holidays WHERE day BETWEEN $1 AND $2`, [first, last]),
@@ -112,8 +178,9 @@ async function fetchMonth(q: Q, employeeId: string, period: string): Promise<Mon
               WHERE employee_id = $1 AND type IN ('hourly_permission','short_leave','emergency_permission')
                 AND status = 'approved' AND day BETWEEN $2 AND $3`, [employeeId, first, last]),
     q.query(CFG_SQL),
+    q.query(OUTS_SQL('employee_id = $1'), [employeeId, first, last]),
   ]);
-  return { emp: emp ?? null, att: att.rows, hol: hol.rows, abs: abs.rows, hourly: hourly.rows, ...cfgOf(cfg.rows) };
+  return { emp: emp ?? null, att: att.rows, hol: hol.rows, abs: abs.rows, hourly: hourly.rows, outs: outs.rows, ...cfgOf(cfg.rows) };
 }
 
 /**
@@ -123,7 +190,7 @@ async function fetchMonth(q: Q, employeeId: string, period: string): Promise<Mon
 export async function fetchMonthMany(q: Q, employeeIds: string[], period: string): Promise<Map<string, MonthData>> {
   const days = daysInMonth(period);
   const first = days[0], last = days[days.length - 1];
-  const [emps, att, hol, abs, hourly, cfg] = await Promise.all([
+  const [emps, att, hol, abs, hourly, cfg, outs] = await Promise.all([
     q.query(EMP_MONTH_SQL('e.id = ANY($1::uuid[])'), [employeeIds]),
     q.query(`SELECT a.*, EXISTS (SELECT 1 FROM attendance_selfies s WHERE s.attendance_id = a.id) AS has_selfie
                FROM attendance a WHERE a.employee_id = ANY($1::uuid[]) AND a.work_date BETWEEN $2 AND $3`, [employeeIds, first, last]),
@@ -135,6 +202,7 @@ export async function fetchMonthMany(q: Q, employeeIds: string[], period: string
               WHERE employee_id = ANY($1::uuid[]) AND type IN ('hourly_permission','short_leave','emergency_permission')
                 AND status = 'approved' AND day BETWEEN $2 AND $3`, [employeeIds, first, last]),
     q.query(CFG_SQL),
+    q.query(OUTS_SQL('employee_id = ANY($1::uuid[])'), [employeeIds, first, last]),
   ]);
   const group = <T extends { employee_id: string }>(rows: T[]) => {
     const m = new Map<string, Omit<T, 'employee_id'>[]>();
@@ -145,13 +213,13 @@ export async function fetchMonthMany(q: Q, employeeIds: string[], period: string
     }
     return m;
   };
-  const attBy = group(att.rows), absBy = group(abs.rows), hourlyBy = group(hourly.rows);
+  const attBy = group(att.rows), absBy = group(abs.rows), hourlyBy = group(hourly.rows), outsBy = group(outs.rows);
   const empBy = new Map(emps.rows.map((e) => { const { id, ...rest } = e; return [id as string, rest]; }));
   const { weekendRule, absencePolicy } = cfgOf(cfg.rows);
   const out = new Map<string, MonthData>();
   for (const id of employeeIds) {
     out.set(id, { emp: (empBy.get(id) as any) ?? null, att: (attBy.get(id) ?? []) as any, hol: hol.rows, abs: (absBy.get(id) ?? []) as any,
-      hourly: (hourlyBy.get(id) ?? []) as any, weekendRule, absencePolicy });
+      hourly: (hourlyBy.get(id) ?? []) as any, outs: (outsBy.get(id) ?? []) as any, weekendRule, absencePolicy });
   }
   return out;
 }
@@ -180,6 +248,8 @@ export function buildMonth(data: MonthData, period: string, now: string): { days
   const holBy = new Map(hol.rows.map((h) => [h.day, h.name]));
   const hourlyBy = new Map<string, number>();
   for (const h of hourly.rows) hourlyBy.set(h.day, (hourlyBy.get(h.day) ?? 0) + h.duration_minutes);
+  const outsBy = new Map<string, OutingSpan[]>();
+  for (const o of data.outs ?? []) outsBy.set(o.day, [...(outsBy.get(o.day) ?? []), o]);
   const weekend: number[] = emp?.weekend_days ?? [5];
 
   const s: MonthSummary = {
@@ -196,9 +266,12 @@ export function buildMonth(data: MonthData, period: string, now: string): { days
     const absence = abs.rows.find((x) => x.start_date <= d && x.end_date >= d);
     if (a) {
       const m = metrics(a, today);
+      // out on an approved permission / visit when the shift started: not late for that time (outingLateCover)
+      const cover = outingLateCover(a.check_in_at, a.schedule_start, d, outsBy.get(d) ?? []);
+      if (cover) entry.outingLateCoverMinutes = cover;
       // an approved hourly permission (إذن ساعات) covers late arrival first — the same rule as the payroll
-      if (entry.hourlyPermissionMinutes && m.isLate) {
-        const lateRaw = Math.max(0, local(new Date(a.check_in_at)).minutes - timeToMinutes(a.schedule_start));
+      if ((entry.hourlyPermissionMinutes || cover) && m.isLate) {
+        const lateRaw = Math.max(0, local(new Date(a.check_in_at)).minutes - timeToMinutes(a.schedule_start) - cover);
         const left = Math.max(0, lateRaw - entry.hourlyPermissionMinutes);
         m.lateMinutes = left > a.late_grace_minutes ? left : 0;
         m.isLate = m.lateMinutes > 0;
@@ -217,6 +290,8 @@ export function buildMonth(data: MonthData, period: string, now: string): { days
       entry.status = absence.absence_type === 'mission' ? 'mission' : absence.absence_type === 'unpaid' ? 'unpaid_absence' : 'approved_absence';
     }
     else if (!a && d === today && !shiftStarted) entry.status = 'not_yet';
+    // out on an approved permission / visit since before checking in: not an absence while it lasts
+    else if (!a && d === today && nowMin !== null && outingOpenAt(nowMin, d, outsBy.get(d) ?? [])) entry.status = 'not_yet';
     out.push(entry);
   }
 
