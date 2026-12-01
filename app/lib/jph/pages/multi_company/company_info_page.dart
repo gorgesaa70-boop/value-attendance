@@ -399,8 +399,9 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
           ],
           const SizedBox(height: 14),
           const Text('واي فاي المكتب', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-          Text('الموبايل المتصل بشبكة من دول يتحسب جوه المكتب، جنب الـ GPS (مفيد جوه المبنى لما الـ GPS يضعف). '
-              'اتصل بواي فاي المكتب من موبايلك ودوس «ضيف الشبكة اللي أنا متصل بيها»، وكرّرها لكل راوتر / أكسس بوينت.',
+          Text('الموبايل اللي متصل بشبكة من دول، أو سامعها بإشارة قوية حتى لو مش متصل، يتحسب جوه المكتب جنب الـ GPS '
+              '(مفيد جوه المبنى لما الـ GPS يضعف). وانت جوه المكتب دوس «ضيف شبكات المكتب اللي حواليا» واختار شبكات المكتب كلها '
+              '(كل راوتر بيظهر أكتر من مرة: 2.4 و5 جيجا).',
               style: TextStyle(color: AppColors.onSurfaceVariantLight, height: 1.4)),
           for (final w in wifi)
             ListTile(
@@ -428,6 +429,69 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
                 return;
               }
               set(() => wifi.add({'bssid': c.bssid, 'ssid': c.ssid}));
+            },
+          ),
+          // the access points the phone hears here (connected or not): a router has one address per band (2.4 / 5 GHz)
+          // and an office often has several — all of them make the follow-up surer indoors
+          TextButton.icon(
+            icon: const Icon(Icons.wifi_find_rounded),
+            label: const Text('ضيف شبكات المكتب اللي حواليا'),
+            onPressed: () async {
+              final seen = (await OfficeWifi.nearby()).where((s) => s.ageSec <= maxScanAgeSec).toList();
+              if (!ctx.mounted) return;
+              if (seen.isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(
+                    content: Text('مش لاقيين شبكات — اتأكد إن الواي فاي والموقع (GPS) شغالين ومسموحين للتطبيق (من موبايل أندرويد)، وجرّب تاني بعد دقيقة'),
+                    backgroundColor: Ar.red));
+                return;
+              }
+              final connected = await OfficeWifi.current();
+              if (!ctx.mounted) return;
+              final have = {for (final w in wifi) '${w['bssid']}'};
+              // pre-selected: the network the phone is connected to, and the loud ones with the same name
+              final picked = <String>{
+                for (final s in seen)
+                  if (!have.contains(s.bssid) &&
+                      (s.bssid == connected?.bssid || (connected?.ssid != null && s.ssid == connected!.ssid && s.rssi >= strongRssi)))
+                    s.bssid,
+              };
+              final chosen = await showDialog<Set<String>>(
+                context: ctx,
+                builder: (dctx) => StatefulBuilder(
+                  builder: (dctx, setD) => AlertDialog(
+                    title: const Text('شبكات حواليك'),
+                    content: SizedBox(
+                      width: double.maxFinite,
+                      child: ListView(shrinkWrap: true, children: [
+                        const Text('اختار شبكات المكتب بس (مش شبكات الجيران). الإشارة الأقوى = الأقرب.',
+                            style: TextStyle(fontSize: 12.5)),
+                        for (final s in seen.take(25))
+                          CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            value: have.contains(s.bssid) || picked.contains(s.bssid),
+                            onChanged: have.contains(s.bssid)
+                                ? null
+                                : (v) => setD(() => v == true ? picked.add(s.bssid) : picked.remove(s.bssid)),
+                            title: Text(s.ssid ?? 'شبكة مخفية'),
+                            subtitle: Text('${s.bssid}  •  ${s.rssi} dBm${have.contains(s.bssid) ? '  •  متضافة' : ''}',
+                                textDirection: TextDirection.ltr),
+                          ),
+                      ]),
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('إلغاء')),
+                      FilledButton(onPressed: () => Navigator.pop(dctx, picked), child: const Text('ضيف')),
+                    ],
+                  ),
+                ),
+              );
+              if (chosen == null || chosen.isEmpty) return;
+              set(() {
+                for (final s in seen) {
+                  if (chosen.contains(s.bssid) && !wifi.any((w) => w['bssid'] == s.bssid)) wifi.add({'bssid': s.bssid, 'ssid': s.ssid});
+                }
+              });
             },
           ),
           if (o != null) SwitchListTile(contentPadding: EdgeInsets.zero, value: active, title: const Text('المكتب شغال'), onChanged: (v) => set(() => active = v)),

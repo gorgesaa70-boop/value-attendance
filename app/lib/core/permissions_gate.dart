@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:valunivo_wifi/valunivo_wifi.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// Android only. On the first start after install the app asks, one after the other, for:
@@ -9,7 +10,10 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 ///   • the location «all the time» (required, 2026-11-30 — the follow-up reads it with the app in the background;
 ///     Android shows this choice on the app's own settings page: «السماح طول الوقت»),
 ///   • «الظهور فوق التطبيقات» (the ringing alerts over other apps),
-///   • «بطارية غير مقيدة» (so Android doesn't stop the alerts / follow-up in the background).
+///   • «بطارية غير مقيدة» (so Android doesn't stop the alerts / follow-up in the background),
+///   • on the phones whose maker kills background apps anyway (Xiaomi, Huawei, Oppo, Vivo, Realme, Samsung…):
+///     «التشغيل التلقائي / الخلفية», the maker's own page (2026-12-01). Android cannot tell whether it was turned on,
+///     so the row counts as done once the page was opened. Phones installed before this see the screen once more.
 /// The app never opens without the location permission: if it is turned off later from the phone's settings,
 /// this screen comes back (checked again every time the app returns to the front).
 class PermissionsGate extends StatefulWidget {
@@ -22,10 +26,16 @@ class PermissionsGate extends StatefulWidget {
 
 class _PermissionsGateState extends State<PermissionsGate> with WidgetsBindingObserver {
   static const _seenKey = 'permissions_gate_v1';
+  static const _seenV2Key = 'permissions_gate_v2';
+  static const _autoOpenedKey = 'bg_autostart_opened';
+  /// makers that stop a background follow-up even with an unrestricted battery (their own «autostart» switch)
+  static const _killers = ['xiaomi', 'redmi', 'poco', 'huawei', 'honor', 'oppo', 'realme', 'oneplus', 'vivo', 'iqoo',
+    'samsung', 'asus', 'letv', 'infinix', 'tecno', 'itel'];
   static bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   PermissionStatus? _loc, _always, _overlay, _battery;
   bool _firstRun = false, _busy = false;
+  bool _v2Seen = true, _killer = false, _autoOpened = false;
 
   @override
   void initState() {
@@ -50,6 +60,12 @@ class _PermissionsGateState extends State<PermissionsGate> with WidgetsBindingOb
     try {
       final p = await SharedPreferences.getInstance();
       _firstRun = p.getBool(_seenKey) != true;
+      _v2Seen = p.getBool(_seenV2Key) == true;
+      _autoOpened = p.getBool(_autoOpenedKey) == true;
+    } catch (_) {}
+    try {
+      final maker = await ValunivoWifi.manufacturer();
+      _killer = _killers.any(maker.contains);
     } catch (_) {}
     await _refresh();
     if (_firstRun) await _askAll();
@@ -106,11 +122,30 @@ class _PermissionsGateState extends State<PermissionsGate> with WidgetsBindingOb
     try {
       final p = await SharedPreferences.getInstance();
       await p.setBool(_seenKey, true);
+      await p.setBool(_seenV2Key, true);
     } catch (_) {}
-    setState(() => _firstRun = false);
+    setState(() {
+      _firstRun = false;
+      _v2Seen = true;
+    });
+  }
+
+  Future<void> _openAutostart() async {
+    setState(() => _busy = true);
+    try {
+      await ValunivoWifi.openBackgroundSettings();
+      final p = await SharedPreferences.getInstance();
+      await p.setBool(_autoOpenedKey, true);
+      _autoOpened = true;
+    } catch (_) {}
+    _busy = false;
+    await _refresh();
   }
 
   bool get _locOk => (_loc?.isGranted == true || _loc?.isLimited == true) && _always?.isGranted == true;
+
+  /// installed before the autostart row: shown once more when the background follow-up may still be stopped
+  bool get _again => !_v2Seen && ((_killer && !_autoOpened) || _battery?.isGranted != true);
 
   @override
   Widget build(BuildContext context) {
@@ -118,11 +153,12 @@ class _PermissionsGateState extends State<PermissionsGate> with WidgetsBindingOb
     if (_loc == null) {
       return const ColoredBox(color: Color(0xFF1B1B1A), child: Center(child: CircularProgressIndicator()));
     }
-    if (_locOk && !_firstRun) return widget.child;
+    if (_locOk && !_firstRun && !_again) return widget.child;
     final ar = Localizations.maybeLocaleOf(context)?.languageCode != 'en';
     String t(String a, String e) => ar ? a : e;
-    Widget row(IconData icon, String title, String sub, PermissionStatus? s, Permission p, {bool required = false}) {
-      final ok = s?.isGranted == true || s?.isLimited == true;
+    Widget row(IconData icon, String title, String sub, PermissionStatus? s, Permission? p,
+        {bool required = false, bool? done, VoidCallback? onAllow}) {
+      final ok = done ?? (s?.isGranted == true || s?.isLimited == true);
       return Container(
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(14),
@@ -145,7 +181,7 @@ class _PermissionsGateState extends State<PermissionsGate> with WidgetsBindingOb
           ok
               ? const Icon(Icons.check_circle_rounded, color: Color(0xFF4FCF73), size: 28)
               : FilledButton(
-                  onPressed: _busy ? null : () => _ask(p),
+                  onPressed: _busy ? null : (onAllow ?? () => _ask(p!)),
                   style: FilledButton.styleFrom(backgroundColor: const Color(0xFFFF6A3D)),
                   child: Text(t('سماح', 'Allow'), style: const TextStyle(fontWeight: FontWeight.w800)),
                 ),
@@ -183,6 +219,11 @@ class _PermissionsGateState extends State<PermissionsGate> with WidgetsBindingOb
                 t('عشان التنبيهات المهمة تظهر فوق أي تطبيق', 'So important alerts show over any app'), _overlay, Permission.systemAlertWindow),
             row(Icons.battery_charging_full_rounded, t('بطارية غير مقيدة', 'Unrestricted battery'),
                 t('عشان أندرويد ميقفلش التنبيهات في الخلفية', 'So Android doesn\'t stop alerts in the background'), _battery, Permission.ignoreBatteryOptimizations),
+            if (_killer)
+              row(Icons.restart_alt_rounded, t('التشغيل التلقائي / الخلفية', 'Autostart / background'),
+                  t('في الصفحة اللي هتفتح شغّل «التشغيل التلقائي» أو «السماح بالخلفية» لفاليو نيفو، عشان الموبايل ميقفلش متابعة الشيفت',
+                      'On the page that opens, turn on «Autostart» / «Allow background» for VALUNIVO so the phone doesn\'t stop the shift follow-up'),
+                  null, null, done: _autoOpened, onAllow: _openAutostart),
             const SizedBox(height: 10),
             if (_loc?.isPermanentlyDenied == true || _always?.isPermanentlyDenied == true || (_loc?.isGranted == true && _always?.isGranted != true))
               TextButton.icon(
