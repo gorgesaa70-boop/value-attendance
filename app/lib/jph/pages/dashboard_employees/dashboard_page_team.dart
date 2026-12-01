@@ -121,6 +121,7 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
   void initState() {
     super.initState();
     AppNav.homeAlive++;
+    AttendanceEvents.tick.addListener(_onAttendanceChanged);
     // web app (iPhone / browsers): notifications even when closed — asks once, after the home has shown
     Future.delayed(const Duration(seconds: 3), WebPush.ensure);
     WidgetsBinding.instance.addObserver(this);
@@ -196,8 +197,14 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
     }
   }
 
+  // a return that checked in / an automatic return on the office Wi-Fi: today's card and the permission button
+  void _onAttendanceChanged() {
+    if (mounted) loadToday();
+  }
+
   @override
   void dispose() {
+    AttendanceEvents.tick.removeListener(_onAttendanceChanged);
     AppNav.homeAlive--;
     _updateTimer?.cancel();
     _breakAlertTimer?.cancel();

@@ -7,7 +7,8 @@ import { cairoInstant, local } from '../lib/time.ts';
 import { gmRecipients, holdersOf, notify } from './notify.ts';
 import { available } from './presence.ts';
 import { escalateUnrouted } from './routing.ts';
-import { assertPunchClient, geofence, trustedTime } from './attendance.ts';
+import { assertPunchClient, checkInAtReturn, geofence, trustedTime } from './attendance.ts';
+import { officeByWifi } from '../lib/office-wifi.ts';
 import { withPunchEvidence } from './attendance-evidence.ts';
 
 const KIND_AR: Record<string, string> = { permission: 'إذن ساعات', visit: 'معاينة' };
@@ -243,15 +244,28 @@ export const outingsModule: Module = (r, { db, clock }) => {
     const body = obj(req.body ?? {});
     // an «I'm back» registered with no internet is refused like any attendance step (trustedTime)
     const { at: now, overridden } = await trustedTime(db, a, body, clock(), 'رجوع من إذن'); const l = local(now);
+    // via «wifi»: the app saw the phone join the office Wi-Fi during the permission / visit and returns by itself
+    const viaWifi = body.via === 'wifi';
+    if (viaWifi && !(await officeByWifi(db, body.wifiBssid))) throw new AppError('unprocessable', 'Not on the office Wi-Fi', { reason: 'not_office_wifi' });
     const g = await db.tx(async (q) => {
       const x = await activeOuting(q, a.id, l.date, now);
       if (!x) throw new AppError('conflict', 'You are not out on a permission or visit');
       // "I'm back" counts only from inside the office (when the company uses GPS) — the same location policy as check-in
-      const loc = await geofence(q, body, { step: 'return', now });
-      await markReturned(q, x, now, a.id, 'button');
-      return loc;
+      const loc = await geofence(q, body, { step: 'return', now, employeeId: a.id });
+      await markReturned(q, x, now, a.id, viaWifi ? 'wifi' : 'button');
+      // not checked in yet today (a permission at the start of the day, a visit before coming in): the return is the
+      // check-in, with the location just checked (2026-12-01)
+      const ci = await checkInAtReturn(q, a, l.date, now, loc, viaWifi ? 'outing_return_wifi' : 'outing_return');
+      return { loc, ci };
     });
-    return { reply: ok({ ok: true, returnedAt: now }), usedTime: now, overridden, locationCheck: g.check };
+    const checkedIn = 'attendance' in g.ci;
+    if (checkedIn) {
+      const { ringOtherPhonesAtCheckIn } = await import('./tracking.ts');
+      await ringOtherPhonesAtCheckIn(db, a.id, a.sessionId, l.date, now);
+    }
+    return { reply: ok({ ok: true, returnedAt: now, via: viaWifi ? 'wifi' : 'button',
+      checkedIn, ...(checkedIn ? { attendance: (g.ci as { attendance: any }).attendance } : { checkIn: (g.ci as { skipped: string }).skipped }) }),
+      usedTime: now, overridden, locationCheck: g.loc.check };
     });
   });
 };

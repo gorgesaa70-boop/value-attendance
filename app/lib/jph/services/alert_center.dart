@@ -179,6 +179,28 @@ class AlertCenter with WidgetsBindingObserver {
   bool _showing = false;
   bool _foreground = true;
   bool _primed = false;
+  int _ticks = 0;
+  bool _wifiBusy = false;
+
+  /// The phone joined the office Wi-Fi while the employee is out on a permission / visit: «تم العودة» by itself, and
+  /// the check-in if he hasn't checked in today (the server checks the Wi-Fi and the location like a check-in). While
+  /// the app is open; with it closed, the shift's background follow-up returns him once he is checked in.
+  Future<void> wifiReturn() async {
+    if (_wifiBusy || !_foreground || !JphBridge.session.signedIn) return;
+    _wifiBusy = true;
+    try {
+      final r = await ApiService.post({'action': 'outing_wifi_return'});
+      if (r['success'] != true || r['returned'] != true) return;
+      final ctx = _nav?.currentContext;
+      if (ctx != null && ctx.mounted) {
+        ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(SnackBar(content: Text('${r['message'] ?? ''}'), backgroundColor: Ar.green));
+      }
+    } catch (_) {
+      // not on a permission, offline, refused by the location policy: try again next minute
+    } finally {
+      _wifiBusy = false;
+    }
+  }
 
   /// A popup error (e.g. a repeated request while another one is still waiting).
   Future<void> popupError(String title, String message) async {
@@ -214,7 +236,10 @@ class AlertCenter with WidgetsBindingObserver {
     if (_timer != null) return;
     WidgetsBinding.instance.addObserver(this);
     _restoreSeen();
-    _timer = Timer.periodic(const Duration(seconds: 20), (_) => poll());
+    _timer = Timer.periodic(const Duration(seconds: 20), (_) {
+      poll();
+      if (++_ticks % 3 == 0) wifiReturn(); // every minute: back on the office Wi-Fi during a permission / visit
+    });
     Push.onMessage = poll; // a phone push while the app is open → ring + dialog now
     // a tapped phone notification opens its own screen (the leave requests, the lead, the permission …)
     Push.onOpen = (type, id) {
@@ -245,6 +270,7 @@ class AlertCenter with WidgetsBindingObserver {
       PaymentCode.resumed();
       if (nav != null) PaymentCode.check(nav);
       poll();
+      wifiReturn();
     }
   }
 

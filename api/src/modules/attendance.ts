@@ -150,6 +150,31 @@ export async function applyCorrection(q: Q, p: {
   return attendanceId;
 }
 
+/**
+ * The check-in made by the return from a permission / visit (2026-12-01, owner): an employee who comes back to the
+ * office and had not checked in yet today is checked in at the return — with the return's own location check (the
+ * same rules as a check-in, GPS + the office Wi-Fi). Not when he does not use check-in, when a selfie is required
+ * (the app then asks him to check in), or when he already checked in. Returns the attendance, or why not.
+ */
+export async function checkInAtReturn(q: Q, a: Actor, date: string, now: Date,
+  g: { lat: number | null; lng: number | null; acc: number | null; status: string }, via: string):
+  Promise<{ attendance: any } | { skipped: 'already' | 'exempt' | 'selfie_required' }> {
+  await q.query(`SELECT 1 FROM employees WHERE id = $1 FOR UPDATE`, [a.id]);
+  if (await one(q, `SELECT id FROM attendance WHERE employee_id = $1 AND work_date = $2`, [a.id, date])) return { skipped: 'already' };
+  const s = await scheduleFor(q, a.id);
+  if (s.attendance_exempt) return { skipped: 'exempt' };
+  if (s.emp_selfie_required) return { skipped: 'selfie_required' };
+  const row = await one(q, `
+    INSERT INTO attendance (employee_id, work_date, schedule_start, schedule_end, late_grace_minutes, early_grace_minutes,
+      overtime_enabled, overtime_min_minutes, check_in_at, check_in_lat, check_in_lng, check_in_accuracy_m,
+      geofence_status, original_check_in_at, check_in_offline)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$9,false) RETURNING *`,
+    [a.id, date, s.start_time, s.end_time, s.late_grace_minutes, s.early_grace_minutes, s.overtime_enabled,
+     s.overtime_min_minutes, now, g.lat, g.lng, g.acc, g.status]);
+  await audit(q, a.id, 'attendance.check_in', 'attendance', row.id, undefined, { at: now, geofence: g.status, selfie: false, via });
+  return { attendance: shape(row, date) };
+}
+
 function shape(a: any, today: string) {
   return { id: a.id, workDate: a.work_date, checkIn: a.check_in_at, checkOut: a.check_out_at,
     corrected: a.corrected, source: a.source, geofence: a.geofence_status,
