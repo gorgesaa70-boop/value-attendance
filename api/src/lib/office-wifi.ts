@@ -82,3 +82,18 @@ export async function officeWifiPresence(q: Q, connected: unknown, seen: unknown
   if (!mine.length) return null;
   return mine.some((s) => s.rssi >= WIFI_STRONG_RSSI) ? 'strong' : 'weak';
 }
+
+/**
+ * The office Wi-Fi at a punch (2026-12-02): connected to an office access point, or hearing one loudly in a fresh scan
+ * (the same rule as the shift follow-up) — the office it belongs to, and how it was known. null = neither.
+ */
+export async function officeByWifiEvidence(q: Q, connected: unknown, seen: unknown): Promise<{ id: string; name: string; via: 'connected' | 'scan' } | null> {
+  const byConnection = await officeByWifi(q, connected);
+  if (byConnection) return { ...byConnection, via: 'connected' };
+  const loud = parseSeen(seen).filter((s) => s.ageS <= WIFI_MAX_AGE_S && s.rssi >= WIFI_STRONG_RSSI).sort((x, y) => y.rssi - x.rssi);
+  for (const s of loud) {
+    const o = await officeByWifi(q, s.bssid);
+    if (o) return { ...o, via: 'scan' };
+  }
+  return null;
+}

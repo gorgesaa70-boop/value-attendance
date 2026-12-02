@@ -133,6 +133,8 @@ class _EmployeeDevicesBoxState extends State<EmployeeDevicesBox> {
       if (st == 'pending') 'طلب ${_when(d['requestedAt'])}',
       if (st != 'pending' && d['decidedBy'] != null) 'بواسطة ${d['decidedBy']}',
       if (d['lastLoginAt'] != null) 'آخر دخول ${_when(d['lastLoginAt'])}',
+      // the app version this phone last reported with its shift follow-up (2026-12-02)
+      if (d['appVersion'] != null) 'نسخة ${'${d['appVersion']}'.split('+').first}',
     ].join(' • ');
     return Container(
       margin: const EdgeInsets.only(top: 6),

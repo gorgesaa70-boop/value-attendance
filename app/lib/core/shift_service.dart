@@ -9,6 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'app_version.dart';
 import 'office_geofence.dart';
 import 'office_wifi.dart';
 import 'ring_alert.dart';
@@ -186,7 +187,9 @@ class _Worker {
     _recheckAt = null;
     _lastSent = DateTime.now();
     await _flush(p);
+    final ver = await AppVersion.get();
     final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
+      'platform': 'android', if (ver != null) 'app': ver,
       if (_wifi != null) 'wifiBssid': _wifi!.bssid,
       if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
         'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()]};

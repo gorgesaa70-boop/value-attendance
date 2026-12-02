@@ -7,6 +7,7 @@ import { isUuid, num, obj } from '../http/validate.ts';
 import { audit, authenticate, can, notSettled, readableIds, requireCan, requirePerm } from '../auth/context.ts';
 import { local, timeToMinutes, actionTime } from '../lib/time.ts';
 import { punchRefusalOf } from './attendance.ts';
+import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/client-platform.ts';
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
@@ -306,6 +307,16 @@ export const trackingModule: Module = (r, { db, clock }) => {
     // G1: a session whose device may not record attendance does not feed the follow-up either (its office location could
     // hide a silent phone) — answered like «not followed», so the app simply stops sending; nothing is kept
     if (await punchRefusalOf(db, a, req)) return ok({ tracking: false, reason: 'device_not_authorized' });
+    // 2026-12-02: only the Android app feeds the follow-up — a computer / a browser is answered «not followed» (the app
+    // stops sending; nothing is kept). The phone's app version is noted on its session (the devices list shows it).
+    const sd = await one(db, `SELECT s.user_agent, d.label FROM sessions s
+                                LEFT JOIN employee_devices d ON d.employee_id = s.employee_id AND d.device_id = s.device_id
+                               WHERE s.id = $1`, [a.sessionId]);
+    if (notAPhone({ label: sd?.label, browser: isBrowserRequest(req.headers), platform: b.platform })) return ok({ tracking: false, reason: 'not_a_phone' });
+    const appVer = appVersionOf(b.app);
+    if (appVer && sd && sd.user_agent !== appUserAgent(appVer)) {
+      await db.query(`UPDATE sessions SET user_agent = $2 WHERE id = $1`, [a.sessionId, appUserAgent(appVer)]);
+    }
     // the phone rang by itself (it saw the office left with no permission) — logged, no location kept
     const localAlarm = b.localAlarm === true;
     const att = await one(db, `SELECT id, check_out_at FROM attendance WHERE employee_id = $1 AND work_date = $2`, [a.id, l.date]);

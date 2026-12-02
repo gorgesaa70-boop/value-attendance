@@ -1,3 +1,4 @@
+import { versionFromUserAgent } from '../lib/client-platform.ts';
 import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
 import { createHash } from 'node:crypto';
@@ -27,6 +28,8 @@ async function canApprove(q: Q, a: Actor, employeeId: string): Promise<boolean> 
 const shape = (d: any) => ({
   id: d.id, label: d.label ?? 'جهاز', status: d.status, requestedAt: d.requested_at, decidedAt: d.decided_at,
   decidedBy: d.decided_by_name ?? null, lastLoginAt: d.last_login_at,
+  // the app version this phone last reported (2026-12-02; null = a computer / browser, or not reported yet)
+  appVersion: versionFromUserAgent(d.app_user_agent),
 });
 
 // ------------------------------------------------------------------ a marketing company's new device (097)
@@ -142,7 +145,10 @@ export const devicesModule: Module = (r, { db }) => {
     const approver = await canApprove(db, a, req.params.id);
     if (a.id !== req.params.id && !approver && !can(a, 'employee.edit', 'employee.manage')) throw notFound();
     const rows = await db.query(`
-      SELECT d.*, x.full_name AS decided_by_name FROM employee_devices d LEFT JOIN employees x ON x.id = d.decided_by
+      SELECT d.*, x.full_name AS decided_by_name,
+             (SELECT s.user_agent FROM sessions s WHERE s.employee_id = d.employee_id AND s.device_id = d.device_id
+               ORDER BY s.last_seen_at DESC NULLS LAST LIMIT 1) AS app_user_agent
+        FROM employee_devices d LEFT JOIN employees x ON x.id = d.decided_by
        WHERE d.employee_id = $1
        ORDER BY (d.status = 'pending') DESC, (d.status = 'approved') DESC, d.requested_at`, [req.params.id]);
     return ok({ devices: rows.rows.map(shape), canApprove: approver });

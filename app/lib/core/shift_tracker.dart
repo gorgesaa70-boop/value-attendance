@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
+import 'app_version.dart';
 import 'office_geofence.dart';
 import 'office_wifi.dart';
 import 'ring_alert.dart';
@@ -124,6 +125,9 @@ class ShiftTracker {
 
   /// Starts if the company turned tracking on. Safe to call repeatedly.
   Future<void> start(ApiClient api, {required String notifTitle, required String notifText}) async {
+    // 2026-12-02: the follow-up runs on the Android app only — a computer or a browser gives a location from the IP /
+    // nearby networks (100–400 m) that was read as «left the office» (the server ignores it too)
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     _api = api;
     // the background service may have stopped by itself (e.g. the phone killed it): start it again
     if (_background && !await ShiftService.running()) _background = false;
@@ -203,9 +207,11 @@ class ShiftTracker {
     try {
       // send anything recorded offline first (e.g. the check-in) so the order is kept
       await _api?.flushQueue();
+      final ver = await AppVersion.get();
       // no internet: the point is kept with its time and sent later (offline tracking)
       final r = await _api?.postOrQueue('/tracking/ping',
           {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
+            'platform': 'android', if (ver != null) 'app': ver,
             if (_wifi != null) 'wifiBssid': _wifi!.bssid,
             if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
               'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()]}, label: 'موقع');

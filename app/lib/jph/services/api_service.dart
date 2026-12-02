@@ -484,6 +484,13 @@ class JphRouter {
           return _ok(pl.cast<String, dynamic>());
         // ---------------------------------------------------------------- الخزينة (office / HR cashboxes) — only /cash/* paths
         // تعديل وقت الحضور / الانصراف من التقرير اليومي (المدير / HR / المالك) — the original times and who edited stay on record
+        // a punch the phone stopped before sending (its location check): recorded on the server's evidence list
+        case 'attendance_attempt':
+          await _api.post('/attendance/attempts', {
+            for (final k in const ['step', 'state', 'lat', 'lng', 'accuracyM', 'mocked', 'distanceM', 'wifiConnected', 'wifiHeard'])
+              if (p[k] != null) k: p[k],
+          });
+          return _ok({});
         case 'attendance_correct':
           final emp = await _id(p['uid']);
           final out = '${p['checkOut'] ?? ''}';
