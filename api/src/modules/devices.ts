@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { AppError, conflict, forbidden, notFound } from '../http/errors.ts';
 import { isUuid } from '../http/validate.ts';
 import { audit, authenticate, can, has, type Actor } from '../auth/context.ts';
+import { partnerTeamInstalled } from '../auth/partner.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 
 /**
@@ -125,7 +126,9 @@ export const devicesModule: Module = (r, { db }) => {
         await q.query(`UPDATE marketing_companies SET device_id = pending_device_id, device_label = pending_device_label,
                          pending_device_id = NULL, pending_device_label = NULL, pending_device_at = NULL,
                          rejected_device_ids = array_remove(rejected_device_ids, pending_device_id) WHERE id = $1`, [id]);
-        await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND revoked_at IS NULL`, [id]);
+        // (its own sign-in only — its team members' sessions are theirs, 105)
+        await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND revoked_at IS NULL
+                         ${(await partnerTeamInstalled(q)) ? 'AND user_id IS NULL' : ''}`, [id]);
       } else {
         await q.query(`UPDATE marketing_companies SET rejected_device_ids = array_append(array_remove(rejected_device_ids, pending_device_id), pending_device_id),
                          pending_device_id = NULL, pending_device_label = NULL, pending_device_at = NULL WHERE id = $1`, [id]);

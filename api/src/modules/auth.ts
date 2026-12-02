@@ -10,7 +10,7 @@ import { deviceApprovers, partnerNewDevice } from './devices.ts';
 import { notify } from './notify.ts';
 import { authenticate, audit, effectivePermissions, SESSION_TTL_HOURS } from '../auth/context.ts';
 import { hashPassword, newToken, passwordPolicyError, verifyPassword, PIN_ROLES } from '../auth/password.ts';
-import { partnerOf } from '../auth/partner.ts';
+import { canFinance, canManageTeam, partnerOf, partnerTeamInstalled } from '../auth/partner.ts';
 import { clientIp, withIpLimit } from '../auth/ratelimit.ts';
 import { ACCT_FREE, PAIR_FREE, accountBucket, clear, clearAccount, deviceBucket, pairBucket, reserve, unknownBucket } from '../auth/throttle.ts';
 import { securityAlert } from '../auth/alerts.ts';
@@ -95,6 +95,42 @@ export const authModule: Module = (r, { db }) => {
           await audit(q, null, 'partner.login', 'marketing_company', co.id);
         });
         return ok({ token, mustChangePassword: co.must_change_password, expiresInHours: SESSION_TTL_HOURS, partner: true });
+      }
+      // 105 — one of a company's team accounts (its own e-mail / mobile + password, its role)
+      const tm = (await partnerTeamInstalled(db)) ? await one(db, `
+        SELECT u.id, u.company_id, u.password_hash, u.active AND c.status = 'active' AND c.login_active AS active, u.must_change_password,
+               c.device_lock, u.device_id
+          FROM marketing_company_users u JOIN marketing_companies c ON c.id = u.company_id
+         WHERE lower(u.login_email) = lower(trim($1)) OR (length($2) >= 10 AND right(u.login_phone_norm, 10) = right($2, 10))
+         LIMIT 1`, [identifier.trim(), digits]) : null;
+      if (tm) {
+        const known = deviceId && tm.device_id === deviceId ? deviceId : null;
+        const res = await reserveFor(db, `t:${tm.id}`, clientIp(req), known);
+        if (!(await verifyPassword(password, tm.password_hash))) {
+          throw new AppError('unauthenticated', 'Wrong employee ID or password');
+        }
+        await clear(db, res.primary); if (res.acct) await clear(db, res.acct);
+        if (!tm.active) throw new AppError('forbidden', 'This account is deactivated');
+        // the company is «linked to the device»: each team member's first device is his; another one is refused until a
+        // manager (or the office) frees it
+        if (tm.device_lock) {
+          if (!deviceId) throw new AppError('forbidden', 'This device could not be identified', { reason: 'device_required' });
+          if (tm.device_id && tm.device_id !== deviceId) {
+            throw new AppError('forbidden', 'This account is linked to another phone', { reason: 'device_mismatch' });
+          }
+        }
+        const { token, hash } = newToken();
+        await db.tx(async (q) => {
+          await q.query(`UPDATE marketing_company_users SET failed_logins = 0, locked_until = NULL,
+                           device_id = CASE WHEN $2::boolean AND device_id IS NULL THEN $3 ELSE device_id END,
+                           device_label = CASE WHEN $2::boolean AND device_id IS NULL THEN $4 ELSE device_label END WHERE id = $1`,
+            [tm.id, tm.device_lock === true, deviceId, deviceLabel]);
+          await q.query(`INSERT INTO partner_sessions (token_hash, company_id, user_id, expires_at, user_agent)
+                         VALUES ($1,$2,$3, now() + make_interval(hours => $4), $5)`,
+            [hash, tm.company_id, tm.id, SESSION_TTL_HOURS, String(req.headers['user-agent'] ?? '').slice(0, 200)]);
+          await audit(q, null, 'partner.login', 'marketing_company', tm.company_id, undefined, { user: tm.id });
+        });
+        return ok({ token, mustChangePassword: tm.must_change_password, expiresInHours: SESSION_TTL_HOURS, partner: true });
       }
       // an unknown name is throttled exactly like a real account (same replies, same waits): no enumeration
       const u = await reserve(db, unknownBucket(identifier, clientIp(req)));
@@ -349,12 +385,26 @@ export const authModule: Module = (r, { db }) => {
       const policy = passwordPolicyError(next);
       if (policy) throw invalid(policy, { field: 'newPassword' });
       if (next === current) throw invalid('New password must differ from the current one', { field: 'newPassword' });
+      if (p.userId) {
+        // 105 — a team member changes his own password (his other devices sign out)
+        const u = await one(db, `SELECT password_hash FROM marketing_company_users WHERE id = $1`, [p.userId]);
+        if (!(await verifyPassword(current, u.password_hash))) throw invalid('Current password is wrong', { field: 'currentPassword' });
+        const uh = await hashPassword(next as string);
+        await db.tx(async (q) => {
+          await q.query(`UPDATE marketing_company_users SET password_hash = $2, must_change_password = false WHERE id = $1`, [p.userId, uh]);
+          await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`, [p.userId, p.sessionId]);
+          await audit(q, null, 'partner.password_changed', 'marketing_company', p.companyId, undefined, { user: p.userId });
+        });
+        return ok({ ok: true });
+      }
       const row = await one(db, `SELECT password_hash FROM marketing_companies WHERE id = $1`, [p.companyId]);
       if (!(await verifyPassword(current, row.password_hash))) throw invalid('Current password is wrong', { field: 'currentPassword' });
       const hash = await hashPassword(next as string);
       await db.tx(async (q) => {
         await q.query(`UPDATE marketing_companies SET password_hash = $2, must_change_password = false WHERE id = $1`, [p.companyId, hash]);
-        await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND id <> $2 AND revoked_at IS NULL`, [p.companyId, p.sessionId]);
+        // the company's own sign-in: its other devices sign out (its team members keep their own sessions)
+        await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND id <> $2 AND revoked_at IS NULL
+                         ${(await partnerTeamInstalled(q)) ? 'AND user_id IS NULL' : ''}`, [p.companyId, p.sessionId]);
         await audit(q, null, 'partner.password_changed', 'marketing_company', p.companyId);
       });
       return ok({ ok: true });
@@ -385,10 +435,14 @@ export const authModule: Module = (r, { db }) => {
     if (p) {
       const c = await one(db, `SELECT id, name, login_email AS email, login_phone AS phone, must_change_password FROM marketing_companies WHERE id = $1`, [p.companyId]);
       const s = await one(db, `SELECT company_name_ar, company_name_en, currency FROM company_settings`);
+      // 105 — a team member: his own name, mobile / e-mail and role; the company's name stays the account's name
+      const u = p.userId ? await one(db, `SELECT name, login_email AS email, login_phone AS phone FROM marketing_company_users WHERE id = $1`, [p.userId]) : null;
+      const roleAr = p.role === 'media_buyer' ? 'ميديا باير' : p.role === 'manager' ? 'مدير عام — شركة تسويق' : 'شركة تسويق';
       return ok({
-        employee: { id: c.id, code: `MK-${String(c.id).slice(0, 8).toUpperCase()}`, full_name: c.name, email: c.email, phone: c.phone, role_key: 'marketing_partner',
-          role: 'marketing_partner', role_name_ar: 'شركة تسويق', role_name_en: 'Marketing company', partner: true,
-          must_change_password: c.must_change_password, has_photo: false, manages_team: false, settled: false },
+        employee: { id: c.id, code: `MK-${String(c.id).slice(0, 8).toUpperCase()}`, full_name: c.name, email: u ? u.email : c.email, phone: u ? u.phone : c.phone,
+          role_key: 'marketing_partner', role: 'marketing_partner', role_name_ar: roleAr, role_name_en: 'Marketing company', partner: true,
+          partner_role: p.role, user_name: u?.name ?? null, can_finance: canFinance(p), can_manage_team: canManageTeam(p),
+          must_change_password: p.mustChangePassword, has_photo: false, manages_team: false, settled: false },
         permissions: [], company: s,
       });
     }
