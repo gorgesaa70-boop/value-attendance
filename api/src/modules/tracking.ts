@@ -515,7 +515,13 @@ export const trackingModule: Module = (r, { db, clock }) => {
       }
       // back inside while out on a permission / visit → it is closed automatically — unless another of his
       // phones is still outside right now (a tablet left at the desk must not end a visit)
-      if (evidence === 'inside' && inside === true && outing) {
+      // 2026-12-02: only when he really LEFT after it started — a permission / visit approved while he is still at his
+      // desk was closed by his very next inside reading (before he went out), so going out then raised «خروج غير مصرح».
+      // «Left» = a reading of his (any phone) showed him outside since the outing began.
+      const leftSinceStart = evidence === 'inside' && inside === true && outing
+        && !!(await one(q, `SELECT 1 FROM tracking_pings WHERE employee_id = $1 AND inside = false AND at >= $2 AND at <= $3 LIMIT 1`,
+          [a.id, outing.starts_at ?? outing.decided_at ?? outing.requested_at, now]));
+      if (leftSinceStart) {
         const otherOut = await one(q, `SELECT 1 FROM tracking_state WHERE employee_id = $1 AND device_key <> $2 AND work_date = $3
                                          AND inside = false AND last_ping_at > $4::timestamptz - interval '15 minutes'`, [a.id, deviceKey, l.date, now]);
         if (!otherOut) await markReturned(q, outing, now, null, 'geofence');
