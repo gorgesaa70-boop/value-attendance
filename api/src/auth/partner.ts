@@ -15,6 +15,30 @@ export interface Partner {
   name: string;
   sessionId: string;
   mustChangePassword: boolean;
+  /** 105 — a team member's own sign-in (null = the company's own sign-in, its general manager) */
+  userId: string | null;
+  userName: string | null;
+  /** owner = the company's own sign-in; manager = مدير عام; media_buyer = ميديا باير */
+  role: PartnerRole;
+}
+
+export type PartnerRole = 'owner' | 'manager' | 'media_buyer';
+
+/** the money side (percentage, monthly fee, contract, payments and their codes, money notifications): never a media buyer */
+export const canFinance = (p: { role: PartnerRole }) => p.role !== 'media_buyer';
+/** the company's team accounts: its own sign-in and its managers */
+export const canManageTeam = (p: { role: PartnerRole }) => p.role !== 'media_buyer';
+/** the company's own sign-in (its e-mail / mobile, password): only that sign-in changes it */
+export const isCompanyLogin = (p: { userId: string | null }) => p.userId === null;
+
+let teamInstalled: boolean | null = null;
+/** 105 installed (partner_sessions.user_id) — read once */
+export async function partnerTeamInstalled(q: Q): Promise<boolean> {
+  if (teamInstalled === null) {
+    teamInstalled = !!(await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+                                      AND table_name = 'partner_sessions' AND column_name = 'user_id'`));
+  }
+  return teamInstalled;
 }
 
 const bearer = (req: Req) => {
@@ -28,18 +52,25 @@ const bearer = (req: Req) => {
 export async function partnerOf(q: Q, req: Req): Promise<Partner | null> {
   const token = bearer(req);
   if (!token) return null;
+  const team = await partnerTeamInstalled(q);
   const row = await one(q, `
     SELECT s.id AS session_id, (s.last_seen_at IS NULL OR s.last_seen_at < now() - interval '5 minutes') AS stale,
            c.id, c.name, c.status = 'active' AND c.login_active AS active, c.must_change_password
+           ${team ? `, u.id AS user_id, u.name AS user_name, u.role AS user_role, u.active AS user_active, u.must_change_password AS user_must_change` : ''}
       FROM partner_sessions s JOIN marketing_companies c ON c.id = s.company_id
+      ${team ? 'LEFT JOIN marketing_company_users u ON u.id = s.user_id' : ''}
      WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`, [sha256(token)]);
   if (!row) return null;
   if (!row.active) throw new AppError('unauthenticated', 'This account is deactivated');
+  if (row.user_id && row.user_active !== true) throw new AppError('unauthenticated', 'This account is deactivated');
   if (row.stale) {
     await q.query(`UPDATE partner_sessions SET last_seen_at = now(), expires_at = now() + make_interval(hours => $2) WHERE id = $1`,
       [row.session_id, SESSION_TTL_HOURS]);
   }
-  return { companyId: row.id, name: row.name, sessionId: row.session_id, mustChangePassword: row.must_change_password };
+  const userId: string | null = row.user_id ?? null;
+  return { companyId: row.id, name: row.name, sessionId: row.session_id,
+    mustChangePassword: userId ? row.user_must_change === true : row.must_change_password,
+    userId, userName: userId ? row.user_name : null, role: userId ? (row.user_role as PartnerRole) : 'owner' };
 }
 
 /** /partner/… : the signed-in marketing company (401 otherwise) */

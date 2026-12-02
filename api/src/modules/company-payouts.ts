@@ -4,7 +4,7 @@ import { one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, type Actor } from '../auth/context.ts';
-import { authenticatePartner } from '../auth/partner.ts';
+import { authenticatePartner, canFinance } from '../auth/partner.ts';
 import { local } from '../lib/time.ts';
 import { canOffice, hrDesk } from './cash.ts';
 import { PAYOUT_OTP_TTL_MIN } from './payouts.ts';
@@ -172,7 +172,8 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
   /** the company's own payments waiting for its code */
   r.get('/partner/payments', async (req) => {
     const p = await authenticatePartner(db, req);
-    if (!(await companyOtpInstalled(db))) return ok({ payments: [] });
+    // 105 — the company's money is its owner's / manager's: a media buyer has none to see
+    if (!canFinance(p) || !(await companyOtpInstalled(db))) return ok({ payments: [] });
     const rows = await db.query(`SELECT x.id, x.ref_no, x.amount_egp, x.reason, x.mk_period, x.created_at, e.full_name AS payer
                                    FROM cash_expenses x JOIN employees e ON e.id = x.recorded_by
                                   WHERE x.marketing_company_id = $1 AND x.status = 'awaiting_otp' ORDER BY x.created_at`, [p.companyId]);
@@ -183,6 +184,7 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
   /** the company's code for one of its payments (a new one each time; the previous one ends) — only the company gets it */
   r.post('/partner/payments/:id/code', async (req) => {
     const p = await authenticatePartner(db, req);
+    if (!canFinance(p)) throw forbidden('كود الصرف للمدير العام بتاع الشركة بس');
     if (!isUuid(req.params.id)) throw notFound();
     const out = await db.tx(async (q) => {
       await need(q);

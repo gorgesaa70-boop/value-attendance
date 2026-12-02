@@ -11,6 +11,8 @@ import '../../services/app_controller.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/app_nav.dart';
+import '../../widgets/company_team.dart';
+import '../../../pages/change_password_page.dart';
 import '../../widgets/glass_bottom_nav.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/glass_ui_widgets.dart';
@@ -183,6 +185,11 @@ class _PartnerProfilePageState extends State<PartnerProfilePage> {
       final sub = isDark ? AppColors.onSurfaceVariantDark : AppColors.onSurfaceVariantLight;
       final files = lm(data['files']);
       final fixed = data['kind'] == 'fixed';
+      // 105 — who signed in: the company's own sign-in, a manager, or a media buyer (who never sees the agreement / money)
+      final me = lm(data['me']);
+      final fin = me['canFinance'] != false;
+      final companyLogin = me['companyLogin'] != false;
+      final roleAr = me['role'] == 'media_buyer' ? 'ميديا باير' : me['role'] == 'manager' ? 'مدير عام' : 'شركة تسويق';
       return AppBackground(
         child: Directionality(
           textDirection: TextDirection.rtl,
@@ -211,18 +218,23 @@ class _PartnerProfilePageState extends State<PartnerProfilePage> {
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                               Text('${data['name'] ?? ''}', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: textColor)),
                               const SizedBox(height: 6),
-                              Text('شركة تسويق', style: TextStyle(color: sub, fontSize: 14)),
+                              Text(companyLogin ? 'شركة تسويق' : '${me['name'] ?? ''} — $roleAr', style: TextStyle(color: sub, fontSize: 14)),
                               const SizedBox(height: 14),
                               SizedBox(
                                 height: 46,
                                 child: ElevatedButton.icon(
                                   // «تعديل الحساب» like the employee's: name, mobile, e-mail (by a code) and the password
+                                  // a team member changes only his own password (his name / sign-in are kept by the company's manager)
                                   onPressed: () async {
+                                    if (!companyLogin) {
+                                      await Navigator.push(context, MaterialPageRoute(builder: (_) => const ChangePasswordPage()));
+                                      return;
+                                    }
                                     final changed = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => PartnerEditAccountPage(data: data)));
                                     if (changed == true) _load();
                                   },
-                                  icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.white),
-                                  label: Text(AppLocalizations.of(context, 'edit_account'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white)),
+                                  icon: Icon(companyLogin ? Icons.edit_outlined : Icons.lock_reset_rounded, size: 18, color: Colors.white),
+                                  label: Text(companyLogin ? AppLocalizations.of(context, 'edit_account') : 'تغيير كلمة المرور', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white)),
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: primaryColor,
                                     elevation: 0,
@@ -249,12 +261,12 @@ class _PartnerProfilePageState extends State<PartnerProfilePage> {
                       _section('معلومات الشركة', [
                         _row(Icons.email, AppLocalizations.of(context, 'email'), '${data['email'] ?? '--'}', sub),
                         _row(Icons.phone, AppLocalizations.of(context, 'phone'), '${data['phone'] ?? '--'}', sub),
-                        _row(Icons.event, 'تاريخ التعاقد', '${data['contractDate'] ?? '--'}', sub),
+                        if (fin) _row(Icons.event, 'تاريخ التعاقد', '${data['contractDate'] ?? '--'}', sub),
                         _row(Icons.supervisor_account, 'المدير المباشر', '${data['manager'] ?? '--'}', sub),
                         _row(Icons.account_tree, 'المدير العام', '${data['generalManager'] ?? '--'}', sub),
                         _row(Icons.info, 'الوضع', data['status'] == 'active' ? 'متعاقد' : 'تم فسخ التعاقد', sub),
                       ], textColor),
-                      _section('المحاسبة', [
+                      if (fin) _section('المحاسبة', [
                         _row(Icons.account_balance, 'المحاسبه', fixed ? 'مبلغ ثابت' : 'بالعمولة', sub),
                         fixed
                             ? _row(Icons.money, 'المبلغ الشهري', JphUi.money(data['monthlyFee']), sub)
@@ -265,7 +277,13 @@ class _PartnerProfilePageState extends State<PartnerProfilePage> {
                         for (final c in ll(data['campaigns']))
                           _row(Icons.ads_click_rounded, '${c['name']}', c['active'] == true ? 'شغالة' : 'موقوفة', sub),
                       ], textColor),
-                      _section('المستندات', [
+                      if (me['canManageTeam'] == true) ...[
+                        Text('فريق الشركة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: textColor)),
+                        const SizedBox(height: 12),
+                        CompanyTeamBox(basePath: '/partner/team', isDark: isDark),
+                        const SizedBox(height: 12),
+                      ],
+                      if (fin) _section('المستندات', [
                         for (final e in _docs.entries)
                           ListTile(
                             contentPadding: EdgeInsets.zero,

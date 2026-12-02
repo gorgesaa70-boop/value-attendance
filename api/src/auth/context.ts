@@ -21,6 +21,8 @@ export interface Actor {
   migrations?: ReadonlySet<number>;
   /** a marketing company (079) looking at the sales pages read-only: its company id (also in `id`) — never an employee */
   partner?: string;
+  /** 105 — the marketing company sign-in's role (owner / manager / media_buyer) */
+  partnerRole?: string;
   /** when this session last talked to the server BEFORE this request (written every ≤ 5 minutes) — an offline record
    *  claiming an earlier time while the phone was online after it is not trusted */
   prevSeenAt?: Date | null;
@@ -112,7 +114,7 @@ export async function authenticate(q: Q, req: Req, opts: { allowPasswordChange?:
       if (p) {
         if (p.mustChangePassword) throw new AppError('forbidden', 'You must change your password first', { reason: 'must_change_password' });
         return { id: p.companyId, code: '', fullName: p.name, role: 'marketing_partner', perms: new Set(), sessionId: p.sessionId,
-          mustChangePassword: false, partner: p.companyId, known: await dbPermissionKeys(q), migrations: dbMigrations() };
+          mustChangePassword: false, partner: p.companyId, partnerRole: p.role, known: await dbPermissionKeys(q), migrations: dbMigrations() };
       }
     }
     if (await isPartnerToken(q, token)) throw new AppError('forbidden', 'Marketing company accounts see only their own pages', { reason: 'partner_account' });

@@ -11,6 +11,7 @@ import '../../theme/app_colors.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/employee_files.dart' show PickedDoc, pickDocument;
 import '../../widgets/employee_devices.dart' show EmployeeDevicesBox;
+import '../../widgets/company_team.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/glass_ui_widgets.dart';
 import '../../widgets/jph_form_ui.dart';
@@ -338,6 +339,8 @@ class _MarketingCompanyFormPageState extends State<MarketingCompanyFormPage> {
                             // a new device of the company waiting for approval (approve / refuse here, also without the notice)
                             if (!_isNew && _deviceLock)
                               EmployeeDevicesBox(employeeId: widget.id!, isDark: isDark, basePath: '/marketing-companies/${widget.id}'),
+                            // 105 — more sign-ins for the company, each with its role (مدير عام / ميديا باير)
+                            if (!_isNew) CompanyTeamBox(basePath: '/marketing-companies/${widget.id}/users', isDark: isDark),
 
                             _title(isDark, 'معلومات إضافية'),
                             _buildDropdownField(
