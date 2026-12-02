@@ -52,9 +52,11 @@ if [ "$MODE" = "update" ]; then
     A="$ROOT/$d/android"
     cp "$STAGE/$APK" "$A/$APK.tmp" && mv -f "$A/$APK.tmp" "$A/$APK"
     cp "$STAGE/$APK" "$A/value-attendance.apk.tmp" && mv -f "$A/value-attendance.apk.tmp" "$A/value-attendance.apk"
+    # the same fixed link under the app's name (2026-12-02, owner): jaurea.com/valunivo/android/valunivo.apk
+    cp "$STAGE/$APK" "$A/valunivo.apk.tmp" && mv -f "$A/valunivo.apk.tmp" "$A/valunivo.apk"
     cp "$STAGE/latest.json" "$A/latest.json.tmp" && mv -f "$A/latest.json.tmp" "$A/latest.json"
-    chmod 644 "$A/$APK" "$A/value-attendance.apk" "$A/latest.json"
-    [ "$(sha "$A/$APK")" = "$WANT" ] && [ "$(sha "$A/value-attendance.apk")" = "$WANT" ] || { echo "$d: installed file differs"; exit 1; }
+    chmod 644 "$A/$APK" "$A/value-attendance.apk" "$A/valunivo.apk" "$A/latest.json"
+    [ "$(sha "$A/$APK")" = "$WANT" ] && [ "$(sha "$A/value-attendance.apk")" = "$WANT" ] && [ "$(sha "$A/valunivo.apk")" = "$WANT" ] || { echo "$d: installed file differs"; exit 1; }
     echo "android update $d: $APK build $NEWB"
   done
   rm -rf "$STAGE"
@@ -69,8 +71,9 @@ elif [ "$MODE" = "rollback" ]; then
     [ "$(sha "$S/$OLDAPK")" = "$OLDSHA" ] || { echo "$d: backup damaged"; exit 1; }
     cp -p "$S/$OLDAPK" "$A/$OLDAPK"
     cp "$S/value-attendance.apk" "$A/value-attendance.apk.tmp" && mv -f "$A/value-attendance.apk.tmp" "$A/value-attendance.apk"
+    cp "$S/value-attendance.apk" "$A/valunivo.apk.tmp" && mv -f "$A/valunivo.apk.tmp" "$A/valunivo.apk"
     cp "$S/latest.json" "$A/latest.json.tmp" && mv -f "$A/latest.json.tmp" "$A/latest.json"
-    chmod 644 "$A/$OLDAPK" "$A/value-attendance.apk" "$A/latest.json"
+    chmod 644 "$A/$OLDAPK" "$A/value-attendance.apk" "$A/valunivo.apk" "$A/latest.json"
     echo "rollback $d: latest.json → $OLDAPK"
   done
 else

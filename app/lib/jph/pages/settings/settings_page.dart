@@ -516,16 +516,19 @@ class _SettingsPageState extends State<SettingsPage> {
 
                     const SizedBox(height: 14),
 
-                    SettingsTile(
-                      title: 'فحص الـ GPS',
-                      icon: Icons.gps_fixed_rounded,
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const GpsDiagnosticsPage()),
+                    // a marketing company's account has no attendance: no GPS check (2026-12-02, owner)
+                    if (!widget.partner) ...[
+                      SettingsTile(
+                        title: 'فحص الـ GPS',
+                        icon: Icons.gps_fixed_rounded,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const GpsDiagnosticsPage()),
+                        ),
                       ),
-                    ),
 
-                    const SizedBox(height: 14),
+                      const SizedBox(height: 14),
+                    ],
 
                     SettingsTile(
                       title: AppLocalizations.of(context, 'privacy') ?? 'سياسة الخصوصية',
@@ -892,7 +895,7 @@ class _SettingsPageState extends State<SettingsPage> {
 }
 
 /// the fixed download links the site serves (app/deploy/hostinger: the latest APK, the latest Windows installer)
-const _androidApkUrl = 'https://jaurea.com/valunivo/android/value-attendance.apk';
+const _androidApkUrl = 'https://jaurea.com/valunivo/android/valunivo.apk';
 const _windowsSetupUrl = 'https://jaurea.com/valunivo/windows/VALUNIVO-Setup.exe';
 
 /// one download button of the web app's settings (an icon and a label on the platform's colour)

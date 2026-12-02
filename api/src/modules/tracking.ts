@@ -26,15 +26,34 @@ import { closeEndedShifts, closeIncident, openIncident } from './exit-incidents.
 /** Who hears about an employee: HR/owner (attendance.read_all) + the employee's sales manager(s). */
 async function watchersOf(q: Q, employeeId: string, now: Date = new Date()): Promise<string[]> {
   const all = await holdersOf(q, 'attendance.read_all', [employeeId]);
-  const mgr = await q.query<{ id: string }>(`
+  // a sales manager on approved leave / recorded absence today hears nothing about his team (HR and the owner still do);
+  // he is back in the list as soon as he is back at work
+  const managers = await available(q, await directManagersOf(q, employeeId), now);
+  return [...new Set([...all, ...managers])];
+}
+
+/** the employee's own managers: his team's manager and his sales manager (active) */
+async function directManagersOf(q: Q, employeeId: string): Promise<string[]> {
+  return (await q.query<{ id: string }>(`
     SELECT DISTINCT x.id FROM employees e
       LEFT JOIN teams t ON t.id = e.team_id
       JOIN employees x ON x.id IN (t.manager_id, e.sales_manager_id)
-     WHERE e.id = $1 AND x.id <> $1 AND x.status = 'active' AND ${notSettled('x')}`, [employeeId]);
-  // a sales manager on approved leave / recorded absence today hears nothing about his team (HR and the owner still do);
-  // he is back in the list as soon as he is back at work
-  const managers = await available(q, mgr.rows.map((r) => r.id), now);
-  return [...new Set([...all, ...managers])];
+     WHERE e.id = $1 AND x.id <> $1 AND x.status = 'active' AND ${notSettled('x')}`, [employeeId])).rows.map((r) => r.id);
+}
+
+/**
+ * 2026-12-02 (owner): the shift follow-up's alerts — an unauthorized exit, back in the office, tracking stopped, weak
+ * GPS — no longer go to the employee's general manager or to the administrative officer(s). His own team / sales
+ * manager still hears them (even if he is also one of those), and so does everyone else who follows him.
+ */
+export const TRACKING_ALERTS = new Set(['unauthorized_exit', 'back_in_office', 'tracking_stopped', 'tracking_weak_gps']);
+export async function trackingQuiet(q: Q, employeeId: string): Promise<Set<string>> {
+  const gm = await generalManagerOf(q, employeeId);
+  const officers = await q.query<{ id: string }>(`
+    SELECT e.id FROM employees e JOIN roles r ON r.key = COALESCE(e.position_key, e.role_key)
+     WHERE e.status = 'active' AND (r.key = 'admin_officer' OR r.name_ar = 'مسؤول إداري')`);
+  const direct = new Set(await directManagersOf(q, employeeId));
+  return new Set([...(gm ? [gm] : []), ...officers.rows.map((x) => x.id)].filter((id) => !direct.has(id)));
 }
 
 /**
@@ -51,7 +70,9 @@ async function silentCauseOf(q: Q, employeeId: string, now: Date, staleMin: numb
 }
 
 async function tellWatchers(q: Q, employeeId: string, type: string, title: string, body: string, dedupeKey: string, now: Date = new Date()) {
+  const quiet = TRACKING_ALERTS.has(type) ? await trackingQuiet(q, employeeId) : new Set<string>();
   for (const to of await watchersOf(q, employeeId, now)) {
+    if (quiet.has(to)) continue;
     await notify(q, { to, type, title, body, entity: 'employee', entityId: employeeId, dedupeKey });
   }
 }
@@ -474,7 +495,9 @@ export const trackingModule: Module = (r, { db, clock }) => {
           await openIncident(q, { employeeId: a.id, workDate: l.date, exitAt: now, deviceKey });
           // the alarm: the employee (all his phones) + his general manager + the administrative officer (+ his watchers)
           const event = `${a.id}:${deviceKey}:${now.getTime()}`;
-          const to = await exitRecipients(q, a.id, now);
+          // (not his general manager / the administrative officer: TRACKING_ALERTS, 2026-12-02)
+          const quiet = await trackingQuiet(q, a.id);
+          const to = (await exitRecipients(q, a.id, now)).filter((id) => !quiet.has(id));
           const sent: (PushResult | null)[] = [];
           for (const r of to) {
             sent.push(await notify(q, { to: r, type: 'unauthorized_exit', title: `خروج غير مصرح: ${a.fullName}${onPhone}`, body: `${why}. ${where}.`,
