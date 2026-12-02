@@ -18,8 +18,8 @@ before(async () => {
   await h.db.query(`INSERT INTO integrations (source, access_token, active) VALUES ('meta', $1, true)
                     ON CONFLICT (source) DO UPDATE SET access_token = EXCLUDED.access_token, active = true`, [seal(TOKEN)]);
   await h.db.query(`INSERT INTO lead_campaigns (name, meta_campaign_ids) VALUES ('Readable', '{111}'), ('Foreign', '{222}')`);
-  await h.db.query(`INSERT INTO leads (full_name, phone, phone_norm, meta_campaign_id) VALUES ('A', '01000000001', '201000000001', '111'),
-                    ('B', '01000000002', '201000000002', '111')`);
+  await h.db.query(`INSERT INTO leads (full_name, phone, phone_norm, meta_campaign_id) VALUES ('عميل أول', '01000000001', '201000000001', '111'),
+                    ('عميل تاني', '01000000002', '201000000002', '111')`);
   globalThis.fetch = (async (url: any, init: any) => {
     const u = new URL(String(url));
     if (u.hostname !== 'graph.facebook.com') return realFetch(url, init);
