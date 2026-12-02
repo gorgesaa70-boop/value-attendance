@@ -41,38 +41,8 @@ async function directManagersOf(q: Q, employeeId: string): Promise<string[]> {
      WHERE e.id = $1 AND x.id <> $1 AND x.status = 'active' AND ${notSettled('x')}`, [employeeId])).rows.map((r) => r.id);
 }
 
-/**
- * 2026-12-02 (owner): the shift follow-up's alerts — an unauthorized exit, back in the office, tracking stopped, weak
- * GPS — no longer go to the employee's general manager or to the administrative officer(s). His own team / sales
- * manager still hears them (even if he is also one of those), and so does everyone else who follows him.
- */
-export const TRACKING_ALERTS = new Set(['unauthorized_exit', 'back_in_office', 'tracking_stopped', 'tracking_weak_gps']);
-export async function trackingQuiet(q: Q, employeeId: string): Promise<Set<string>> {
-  const gm = await generalManagerOf(q, employeeId);
-  const officers = await q.query<{ id: string }>(`
-    SELECT e.id FROM employees e JOIN roles r ON r.key = COALESCE(e.position_key, e.role_key)
-     WHERE e.status = 'active' AND (r.key = 'admin_officer' OR r.name_ar = 'مسؤول إداري')`);
-  const direct = new Set(await directManagersOf(q, employeeId));
-  return new Set([...(gm ? [gm] : []), ...officers.rows.map((x) => x.id)].filter((id) => !direct.has(id)));
-}
-
-/**
- * Why an employee's locations stopped (or never started), from what the server already keeps: his signed-in Android
- * phones with the app (push tokens) and whether one of them talked to the server in the last [staleMin] minutes.
- */
-async function silentCauseOf(q: Q, employeeId: string, now: Date, staleMin: number): Promise<SilentCause> {
-  const r = await one(q, `
-    SELECT count(DISTINCT COALESCE(s.device_id, s.id::text))::int AS phones,
-           COALESCE(bool_or(s.last_seen_at > $2::timestamptz - make_interval(mins => $3)), false) AS seen
-      FROM sessions s JOIN push_tokens p ON p.session_id = s.id AND p.platform = 'android'
-     WHERE s.employee_id = $1 AND s.revoked_at IS NULL AND s.expires_at > $2`, [employeeId, now, staleMin]);
-  return silentCause({ androidPhones: r?.phones ?? 0, androidSeenRecently: r?.seen === true });
-}
-
 async function tellWatchers(q: Q, employeeId: string, type: string, title: string, body: string, dedupeKey: string, now: Date = new Date()) {
-  const quiet = TRACKING_ALERTS.has(type) ? await trackingQuiet(q, employeeId) : new Set<string>();
   for (const to of await watchersOf(q, employeeId, now)) {
-    if (quiet.has(to)) continue;
     await notify(q, { to, type, title, body, entity: 'employee', entityId: employeeId, dedupeKey });
   }
 }
@@ -240,14 +210,16 @@ export async function sweep(q: Q, now: Date) {
         await tellWatchers(q, r.id, 'tracking_stopped', `التتبع مش شغال عند ${r.full_name}`,
           `سجّل حضور من ${sinceMin} دقيقة ومفيش ولا موقع وصل — ${why}.`, `tracking_stopped:${r.id}:${l.date}:none`, now);
       } else if (last !== null && isWeakFix(r.last_acc === null ? null : Number(r.last_acc))) {
+        // (2026-12-02: a reading that proved him inside — the office Wi-Fi — is usable whatever its GPS accuracy: next to
+        // the office Wi-Fi nobody is told «location not precise»)
         // G2: locations arrive but none is usable (accuracy worse than 200 m — e.g. «الموقع التقريبي» on Android): nobody
         // can tell inside from outside. One weak sample never warns; a run of them since the last usable fix does.
         const w = await one(q, `
           WITH good AS (SELECT max(at) AS at FROM tracking_pings
-                         WHERE employee_id = $1 AND at >= $2 AND (accuracy_m IS NULL OR accuracy_m <= $3))
+                         WHERE employee_id = $1 AND at >= $2 AND (accuracy_m IS NULL OR accuracy_m <= $3 OR inside IS TRUE))
           SELECT good.at AS last_good,
                  (SELECT count(*)::int FROM tracking_pings p WHERE p.employee_id = $1 AND p.at >= $2 AND p.accuracy_m > $3
-                     AND p.at > COALESCE(good.at, '-infinity'::timestamptz)) AS weak
+                     AND p.inside IS NOT TRUE AND p.at > COALESCE(good.at, '-infinity'::timestamptz)) AS weak
             FROM good`, [r.id, r.check_in_at, WEAK_GPS_M]);
         const lastGood = w?.last_good ? new Date(w.last_good) : null;
         if (weakStreakDue({ lastGoodAt: lastGood, checkInAt: new Date(r.check_in_at), now, staleMin: stale, weakSince: w?.weak ?? 0 })) {
@@ -495,9 +467,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
           await openIncident(q, { employeeId: a.id, workDate: l.date, exitAt: now, deviceKey });
           // the alarm: the employee (all his phones) + his general manager + the administrative officer (+ his watchers)
           const event = `${a.id}:${deviceKey}:${now.getTime()}`;
-          // (not his general manager / the administrative officer: TRACKING_ALERTS, 2026-12-02)
-          const quiet = await trackingQuiet(q, a.id);
-          const to = (await exitRecipients(q, a.id, now)).filter((id) => !quiet.has(id));
+          const to = await exitRecipients(q, a.id, now);
           const sent: (PushResult | null)[] = [];
           for (const r of to) {
             sent.push(await notify(q, { to: r, type: 'unauthorized_exit', title: `خروج غير مصرح: ${a.fullName}${onPhone}`, body: `${why}. ${where}.`,
