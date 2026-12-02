@@ -458,6 +458,9 @@ class JphRouter {
             'earlyTiers': p['tiers'],
             if (p['earlyDeduction'] != null) 'earlyDeduction': p['earlyDeduction'] == true,
             if (p['weekendAbsenceRule'] != null) 'weekendAbsenceRule': p['weekendAbsenceRule'] == true,
+            // 104 — الانصراف التلقائي (null window = to the end of the day: sent as null on purpose)
+            if (p.containsKey('autoCheckoutEnabled')) 'autoCheckoutEnabled': p['autoCheckoutEnabled'] == true,
+            if (p.containsKey('autoCheckoutWindowMinutes')) 'autoCheckoutWindowMinutes': p['autoCheckoutWindowMinutes'],
           });
           return _ok({'message': 'تم حفظ إعدادات خصم التأخير'});
         // «شرائح خروج بدون إذن» + حد الغياب (proposed 094): separate from the late / early tiers above

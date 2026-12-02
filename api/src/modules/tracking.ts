@@ -78,7 +78,7 @@ export async function exitRecipients(q: Q, employeeId: string, now: Date = new D
  * The employee-side conditions of the alarm (the shift, the office and the permission are checked on each ping):
  * the company follow-up is on, «تتبع أثناء العمل» is on for him, and he has «حضور وانصراف».
  */
-export async function trackingEligibility(q: Q, employeeId: string, now?: Date, opts: { ignoreAttendance?: boolean } = {}): Promise<{ on: boolean; reason: string | null; endsInMinutes?: number | null; startsInMinutes?: number | null }> {
+export async function trackingEligibility(q: Q, employeeId: string, now?: Date, opts: { ignoreAttendance?: boolean } = {}): Promise<{ on: boolean; reason: string | null; endsInMinutes?: number | null; startsInMinutes?: number | null; afterShift?: boolean; shiftEndsInMinutes?: number | null }> {
   const r = await one(q, `
     SELECT s.tracking_enabled AS company, ${WORK_TRACKING_SQL('e')} AS employee, NOT e.attendance_exempt AS attendance
       FROM employees e CROSS JOIN company_settings s WHERE e.id = $1`, [employeeId]);
@@ -87,7 +87,8 @@ export async function trackingEligibility(q: Q, employeeId: string, now?: Date, 
   // shift-based (2026-11-26): only inside his scheduled shift on a working day, between check-in and check-out, never on
   // an approved leave / absence or a holiday — the server decides, the app only follows its answer
   const sh = await shiftOf(q, employeeId, now, opts.ignoreAttendance === true);
-  return { on: sh.eligible, reason: sh.reason, endsInMinutes: sh.endsInMinutes, startsInMinutes: sh.startsInMinutes ?? null };
+  return { on: sh.eligible, reason: sh.reason, endsInMinutes: sh.endsInMinutes, startsInMinutes: sh.startsInMinutes ?? null,
+    afterShift: (sh as { afterShift?: boolean }).afterShift === true, shiftEndsInMinutes: (sh as { shiftEndsInMinutes?: number }).shiftEndsInMinutes ?? null };
 }
 
 /**
@@ -100,7 +101,15 @@ export async function shiftOf(q: Q, employeeId: string, now: Date, ignoreAttenda
   if (!d) return { eligible: false, reason: 'no_employee' as const, endsInMinutes: null, startsInMinutes: undefined };
   return shiftEligibility({ nowMinutes: l.minutes, isoDow: l.isoDow, weekendDays: d.weekendDays, holiday: d.holiday,
     onLeave: d.onLeave, shiftStart: d.start, shiftEnd: d.end,
-    checkedIn: ignoreAttendance || !!d.attendance, checkedOut: !ignoreAttendance && !!d.attendance?.checkOutAt });
+    checkedIn: ignoreAttendance || !!d.attendance, checkedOut: !ignoreAttendance && !!d.attendance?.checkOutAt,
+    afterShiftMinutes: await autoCheckoutWindow(q) });
+}
+
+/** 104 — the automatic check-out's follow-up after the shift (minutes; Infinity = to the day's end), null = off */
+export async function autoCheckoutWindow(q: Q): Promise<number | null> {
+  const s = await one(q, `SELECT * FROM company_settings`);
+  if (!s || s.auto_checkout_enabled !== true) return null;
+  return s.auto_checkout_window_minutes === null || s.auto_checkout_window_minutes === undefined ? Infinity : Number(s.auto_checkout_window_minutes);
 }
 
 /** a short, location-free summary of what the pushes did (for the audit log) */
@@ -281,10 +290,40 @@ async function nudgeSilentPhones(q: Q, employeeId: string, date: string, now: Da
  *  الآن»); answering it opens the app there, so that phone is followed too. Only when he is followed during work. */
 export async function ringOtherPhonesAtCheckIn(q: Q, employeeId: string, exceptSession: string, date: string, now: Date) {
   try {
-    if (!(await trackingEligibility(q, employeeId, now)).on) return;
+    const e = await trackingEligibility(q, employeeId, now);
+    if (!e.on || e.afterShift) return;
     const phones = await androidPhones(q, employeeId, now, { except: exceptSession });
     await callPhones(q, employeeId, phones, 'checkin_other_phone', 'Valunivo Call', 'ابدأ عملك الآن', date, 'tracking.checkin_call');
   } catch { /* a ring must never undo a check-in */ }
+}
+
+/**
+ * 104 — the automatic check-out: the attendance row gets its check-out at the time he left (never before the check-in),
+ * with the reading that showed it; the punch evidence gets an «auto_checkout» row; an open exit incident ends there;
+ * he is told. Returns the check-out time, or null when he had already checked out.
+ */
+export async function autoCheckOut(q: Q, x: { employeeId: string; attendanceId: string; leftAt: Date; detectedAt: Date; lat: number; lng: number;
+  acc: number | null; sessionId: string; deviceId: string | null; deviceLabel: string | null }): Promise<Date | null> {
+  const open = await one(q, `SELECT * FROM attendance WHERE id = $1 FOR UPDATE`, [x.attendanceId]);
+  if (!open || open.check_out_at) return null;
+  const inAt = new Date(open.check_in_at).getTime();
+  const at = new Date(Math.max(x.leftAt.getTime(), inAt + 60_000));
+  await q.query(`UPDATE attendance SET check_out_at = $2, original_check_out_at = $2, check_out_lat = $3, check_out_lng = $4,
+                   check_out_accuracy_m = $5, check_out_offline = false WHERE id = $1`, [open.id, at, x.lat, x.lng, x.acc]);
+  await audit(q, x.employeeId, 'attendance.auto_check_out', 'attendance', open.id, undefined,
+    { at, detectedAt: x.detectedAt, lat: x.lat, lng: x.lng, acc: x.acc, device: x.deviceLabel });
+  await (await import('./exit-incidents.ts')).closeIncident(q, x.employeeId, at, 'checked_out');
+  await q.query(`
+    INSERT INTO attendance_events (employee_id, step, server_received_at, used_time, offline, lat, lng, accuracy_m, session_id, device_id,
+                                   state, flags, reply_status)
+    VALUES ($1, 'check_out', $2, $3, false, $4, $5, $6, $7, $8, 'accepted', $9, 200)`,
+    [x.employeeId, x.detectedAt, at, x.lat, x.lng, x.acc, x.sessionId, x.deviceId, ['auto_checkout']]);
+  const m = local(at).minutes;
+  const hhmm = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  await notify(q, { to: x.employeeId, type: 'auto_check_out', title: 'اتسجل انصرافك تلقائي ✅',
+    body: `خرجت من المكتب الساعة ${hhmm} بعد نهاية الشيفت، فاتسجل انصرافك بالوقت ده.`, entity: 'attendance', entityId: open.id,
+    dedupeKey: `auto_check_out:${open.id}` });
+  return at;
 }
 
 export const trackingModule: Module = (r, { db, clock }) => {
@@ -352,6 +391,9 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const onPhone = (dv?.phones ?? 0) > 1 && deviceLabel ? ` (من جهاز: ${deviceLabel})` : '';
     let departure = false; // this ping opened a new «left the office» event (its record already says localAlarm)
     let inside: boolean | null = null, evidence: Evidence = null, evidenceWhy: string | null = null, recheckSeconds: number | null = null;
+    // 104: after the shift (automatic check-out on) the follow-up only waits for him to leave: that records his check-out
+    const afterShift = elig.afterShift === true;
+    let autoOut: Date | null = null;
     await db.tx(async (q) => {
       const prev = await one(q, `SELECT * FROM tracking_state WHERE employee_id = $1 AND device_key = $2 FOR UPDATE`, [a.id, deviceKey]);
       if (offline && prev && new Date(prev.last_ping_at) > now) {
@@ -401,7 +443,19 @@ export const trackingModule: Module = (r, { db, clock }) => {
       const outing = await activeOuting(q, a.id, l.date, now);
       const authorized = !!outing && new Date(outing.expected_return_at) > now;
       const hhmm = (d: Date) => { const m = local(d).minutes; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
-      if (dec.exitAt) {
+      // 104 — after the shift: the confirmed exit (or a phone already confirmed outside, e.g. left a little before the
+      // end) records the check-out at the time he left. No exit alarm, no incident, no deduction after the shift; a
+      // fake location never checks anyone out.
+      const leftAt = afterShift && !mocked
+        ? (dec.exitAt ?? (dec.state === false && ev.evidence === 'outside' && awaySince ? awaySince : null))
+        : null;
+      if (afterShift) {
+        if (leftAt) {
+          autoOut = await autoCheckOut(q, { employeeId: a.id, attendanceId: att.id, leftAt, detectedAt: now, lat, lng, acc,
+            sessionId: a.sessionId, deviceId: deviceKey || null, deviceLabel });
+          if (autoOut) { awaySince = null; inside = false; }
+        }
+      } else if (dec.exitAt) {
         // confirmed: the exit started at the first outside reading of the run
         awaySince = dec.exitAt;
         departure = true;
@@ -470,8 +524,10 @@ export const trackingModule: Module = (r, { db, clock }) => {
       await q.query(`DELETE FROM tracking_pings WHERE at < $1::timestamptz - interval '14 days'`, [now]);
     });
     // a ring the phone did by itself that did not open a new event here (e.g. the server already knew him outside)
-    if (localAlarm && !departure) await audit(db, a.id, 'tracking.local_alarm', 'employee', a.id, undefined, { at: now, device: deviceLabel, inside });
+    if (localAlarm && !departure && !afterShift) await audit(db, a.id, 'tracking.local_alarm', 'employee', a.id, undefined, { at: now, device: deviceLabel, inside });
     await sweep(db, clock());
+    // 104: checked out automatically — the phone stops following
+    if (autoOut) return ok({ tracking: false, reason: 'auto_checked_out', checkedOutAt: (autoOut as Date).toISOString(), inside: false, state: false, evidenceWhy });
     // `inside`: what this reading says (null = it proves nothing); `state`: the confirmed place of this phone
     return ok({ tracking: true, inside: evidence === null ? null : evidence === 'inside', state: inside, evidenceWhy,
       intervalMinutes: cfg.tracking_interval_minutes,
@@ -489,6 +545,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
     // office areas so the phone can ring by itself when it leaves them, even with no internet
     const locs = await activeOffices(db);
     return ok({ enabled: elig.on, reason: elig.reason, endsInMinutes: elig.endsInMinutes ?? null, startsInMinutes: elig.startsInMinutes ?? null, intervalMinutes: s.tracking_interval_minutes,
+      // 104: past the shift end, still followed only for the automatic check-out — the phone never rings «outside» then
+      afterShift: elig.afterShift === true, shiftEndsInMinutes: elig.shiftEndsInMinutes ?? null,
       awayMarginM: s.away_margin_m ?? 0, weakFixM: WEAK_GPS_M,
       // + the office Wi-Fi access points: connected to one of them = in the office (103)
       offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),

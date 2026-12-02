@@ -308,6 +308,15 @@ export const orgModule: Module = (r, { db }) => {
       }
       policy = { mode, hours: hours === null || hours === undefined ? null : Number(hours), exitTiers, exitOn };
     }
+    // 104 — automatic check-out: on / off and how long after the shift end it keeps following (null = to the day's end).
+    // Refused before 104 is installed (never silently ignored); validated before anything is written.
+    let autoOut: { on: boolean; window: number | null } | null = null;
+    if (b.autoCheckoutEnabled !== undefined || b.autoCheckoutWindowMinutes !== undefined) {
+      if (!('auto_checkout_enabled' in before)) throw new AppError('unprocessable', 'Automatic check-out needs migration 104', { reason: 'not_installed' });
+      const window = b.autoCheckoutWindowMinutes === undefined ? before.auto_checkout_window_minutes
+        : b.autoCheckoutWindowMinutes === null ? null : num(b, 'autoCheckoutWindowMinutes', { int: true, min: 30, max: 1440 })!;
+      autoOut = { on: bool(b, 'autoCheckoutEnabled') ?? before.auto_checkout_enabled, window: window === null || window === undefined ? null : Number(window) };
+    }
     // the GPS location policy (proposed 099) is not a general setting: it has its own endpoint, open only to the owner
     // and the administrative officer (PATCH /attendance/location-policy) — refused here, never silently ignored
     if (LOCATION_POLICY_FIELDS.some((f) => b[f] !== undefined)) {
@@ -358,6 +367,9 @@ export const orgModule: Module = (r, { db }) => {
     if (policy) {
       s3 = await one(db, `UPDATE company_settings SET absence_threshold_mode = $1, absence_threshold_hours = $2,
           unauthorized_exit_tiers = $3::jsonb, unauthorized_exit_deduction = $4 RETURNING *`, [policy.mode, policy.hours, JSON.stringify(policy.exitTiers), policy.exitOn]);
+    }
+    if (autoOut) {
+      s3 = await one(db, `UPDATE company_settings SET auto_checkout_enabled = $1, auto_checkout_window_minutes = $2 RETURNING *`, [autoOut.on, autoOut.window]);
     }
     await audit(db, a.id, 'settings.update', 'settings', null, publicSettings(before), publicSettings(s3));
     return ok({ settings: publicSettings(s3) });
