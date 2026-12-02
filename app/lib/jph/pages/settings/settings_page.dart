@@ -516,16 +516,19 @@ class _SettingsPageState extends State<SettingsPage> {
 
                     const SizedBox(height: 14),
 
-                    SettingsTile(
-                      title: 'فحص الـ GPS',
-                      icon: Icons.gps_fixed_rounded,
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const GpsDiagnosticsPage()),
+                    // a marketing company's account has no attendance: no GPS check (2026-12-02, owner)
+                    if (!widget.partner) ...[
+                      SettingsTile(
+                        title: 'فحص الـ GPS',
+                        icon: Icons.gps_fixed_rounded,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const GpsDiagnosticsPage()),
+                        ),
                       ),
-                    ),
 
-                    const SizedBox(height: 14),
+                      const SizedBox(height: 14),
+                    ],
 
                     SettingsTile(
                       title: AppLocalizations.of(context, 'privacy') ?? 'سياسة الخصوصية',

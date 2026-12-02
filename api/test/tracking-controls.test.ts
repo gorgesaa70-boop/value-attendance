@@ -66,21 +66,25 @@ test('the 4 combinations: config + ping say who is followed, and why not', async
   assert.equal((await h.call(c.t.e1, 'POST', '/tracking/ping', IN)).body.inside, true);
 });
 
-test('unauthorized exit: the employee, his general manager and the administrative officer — once each', async () => {
+// 2026-12-02 (owner): the follow-up's alerts no longer go to the general manager or the administrative officer — the
+// employee, his own managers and the others who follow him (HR / owner) still hear them, once each
+test('unauthorized exit: the employee and those who follow him — not his general manager or the administrative officer', async () => {
   at('2026-03-10T08:30:00Z');
   const r = await h.call(c.t.e1, 'POST', '/tracking/ping', { ...AWAY, localAlarm: true });
   assert.equal(r.body.inside, false);
   assert.equal(await count(c.ids.e1, 'unauthorized_exit_self'), 1, 'the employee');
-  assert.equal(await count(gm, 'unauthorized_exit'), 1, 'his general manager');
-  assert.equal(await count(ao, 'unauthorized_exit'), 1, 'the administrative officer');
+  assert.equal(await count(c.ids.hr, 'unauthorized_exit'), 1, 'HR (follows him)');
+  assert.equal(await count(gm, 'unauthorized_exit'), 0, 'not his general manager');
+  assert.equal(await count(ao, 'unauthorized_exit'), 0, 'not the administrative officer');
   assert.equal(await count(c.ids.sm2, 'unauthorized_exit'), 0, 'another team\'s sales manager is not told');
   assert.equal(await count(c.ids.e1, 'unauthorized_exit'), 0, 'not sent to himself as a manager alert');
   assert.equal(await count(c.ids.e3, 'unauthorized_exit'), 0, 'colleagues never see it');
   // still outside: no new event, no repeat
   at('2026-03-10T08:36:00Z');
   await h.call(c.t.e1, 'POST', '/tracking/ping', AWAY);
-  assert.equal(await count(gm, 'unauthorized_exit'), 1);
-  assert.equal(await count(ao, 'unauthorized_exit'), 1);
+  assert.equal(await count(c.ids.hr, 'unauthorized_exit'), 1);
+  assert.equal(await count(gm, 'unauthorized_exit'), 0);
+  assert.equal(await count(ao, 'unauthorized_exit'), 0);
   // the stages are logged without coordinates in the dispatch record
   const d = (await h.db.query(`SELECT after FROM audit_log WHERE action = 'tracking.alert_dispatch' AND entity_id = $1`, [c.ids.e1])).rows;
   assert.equal(d.length, 1);
@@ -98,7 +102,7 @@ test('back in the office, then out again: a new event alerts again', async () =>
   await h.call(c.t.e1, 'POST', '/tracking/ping', IN);
   at('2026-03-10T09:00:00Z');
   await h.call(c.t.e1, 'POST', '/tracking/ping', AWAY);
-  assert.equal(await count(gm, 'unauthorized_exit'), 2);
+  assert.equal(await count(c.ids.hr, 'unauthorized_exit'), 2);
   assert.equal(await count(c.ids.e1, 'unauthorized_exit_self'), 2);
 });
 
@@ -110,7 +114,7 @@ test('an approved visit: no alarm', async () => {
   assert.equal((await h.call(c.t.hr, 'POST', `/outings/${v.body.outing.id}/decision`, { decision: 'approve' })).status, 200);
   at('2026-03-10T09:20:00Z');
   await h.call(c.t.e1, 'POST', '/tracking/ping', AWAY);
-  assert.equal(await count(gm, 'unauthorized_exit'), 2, 'unchanged');
+  assert.equal(await count(c.ids.hr, 'unauthorized_exit'), 2, 'unchanged');
   assert.equal((await h.db.query(`SELECT count(*)::int AS n FROM audit_log WHERE action = 'tracking.authorized_exit' AND actor_id = $1`, [c.ids.e1])).rows[0].n, 1);
 });
 
@@ -126,7 +130,7 @@ test('turning «تتبع أثناء العمل» off mid-shift stops the alarm a
   const stopped = (await h.db.query(`SELECT count(*)::int AS n FROM notifications WHERE type = 'tracking_stopped' AND entity_id = ANY($1)`,
     [[c.ids.e1, c.ids.e2]])).rows[0].n;
   assert.equal(stopped, 0);
-  assert.equal(await count(gm, 'unauthorized_exit'), 2, 'unchanged');
+  assert.equal(await count(c.ids.hr, 'unauthorized_exit'), 2, 'unchanged');
   // the attendance record is untouched: check-out still works
   assert.equal((await h.call(c.t.e1, 'POST', '/attendance/check-out', {})).status, 200);
 });
@@ -140,7 +144,7 @@ test('no general manager set: the «المدير» role holders hear it instead'
   await h.call(c.t.e2, 'POST', '/tracking/ping', AWAY);
   const n = (await h.db.query(`SELECT recipient_id FROM notifications WHERE type = 'unauthorized_exit' AND entity_id = $1`, [c.ids.e2])).rows.map((x) => x.recipient_id);
   assert.ok(n.includes(gm) && n.includes(gm2), 'both «المدير» holders');
-  assert.ok(n.includes(ao), 'the administrative officer');
+  assert.ok(!n.includes(ao), 'not the administrative officer (2026-12-02)');
   assert.equal(new Set(n).size, n.length, 'one notification per person');
 });
 

@@ -238,6 +238,41 @@ class LocationFix {
       } catch (_) {/* not reported on this platform */}
     }
 
+    // 2026-12-02 (owner): the office Wi-Fi FIRST — heard loudly (or connected), it settles the punch at once instead of
+    // waiting for the GPS to settle indoors. One quick fresh reading is still taken: the server needs a real, recent
+    // location, and a fake or approximate one is never covered by the Wi-Fi (the server applies the same rule).
+    if (precise) {
+      final wifi0 = await OfficeWifi.current();
+      final seen0 = OfficeWifi.officeSightings(await OfficeWifi.nearby(), policy.offices);
+      if (OfficeWifi.presence(wifi0?.bssid, seen0, policy.offices) == WifiPresence.strong) {
+        progress.value = (state: FixState.improving, samples: 0, bestM: null);
+        Position? p;
+        try {
+          p = await Geolocator.getCurrentPosition(
+              locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 8)));
+        } catch (_) {
+          try {
+            p = await Geolocator.getLastKnownPosition();
+          } catch (_) {}
+        }
+        if (p != null) {
+          final s0 = FixSample.of(p);
+          if (DateTime.now().toUtc().difference(s0.at).inSeconds <= 60) {
+            final fix = fuse([s0])!;
+            final j = judgeFix(fix, policy, stable: true);
+            final bad = j.state == FixState.mocked || j.state == FixState.suspicious;
+            final r = FixReport(state: bad ? j.state : FixState.wifi, fix: fix, samples: [s0], distanceM: j.distanceM,
+                confidence: bad ? j.confidence : 1, stable: true, precise: precise, took: DateTime.now().difference(started),
+                rounds: 1, policy: policy, wifiBssid: wifi0?.bssid, wifiSsid: wifi0?.ssid, wifiSeen: seen0,
+                wifiPresence: WifiPresence.strong);
+            progress.value = null;
+            return last = r;
+          }
+        }
+        // no fresh reading in time: the normal GPS check below (the Wi-Fi still covers it at the end)
+      }
+    }
+
     final target = policy.maxAccuracyM;
     final samples = <FixSample>[];
     progress.value = (state: FixState.improving, samples: 0, bestM: null);
