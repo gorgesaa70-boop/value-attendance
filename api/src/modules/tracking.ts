@@ -41,6 +41,19 @@ async function directManagersOf(q: Q, employeeId: string): Promise<string[]> {
      WHERE e.id = $1 AND x.id <> $1 AND x.status = 'active' AND ${notSettled('x')}`, [employeeId])).rows.map((r) => r.id);
 }
 
+/**
+ * Why an employee's locations stopped (or never started), from what the server already keeps: his signed-in Android
+ * phones with the app (push tokens) and whether one of them talked to the server in the last [staleMin] minutes.
+ */
+async function silentCauseOf(q: Q, employeeId: string, now: Date, staleMin: number): Promise<SilentCause> {
+  const r = await one(q, `
+    SELECT count(DISTINCT COALESCE(s.device_id, s.id::text))::int AS phones,
+           COALESCE(bool_or(s.last_seen_at > $2::timestamptz - make_interval(mins => $3)), false) AS seen
+      FROM sessions s JOIN push_tokens p ON p.session_id = s.id AND p.platform = 'android'
+     WHERE s.employee_id = $1 AND s.revoked_at IS NULL AND s.expires_at > $2`, [employeeId, now, staleMin]);
+  return silentCause({ androidPhones: r?.phones ?? 0, androidSeenRecently: r?.seen === true });
+}
+
 async function tellWatchers(q: Q, employeeId: string, type: string, title: string, body: string, dedupeKey: string, now: Date = new Date()) {
   for (const to of await watchersOf(q, employeeId, now)) {
     await notify(q, { to, type, title, body, entity: 'employee', entityId: employeeId, dedupeKey });
