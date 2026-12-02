@@ -89,21 +89,21 @@ class ShiftTracker {
     if (_ringedOutside || await _allowedOut()) return false;
     // «تتبع أثناء العمل» / «حضور وانصراف» switched off since the shift started: no ring, stop
     // (asked at the moment of leaving; with no internet the phone rings on its last known settings)
-    Map<String, dynamic>? c;
+    Map<String, dynamic>? cfg;
     try {
-      c = await _api?.get('/tracking/config');
-      if (c != null && c['enabled'] != true) {
+      cfg = await _api?.get('/tracking/config');
+      if (cfg != null && cfg['enabled'] != true) {
         final p = await SharedPreferences.getInstance();
         await p.setBool('tracking_enabled', false);
         await stop();
         return false;
       }
     } catch (_) {
-      c = null;
+      cfg = null;
     }
     // 104: after the shift (automatic check-out) leaving is no violation — no ring; the server checks him out
     final p = await SharedPreferences.getInstance();
-    if (pastShiftEnd(c, p.getInt('shift_end_ms'), DateTime.now(), (ms) => p.setInt('shift_end_ms', ms))) {
+    if (pastShiftEnd(cfg, p.getInt('shift_end_ms'), DateTime.now(), (ms) => p.setInt('shift_end_ms', ms))) {
       _urgent = true; // tell the server now: his exit is his check-out
       return false;
     }

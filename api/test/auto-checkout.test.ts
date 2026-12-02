@@ -39,8 +39,8 @@ test('the rule (pure): followed after the shift only when on, checked in, and wi
   assert.deepEqual([on.eligible, on.afterShift, on.endsInMinutes], [true, true, 24 * 60 - (18 * 60 + 10)]);
   assert.equal(shiftEligibility({ ...base, nowMinutes: 20 * 60 + 1, afterShiftMinutes: 120 }).eligible, false, 'past the window');
   assert.equal(shiftEligibility({ ...base, nowMinutes: 18 * 60 + 10, afterShiftMinutes: Infinity, checkedOut: true }).eligible, false);
-  const inShift = shiftEligibility({ ...base, nowMinutes: 17 * 60 });
-  assert.deepEqual([inShift.eligible, inShift.afterShift, inShift.shiftEndsInMinutes], [true, undefined, 60]);
+  const inShift = shiftEligibility({ ...base, nowMinutes: 17 * 60, afterShiftMinutes: Infinity });
+  assert.deepEqual([inShift.eligible, inShift.afterShift, inShift.endsInMinutes], [true, undefined, 60]);
 });
 
 test('the setting: off by default; on with a window (null = to the day\'s end); a bad window is refused', async () => {

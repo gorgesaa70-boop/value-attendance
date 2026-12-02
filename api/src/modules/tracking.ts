@@ -88,7 +88,9 @@ export async function trackingEligibility(q: Q, employeeId: string, now?: Date, 
   // an approved leave / absence or a holiday — the server decides, the app only follows its answer
   const sh = await shiftOf(q, employeeId, now, opts.ignoreAttendance === true);
   return { on: sh.eligible, reason: sh.reason, endsInMinutes: sh.endsInMinutes, startsInMinutes: sh.startsInMinutes ?? null,
-    afterShift: (sh as { afterShift?: boolean }).afterShift === true, shiftEndsInMinutes: (sh as { shiftEndsInMinutes?: number }).shiftEndsInMinutes ?? null };
+    // minutes to the shift end (0 once past it, in the automatic check-out's follow-up)
+    afterShift: (sh as { afterShift?: boolean }).afterShift === true,
+    shiftEndsInMinutes: !sh.eligible ? null : (sh as { afterShift?: boolean }).afterShift === true ? 0 : sh.endsInMinutes };
 }
 
 /**

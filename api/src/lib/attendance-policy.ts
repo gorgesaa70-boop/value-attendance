@@ -53,7 +53,7 @@ export function shiftEligibility(x: {
   shiftStart: string; shiftEnd: string; checkedIn: boolean; checkedOut: boolean;
   /** 104 — automatic check-out on: minutes the follow-up goes on after the shift end (Infinity = to the day's end) */
   afterShiftMinutes?: number | null;
-}): { eligible: boolean; reason: TrackingBlock | null; endsInMinutes: number | null; startsInMinutes?: number; afterShift?: boolean; shiftEndsInMinutes?: number } {
+}): { eligible: boolean; reason: TrackingBlock | null; endsInMinutes: number | null; startsInMinutes?: number; afterShift?: boolean } {
   const start = timeToMinutes(x.shiftStart), end = timeToMinutes(x.shiftEnd);
   const no = (reason: TrackingBlock) => ({ eligible: false, reason, endsInMinutes: null });
   if (x.holiday) return no('holiday');
@@ -67,13 +67,13 @@ export function shiftEligibility(x: {
     const window = x.afterShiftMinutes;
     if (window && window > 0 && end > start && x.checkedIn && !x.checkedOut) {
       const until = Math.min(24 * 60, end + window);
-      if (x.nowMinutes < until) return { eligible: true, reason: null, endsInMinutes: until - x.nowMinutes, afterShift: true, shiftEndsInMinutes: 0 };
+      if (x.nowMinutes < until) return { eligible: true, reason: null, endsInMinutes: until - x.nowMinutes, afterShift: true };
     }
     return no('shift_ended');
   }
   if (!x.checkedIn) return no('not_checked_in');
   if (x.checkedOut) return no('checked_out');
-  return { eligible: true, reason: null, endsInMinutes: end - x.nowMinutes, shiftEndsInMinutes: end - x.nowMinutes };
+  return { eligible: true, reason: null, endsInMinutes: end - x.nowMinutes };
 }
 
 // ------------------------------------------------------------------------------------------------ «شرائح خروج بدون إذن»
