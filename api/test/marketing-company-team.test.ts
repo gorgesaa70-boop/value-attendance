@@ -128,7 +128,7 @@ test('managing the team: a manager never locks himself out; turned off / new pas
   assert.equal((await h.call(c.t.owner, 'PATCH', `/marketing-companies/${co}/users/${buyerId}`, { active: true, password: PW })).status, 200);
   tBuyer = await firstSignIn('01012345678', 'device-buyer-0000000000000000001');
   // the company's own password changes: its own other sessions end, its team keeps theirs
-  const second = await signIn('boss@media.test', PW, 'device-boss-00000000000000000002');
+  const second = await signIn('boss@media.test', PW, 'device-boss-00000000000000000001'); // (its linked phone, signed in twice)
   assert.equal(second.status, 200);
   assert.equal((await h.call(tCo, 'POST', '/auth/change-password', { currentPassword: PW, newPassword: NEW })).status, 200);
   assert.equal((await h.call(second.body.token, 'GET', '/partner/meta')).status, 401);
