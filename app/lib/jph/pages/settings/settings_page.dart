@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart' hide Text;
+import 'package:url_launcher/url_launcher.dart';
 import 'permissions_page.dart';
 import '../../../core/app_updater.dart';
 import '../cash/cashbox_hub_page.dart';
@@ -558,6 +560,34 @@ class _SettingsPageState extends State<SettingsPage> {
 
                     const SizedBox(height: 14),
 
+                    // the web app has nothing to update: two downloads side by side instead (2026-12-02, owner) —
+                    // the Android app (APK) and the Windows app (installer), the same fixed links the site serves
+                    if (kIsWeb)
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 7),
+                        padding: const EdgeInsets.all(12),
+                        decoration: Glass.panel(appController.isDark, r: 18),
+                        child: Row(children: [
+                          Expanded(
+                            child: _DownloadButton(
+                              label: 'تنزيل APK',
+                              icon: const Icon(Icons.android_rounded, color: Colors.white, size: 24),
+                              color: const Color(0xFF3DDC84),
+                              url: _androidApkUrl,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _DownloadButton(
+                              label: 'تنزيل EXE',
+                              icon: const _WindowsLogo(size: 20, color: Colors.white),
+                              color: const Color(0xFF0078D4),
+                              url: _windowsSetupUrl,
+                            ),
+                          ),
+                        ]),
+                      )
+                    else
                     Container(
                       margin: const EdgeInsets.symmetric(vertical: 7),
                       decoration: Glass.panel(appController.isDark, r: 18),
@@ -857,6 +887,61 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// the fixed download links the site serves (app/deploy/hostinger: the latest APK, the latest Windows installer)
+const _androidApkUrl = 'https://jaurea.com/valunivo/android/value-attendance.apk';
+const _windowsSetupUrl = 'https://jaurea.com/valunivo/windows/VALUNIVO-Setup.exe';
+
+/// one download button of the web app's settings (an icon and a label on the platform's colour)
+class _DownloadButton extends StatelessWidget {
+  final String label, url;
+  final Widget icon;
+  final Color color;
+  const _DownloadButton({required this.label, required this.icon, required this.color, required this.url});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: 52,
+        child: ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: color,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+          onPressed: () => launchUrl(Uri.parse(url), webOnlyWindowName: '_blank'),
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
+            icon,
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(label, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: Colors.white)),
+            ),
+          ]),
+        ),
+      );
+}
+
+/// the Windows mark: four panes
+class _WindowsLogo extends StatelessWidget {
+  final double size;
+  final Color color;
+  const _WindowsLogo({required this.size, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final gap = size * 0.08, pane = (size - gap) / 2;
+    Widget p() => Container(width: pane, height: pane, color: color);
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Column(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [p(), p()]),
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [p(), p()]),
+      ]),
     );
   }
 }
