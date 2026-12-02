@@ -9,6 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'app_version.dart';
 import 'office_geofence.dart';
 import 'office_wifi.dart';
 import 'ring_alert.dart';
@@ -186,7 +187,9 @@ class _Worker {
     _recheckAt = null;
     _lastSent = DateTime.now();
     await _flush(p);
+    final ver = await AppVersion.get();
     final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
+      'platform': 'android', if (ver != null) 'app': ver,
       if (_wifi != null) 'wifiBssid': _wifi!.bssid,
       if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
         'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()]};
@@ -298,6 +301,11 @@ class _Worker {
       await finish();
       return null;
     }
+    // 104: after the shift (automatic check-out) leaving is no violation — no ring; the server checks him out
+    if (_pastShift) {
+      _urgent = true; // tell the server now: his exit is his check-out
+      return true;
+    }
     await p.setBool('bg_ringed_outside', true);
     try {
       await RingAlert.show(id: 7001, title: 'إنت برّه نطاق المكتب ⚠️',
@@ -306,14 +314,20 @@ class _Worker {
     return true;
   }
 
+  /// past the shift end (104), from the last config read in [_stillFollowed]
+  bool _pastShift = false;
+
   Future<bool> _stillFollowed(SharedPreferences p) async {
+    Map<String, dynamic>? c;
     try {
-      final c = await api.get('/tracking/config');
-      await p.setBool('tracking_enabled', c['enabled'] == true);
-      return c['enabled'] == true;
+      c = await api.get('/tracking/config');
     } catch (_) {
-      return true;
+      c = null;
     }
+    _pastShift = pastShiftEnd(c, p.getInt('shift_end_ms'), DateTime.now(), (ms) => p.setInt('shift_end_ms', ms));
+    if (c == null) return true;
+    await p.setBool('tracking_enabled', c['enabled'] == true);
+    return c['enabled'] == true;
   }
 
   /// An approved permission / visit right now (asked from the server, else the last answer kept on the phone).

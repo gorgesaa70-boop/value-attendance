@@ -265,6 +265,41 @@ export const attendanceModule: Module = (r, { db, clock }) => {
     });
   });
 
+  /**
+   * 2026-12-02: a punch the PHONE stopped before sending (its location check said «outside» / «uncertain» / «weak»…) is
+   * reported here, so the evidence list shows every failed try with its reading — before, only what reached the server
+   * was recorded. Recording only: it never changes attendance. At most 40 a day per person; the phone's own claims are
+   * stored as claims (state «refused», refusal «phone_<its state>»).
+   */
+  r.post('/attendance/attempts', async (req) => {
+    const a = await authenticate(db, req);
+    const b = obj(req.body ?? {});
+    const step = b.step === 'check_out' ? 'check_out' : b.step === 'check_in' ? 'check_in' : null;
+    if (!step) throw invalid('step must be check_in or check_out', { field: 'step' });
+    const state = typeof b.state === 'string' && /^[a-z]{2,20}$/.test(b.state) ? b.state : null;
+    if (!state) throw invalid('state is required', { field: 'state' });
+    const now = clock();
+    const n = (await one(db, `SELECT count(*)::int AS n FROM attendance_events WHERE employee_id = $1 AND refusal LIKE 'phone\\_%'
+                               AND server_received_at > $2::timestamptz - interval '1 day'`, [a.id, now]))?.n ?? 0;
+    if (n >= 40) return ok({ recorded: false });
+    const lat = num(b, 'lat', { optional: true, min: -90, max: 90 }) ?? null;
+    const lng = num(b, 'lng', { optional: true, min: -180, max: 180 }) ?? null;
+    const acc = num(b, 'accuracyM', { optional: true, min: 0, max: 100000 }) ?? null;
+    const dist = num(b, 'distanceM', { optional: true, min: -100000, max: 10000000 }) ?? null;
+    const flags = ['phone_check'];
+    if (b.wifiHeard === true) flags.push('office_wifi_heard');
+    if (b.wifiConnected === true) flags.push('office_wifi');
+    if (acc !== null && acc > 200) flags.push('low_accuracy');
+    if (lat === null || lng === null) flags.push('no_location');
+    const ses = await one(db, `SELECT device_id FROM sessions WHERE id = $1`, [a.sessionId]);
+    await db.query(`
+      INSERT INTO attendance_events (employee_id, step, server_received_at, offline, lat, lng, accuracy_m, mocked, session_id, device_id, state, refusal, flags)
+      VALUES ($1,$2,$3,false,$4,$5,$6,$7,$8,$9,'refused',$10,$11)`,
+      [a.id, step, now, lat, lng, acc, b.mocked === true ? true : null, a.sessionId, ses?.device_id ?? null,
+       `phone_${state}`.slice(0, 80), [...flags, ...(dist !== null ? [`distance_${Math.round(Math.max(0, dist))}m`] : [])]]);
+    return ok({ recorded: true });
+  });
+
   r.post('/attendance/check-out', async (req) => {
     const a = await authenticate(db, req);
     return withPunchEvidence(db, a, req, 'check_out', clock(), async () => {

@@ -113,7 +113,7 @@ enum FixState {
   uncertain('مش متأكدين إنك جوه المكتب — قرّب من نص المكتب واستنى ثواني'),
   verified('تم التحقق ✅'),
   noOffice('تم أخذ الموقع ✅'),
-  wifi('متصل بواي فاي المكتب ✅');
+  wifi('واي فاي المكتب ✅');
 
   final String message;
   const FixState(this.message);
@@ -173,7 +173,12 @@ class FixReport {
 
   /// the Wi-Fi access point the phone was connected to at the check (sent next to the location)
   final String? wifiBssid, wifiSsid;
-  FixReport({this.wifiBssid, this.wifiSsid, required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
+
+  /// the office access points the phone heard in its scan at the check (sent next to the location; never the
+  /// neighbours' networks) and what the office Wi-Fi says (2026-12-02)
+  final List<WifiSighting> wifiSeen;
+  final WifiPresence wifiPresence;
+  FixReport({this.wifiBssid, this.wifiSsid, this.wifiSeen = const [], this.wifiPresence = WifiPresence.absent, required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
       required this.stable, required this.precise, required this.took, required this.rounds, required this.policy})
       : finishedAt = DateTime.now().toUtc();
 
@@ -192,6 +197,7 @@ class FixReport {
       if (!precise) 'approximate': true,
       if (f.frozen) 'fixFrozen': true,
       if (wifiBssid != null) 'wifiBssid': wifiBssid,
+      if (wifiSeen.isNotEmpty) 'wifiSeen': [for (final s in wifiSeen) s.toJson()],
     };
   }
 
@@ -287,10 +293,13 @@ class LocationFix {
     final fix = fuse(samples)!;
     final stable = samples.length >= 3 ? isStable(samples, targetM: math.max(target, fix.accuracyM)) : false;
     var j = judgeFix(fix, policy, stable: stable);
-    // connected to the office Wi-Fi: it stands in for a GPS fix that is weak / unsettled / on the edge / bounced
-    // outside indoors (the server applies the same rule) — never for a fake or approximate location
+    // the office Wi-Fi — connected, or heard loudly in a fresh scan (2026-12-02, the shift follow-up's rule): it stands in
+    // for a GPS fix that is weak / unsettled / on the edge / bounced outside indoors (the server applies the same rule)
+    // — never for a fake or approximate location
     final wifi = await OfficeWifi.current();
-    if (OfficeWifi.onOffice(wifi?.bssid, policy.offices) &&
+    final seen = OfficeWifi.officeSightings(await OfficeWifi.nearby(), policy.offices);
+    final presence = OfficeWifi.presence(wifi?.bssid, seen, policy.offices);
+    if (presence == WifiPresence.strong &&
         const [FixState.weak, FixState.unstable, FixState.uncertain, FixState.outside].contains(j.state)) {
       j = (state: FixState.wifi, distanceM: j.distanceM, confidence: 1);
     }
@@ -298,7 +307,7 @@ class LocationFix {
     if (!precise && j.state != FixState.mocked) j = (state: FixState.approximate, distanceM: j.distanceM, confidence: j.confidence);
     final r = FixReport(state: j.state, fix: fix, samples: samples, distanceM: j.distanceM, confidence: j.confidence,
         stable: stable, precise: precise, took: DateTime.now().difference(started), rounds: rounds, policy: policy,
-        wifiBssid: wifi?.bssid, wifiSsid: wifi?.ssid);
+        wifiBssid: wifi?.bssid, wifiSsid: wifi?.ssid, wifiSeen: seen, wifiPresence: presence);
     progress.value = null;
     return last = r;
   }

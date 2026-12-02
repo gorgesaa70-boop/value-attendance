@@ -15,7 +15,7 @@
  * Before 099 is installed every column read here is missing: the policy falls back to today's values and the punch
  * works exactly as before (the evidence row simply has no location_check).
  */
-import { officeByWifi } from '../lib/office-wifi.ts';
+import { officeByWifiEvidence } from '../lib/office-wifi.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, invalid, type ErrorCode } from '../http/errors.ts';
 import { num } from '../http/validate.ts';
@@ -150,8 +150,9 @@ export interface LocationCheck {
   mock: 'mocked' | 'clean' | 'unavailable' | 'not_reported';
   /** how the phone got the fix (locationSchema 3), and the speed from the previous known place */
   samples: number | null; spreadM: number | null; stable: boolean | null; approximate: boolean; frozen: boolean; jumpKmh: number | null;
-  /** connected to this office's Wi-Fi at the punch (103) */
+  /** connected to this office's Wi-Fi at the punch (103), or hearing it loudly in a scan (2026-12-02) */
   wifiOffice?: string | null;
+  wifiVia?: 'connected' | 'scan';
   policy: { maxAccuracyM: number; boundaryToleranceM: number; maxAgeSeconds: number; maxClockSkewSeconds: number; maxNetworkDelaySeconds: number; requireFixTime: boolean };
 }
 
@@ -268,17 +269,20 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   const policy = await locationPolicy(q);
   const reading = readingOf(body);
   const prev = reading && opts.employeeId && policy.installed ? await previousPoint(q, opts.employeeId, opts.now) : null;
-  // connected to an office's Wi-Fi (103): recorded on the evidence; at check-in it stands in for a GPS fix that is
-  // too weak / on the edge / bounced outside indoors — never for a fake, stale, approximate or suspicious one
-  const wifiOffice = await officeByWifi(q, body.wifiBssid);
-  const withWifi = (c: LocationCheck | null) => (c && wifiOffice ? { ...c, wifiOffice: wifiOffice.name } : c);
+  // the office Wi-Fi — connected (103), or heard loudly in the phone's fresh scan (2026-12-02, the shift follow-up's
+  // rule): recorded on the evidence; at a punch it stands in for a GPS fix that is too weak / on the edge / bounced
+  // outside indoors — never for a fake, stale, approximate or suspicious one
+  const wifiOffice = await officeByWifiEvidence(q, body.wifiBssid, body.wifiSeen);
+  const withWifi = (c: LocationCheck | null) => (c && wifiOffice ? { ...c, wifiOffice: wifiOffice.name, wifiVia: wifiOffice.via } : c);
   if (!opts.enforce && offices.length && policy.installed && policy.mode === 'enforce') {
     // check-out under «enforce»: a valid, fresh GPS reading is required (never the office itself)
     if (lat === undefined || lng === undefined || acc === undefined) {
       throw invalid('لازم الموقع عشان تسجّل الانصراف — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
     }
     const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, 'evidence', prev);
-    if (refusal) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = check; throw refusal; }
+    // in the office's Wi-Fi: a GPS too weak indoors does not block the check-out (a fake / stale / approximate one still does)
+    const wifiCoversOut = refusal && wifiOffice && String((refusal as AppError & { details?: { reason?: string } }).details?.reason ?? '') === 'accuracy_insufficient';
+    if (refusal && !wifiCoversOut) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = check; throw refusal; }
     return { ...notRequired, check: withWifi(check) };
   }
   if (!offices.length || !opts.enforce) {

@@ -66,3 +66,34 @@ export const PUNCH_REFUSAL_AR: Record<PunchRefusal, string> = {
   device_link_off_browser: 'تسجيل الحضور من المتصفح محتاج «ربط الحساب بالجهاز» — سجّل من تطبيق الموبايل أو كلّم الإدارة',
   device_link_required: 'تسجيل الحضور محتاج «ربط الحساب بالجهاز» — كلّم الإدارة',
 };
+
+/**
+ * 2026-12-02: the shift follow-up is fed by the Android app only. A computer (Windows) or a browser gives a location
+ * from the IP / nearby networks (100–400 m), never inside a 30 m office, and was followed as one more «phone» — its
+ * readings raised false exits and «tracking stopped» alerts. Such a session may still check in / out (the device rule
+ * decides that); it simply does not feed the follow-up. Decided from the server's own record of the device (the label
+ * the app gave when it was approved), the browser Origin, or the platform the app now sends — each can only say
+ * «not a phone» (nothing here makes a session trusted).
+ */
+export function notAPhone(p: { label: string | null | undefined; browser: boolean; platform: unknown }): boolean {
+  if (p.browser) return true;
+  if (typeof p.platform === 'string' && p.platform !== '' && p.platform !== 'android') return true;
+  const label = String(p.label ?? '');
+  return label.startsWith('كمبيوتر ') || label.startsWith('متصفح ');
+}
+
+/** the app version a phone reports («1.0.256» or «1.0.256+256»), or null */
+export function appVersionOf(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  return /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}(\+[0-9]{1,6})?$/.test(s) ? s : null;
+}
+
+/** what is stored as the session's client (sessions.user_agent) once a phone reports its version */
+export const appUserAgent = (version: string) => `VALUNIVO/${version} android`;
+
+/** the version back out of a stored user agent (null for any other client) */
+export function versionFromUserAgent(ua: unknown): string | null {
+  const m = /^VALUNIVO\/([0-9.+]+) /.exec(String(ua ?? ''));
+  return m ? m[1] : null;
+}

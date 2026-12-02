@@ -145,3 +145,20 @@ List<String> remember(List<String> recent, double lat, double lng) {
   final out = [...recent.where((x) => x != k), k];
   return out.length > 60 ? out.sublist(out.length - 60) : out;
 }
+
+
+/// 104 — the automatic check-out: past the shift end the follow-up only waits for the employee to leave (the server
+/// records his check-out then), so the phone never rings «outside». The shift end is kept from the last
+/// /tracking/config answer, for when there is no internet at the moment of leaving. Returns true = past the shift end.
+bool pastShiftEnd(Map<String, dynamic>? cfg, int? savedEndMs, DateTime now, void Function(int endMs) save) {
+  if (cfg != null) {
+    if (cfg['afterShift'] == true) {
+      save(now.millisecondsSinceEpoch);
+      return true;
+    }
+    final m = cfg['shiftEndsInMinutes'];
+    if (m is num) save(now.add(Duration(minutes: m.toInt())).millisecondsSinceEpoch);
+    return false;
+  }
+  return savedEndMs != null && now.millisecondsSinceEpoch >= savedEndMs;
+}

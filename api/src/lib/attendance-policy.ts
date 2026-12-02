@@ -51,7 +51,9 @@ export type TrackingBlock = 'not_working_day' | 'holiday' | 'on_leave' | 'before
 export function shiftEligibility(x: {
   nowMinutes: number; isoDow: number; weekendDays: number[]; holiday: boolean; onLeave: boolean;
   shiftStart: string; shiftEnd: string; checkedIn: boolean; checkedOut: boolean;
-}): { eligible: boolean; reason: TrackingBlock | null; endsInMinutes: number | null; startsInMinutes?: number } {
+  /** 104 — automatic check-out on: minutes the follow-up goes on after the shift end (Infinity = to the day's end) */
+  afterShiftMinutes?: number | null;
+}): { eligible: boolean; reason: TrackingBlock | null; endsInMinutes: number | null; startsInMinutes?: number; afterShift?: boolean } {
   const start = timeToMinutes(x.shiftStart), end = timeToMinutes(x.shiftEnd);
   const no = (reason: TrackingBlock) => ({ eligible: false, reason, endsInMinutes: null });
   if (x.holiday) return no('holiday');
@@ -59,7 +61,16 @@ export function shiftEligibility(x: {
   if (x.onLeave) return no('on_leave');
   // before the shift: never followed, even after an early check-in; the app is told when it starts (to re-check then)
   if (x.nowMinutes < start) return { ...no('before_shift'), startsInMinutes: start - x.nowMinutes };
-  if (x.nowMinutes >= end) return no('shift_ended');
+  if (x.nowMinutes >= end) {
+    // 104: still checked in after the shift → followed for the configured time, only so that his exit records the
+    // check-out (no exit alarm, no incident after the shift)
+    const window = x.afterShiftMinutes;
+    if (window && window > 0 && end > start && x.checkedIn && !x.checkedOut) {
+      const until = Math.min(24 * 60, end + window);
+      if (x.nowMinutes < until) return { eligible: true, reason: null, endsInMinutes: until - x.nowMinutes, afterShift: true };
+    }
+    return no('shift_ended');
+  }
   if (!x.checkedIn) return no('not_checked_in');
   if (x.checkedOut) return no('checked_out');
   return { eligible: true, reason: null, endsInMinutes: end - x.nowMinutes };

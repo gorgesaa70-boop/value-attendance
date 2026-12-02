@@ -458,6 +458,9 @@ class JphRouter {
             'earlyTiers': p['tiers'],
             if (p['earlyDeduction'] != null) 'earlyDeduction': p['earlyDeduction'] == true,
             if (p['weekendAbsenceRule'] != null) 'weekendAbsenceRule': p['weekendAbsenceRule'] == true,
+            // 104 — الانصراف التلقائي (null window = to the end of the day: sent as null on purpose)
+            if (p.containsKey('autoCheckoutEnabled')) 'autoCheckoutEnabled': p['autoCheckoutEnabled'] == true,
+            if (p.containsKey('autoCheckoutWindowMinutes')) 'autoCheckoutWindowMinutes': p['autoCheckoutWindowMinutes'],
           });
           return _ok({'message': 'تم حفظ إعدادات خصم التأخير'});
         // «شرائح خروج بدون إذن» + حد الغياب (proposed 094): separate from the late / early tiers above
@@ -484,6 +487,13 @@ class JphRouter {
           return _ok(pl.cast<String, dynamic>());
         // ---------------------------------------------------------------- الخزينة (office / HR cashboxes) — only /cash/* paths
         // تعديل وقت الحضور / الانصراف من التقرير اليومي (المدير / HR / المالك) — the original times and who edited stay on record
+        // a punch the phone stopped before sending (its location check): recorded on the server's evidence list
+        case 'attendance_attempt':
+          await _api.post('/attendance/attempts', {
+            for (final k in const ['step', 'state', 'lat', 'lng', 'accuracyM', 'mocked', 'distanceM', 'wifiConnected', 'wifiHeard'])
+              if (p[k] != null) k: p[k],
+          });
+          return _ok({});
         case 'attendance_correct':
           final emp = await _id(p['uid']);
           final out = '${p['checkOut'] ?? ''}';
