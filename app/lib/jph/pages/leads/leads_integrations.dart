@@ -43,6 +43,20 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       _d = r;
     });
     if (r['partner'] != true && r['success'] != false) _loadOauth();
+    if (r['success'] != false && lm(r['meta'])['hasToken'] == true) _loadMetaCampaigns();
+  }
+
+  /// right after loading (and so right after connecting Facebook): the Meta campaigns the account reaches (for the
+  /// «running, not linked» alert and the picker) and each linked campaign's live check
+  Future<void> _loadMetaCampaigns() async {
+    final results = await Future.wait([lget('/integrations/meta/campaigns'), lget('/integrations/meta/campaigns/health')]);
+    if (!mounted) return;
+    setState(() {
+      final r = results[0];
+      _metaList = ll(r['campaigns']);
+      _metaErr = '${r['error'] ?? ''}'.isEmpty ? null : '${r['error']}';
+      _health = {for (final h in ll(results[1]['campaigns'])) '${h['id']}': h};
+    });
   }
 
   /// the official Meta connection's state (GET /integrations/meta/oauth/status) — never a token
@@ -530,6 +544,65 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
   // ------------------------------------------------------------------ Meta campaigns → our campaigns
   List<Map<String, dynamic>> _metaList = [];
   String? _metaErr;
+  Map<String, Map<String, dynamic>> _health = {};
+
+  /// Meta's campaign state in words (effective_status)
+  String _stateLabel(String s) => switch (s.toUpperCase()) {
+        'ACTIVE' => tr('شغالة'),
+        'PAUSED' || 'CAMPAIGN_PAUSED' || 'ADSET_PAUSED' => tr('متوقفة'),
+        'ARCHIVED' => tr('متأرشفة'),
+        'DELETED' => tr('ممسوحة'),
+        'IN_PROCESS' || 'PENDING_REVIEW' => tr('بتتراجع'),
+        'WITH_ISSUES' || 'DISAPPROVED' => tr('فيها مشكلة'),
+        '' => '',
+        _ => s,
+      };
+
+  /// one linked Meta campaign's live state under its campaign: read and how many leads it brought, or Meta's refusal
+  Widget _healthLine(String id) {
+    final h = _health[id];
+    if (h == null) return const SizedBox.shrink();
+    final name = '${h['name'] ?? ''}'.isNotEmpty ? '${h['name']}' : _metaName(id);
+    final leads = (h['leads'] as num? ?? 0).toInt();
+    final good = h['ok'] == true;
+    final unknown = h['ok'] == null;
+    final color = good ? Ar.green : unknown ? Ar.amber : Ar.red;
+    final state = _stateLabel('${h['status'] ?? ''}');
+    final text = good
+        ? '$name${state.isEmpty ? '' : ' ($state)'} — ${tr('متوصلة')}، ${leads == 0 ? tr('لسه مجاش منها ليدز') : '${tr('جابت')} $leads ${tr('ليد')}'}'
+        : '$name — ${tr('مش قادرين نقرا الحملة دي')}: ${h['error'] ?? ''}${leads > 0 ? ' (${tr('جابت قبل كده')} $leads ${tr('ليد')})' : ''}';
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 40, bottom: 4),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(good ? Icons.check_circle_rounded : Icons.error_rounded, size: 16, color: color),
+        const SizedBox(width: 6),
+        Expanded(child: Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: good ? JphUi.text(isDark) : color))),
+      ]),
+    );
+  }
+
+  /// the running Meta campaigns that feed none of ours (their leads would not come in) — shown right after connecting
+  List<Widget> _unlinkedRunning() {
+    final linked = {for (final c in ll(_d['campaigns'])) for (final m in (c['metaCampaignIds'] as List? ?? const [])) '$m'};
+    final rows = _metaList.where((m) => '${m['status']}'.toUpperCase() == 'ACTIVE' && !linked.contains('${m['id']}')).toList();
+    if (rows.isEmpty) return const [];
+    return [
+      const SizedBox(height: 8),
+      Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: Ar.amber.withOpacity(0.12), borderRadius: BorderRadius.circular(12)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${tr('فيه')} ${rows.length} ${tr('حملة شغالة على فيسبوك مش مربوطة بحملة من حملاتنا — ليدزها مش هتدخل:')}',
+              style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
+          for (final m in rows)
+            Text('• ${'${m['name']}'.isEmpty ? m['id'] : m['name']}${'${m['account'] ?? ''}'.isEmpty ? '' : ' · ${m['account']}'}',
+                style: TextStyle(color: JphUi.sub(isDark))),
+          const SizedBox(height: 4),
+          Text(tr('اربطها من زرار «حملات Meta» (أيقونة فيسبوك) جنب الحملة بتاعتها تحت.'), style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+        ]),
+      ),
+    ];
+  }
 
   String _metaName(String id) {
     for (final m in [..._metaList, ...ll(_d['metaSeen'])]) {
@@ -594,9 +667,12 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
     if (!mounted) return;
     final chosen = {for (final m in (c['metaCampaignIds'] as List? ?? const [])) '$m'};
     final options = <String, String>{};
+    final states = <String, String>{};
+    // the list comes running-first from the server; the campaigns only seen in leads come after it
     for (final m in [..._metaList, ...ll(_d['metaSeen'])]) {
       final id = '${m['id']}';
       options.putIfAbsent(id, () => '${m['name'] ?? ''}'.isEmpty ? id : '${m['name']}${m['account'] != null ? ' · ${m['account']}' : ''}');
+      if (m['status'] != null) states.putIfAbsent(id, () => '${m['status']}');
     }
     for (final id in chosen) {
       options.putIfAbsent(id, () => id);
@@ -614,7 +690,15 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
               value: chosen.contains(e.key),
               onChanged: (v) => set(() => v == true ? chosen.add(e.key) : chosen.remove(e.key)),
               title: Text(e.value, style: const TextStyle(fontWeight: FontWeight.w800)),
-              subtitle: Text(e.key),
+              subtitle: Text.rich(TextSpan(children: [
+                if (_stateLabel(states[e.key] ?? '').isNotEmpty)
+                  TextSpan(
+                      text: '${_stateLabel(states[e.key]!)}  ',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          color: (states[e.key] ?? '').toUpperCase() == 'ACTIVE' ? Ar.green : JphUi.sub(isDark))),
+                TextSpan(text: e.key),
+              ])),
               controlAffinity: ListTileControlAffinity.leading,
             ),
           Row(children: [
@@ -634,6 +718,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
           ]),
         ], () async {
       final r = await lpost('/leads/campaigns/${c['id']}/partner', {'metaCampaignIds': chosen.toList()}, method: 'patch', ok: tr('اتحفظ ✅'));
+      if (r['success'] == true) _health = {};
       if (mounted) JphUi.toast(context, r);
       return r['success'] == true;
     });
@@ -704,11 +789,12 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         Text(tr('كل حملة: حملات Meta اللي بتغذيها والسيلز اللي بيستقبلوا'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
         Text(tr('الليد بينزل على الحملة اللي حملة Meta بتاعته (أو فورمه) مربوطة بيها، ويتوزع على السيلز بتوع الحملة بالطريقة اللي تختارها.'),
             style: TextStyle(color: JphUi.sub(isDark))),
+        ..._unlinkedRunning(),
         ..._unlinkedSeen(),
         if (ro) Align(alignment: AlignmentDirectional.centerStart,
             child: dirBtn(isDark, tr('حملة جديدة'), Icons.add_rounded, () => _partnerCampaign(), primary: true)),
         const SizedBox(height: 6),
-        for (final c in ll(_d['campaigns']))
+        for (final c in ll(_d['campaigns'])) ...[
           ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
@@ -732,6 +818,9 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
             ]),
             onTap: () => ro ? _metaLink(c) : _campaignRoute(c),
           ),
+          // under it: each of its Meta campaigns checked live (read + its leads, or Meta's refusal and why)
+          for (final m in (c['metaCampaignIds'] as List? ?? const [])) _healthLine('$m'),
+        ],
       ]),
     ]);
   }
