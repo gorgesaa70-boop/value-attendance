@@ -360,7 +360,9 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
        WHERE c.id = $1`, [p.companyId]);
     const files = await db.query(`SELECT kind, file_name, uploaded_at FROM marketing_company_files WHERE company_id = $1`, [p.companyId]);
     // 105 — the agreement (its %, its monthly fee, the contract date and documents) is for its owner / manager only
-    const fin = canFinance(p);
+    // the agreement (%, monthly fee, contract date and documents) is shown on the company's OWN sign-in only — never to a
+    // team account (manager or media buyer); a manager still gets the payments and their codes (canFinance)
+    const fin = isCompanyLogin(p);
     const me = p.userId ? await one(db, `SELECT name, login_email, login_phone FROM marketing_company_users WHERE id = $1`, [p.userId]) : null;
     return ok({
       profile: {
@@ -370,7 +372,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
         manager: c.manager_name ?? null, generalManager: c.gm_name ?? null,
         campaigns: (await campaignsOf(p)).map((x) => ({ id: x.id, name: x.name, active: x.active })),
         files: Object.fromEntries(files.rows.filter((f) => fin || f.kind === 'logo').map((f) => [f.kind, { fileName: f.file_name, uploadedAt: iso(f.uploaded_at) }])),
-        me: { name: p.userName ?? c.name, role: p.role, canFinance: fin, canManageTeam: canManageTeam(p), companyLogin: isCompanyLogin(p) },
+        me: { name: p.userName ?? c.name, role: p.role, canFinance: canFinance(p), canSeeAgreement: fin, canManageTeam: canManageTeam(p), companyLogin: isCompanyLogin(p) },
       },
     });
   });
@@ -379,7 +381,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
   r.get('/partner/files/:kind', async (req) => {
     const p = await partner(req);
     if (!['contract', 'financial_plan', 'execution_vision', 'logo'].includes(req.params.kind)) throw notFound();
-    if (req.params.kind !== 'logo' && !canFinance(p)) throw forbidden('ملفات التعاقد للمدير العام بتاع الشركة بس');
+    if (req.params.kind !== 'logo' && !isCompanyLogin(p)) throw forbidden('ملفات التعاقد بتظهر على حساب الشركة نفسه بس');
     const f = await one(db, `SELECT * FROM marketing_company_files WHERE company_id = $1 AND kind = $2`, [p.companyId, req.params.kind]);
     if (!f) throw notFound('مفيش ملف');
     return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id)).toString('base64') });

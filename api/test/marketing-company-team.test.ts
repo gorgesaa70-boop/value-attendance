@@ -83,8 +83,13 @@ test('a media buyer: campaigns and leads yes; the agreement, the contract, the p
   const prof = (await h.call(tBuyer, 'GET', '/partner/profile')).body.profile;
   assert.deepEqual([prof.defaultPct, prof.monthlyFee, prof.contractDate], [null, null, null]);
   assert.equal(prof.me.role, 'media_buyer'); assert.equal(prof.me.canFinance, false);
-  const full = (await h.call(tMgr, 'GET', '/partner/profile')).body.profile;
-  assert.equal(full.monthlyFee, 900, 'a manager sees the agreement');
+  // the agreement is the company's own sign-in's only — a manager doesn't see it either
+  const mgr = (await h.call(tMgr, 'GET', '/partner/profile')).body.profile;
+  assert.deepEqual([mgr.defaultPct, mgr.monthlyFee, mgr.contractDate, mgr.me.canSeeAgreement], [null, null, null, false]);
+  assert.equal((await h.call(tMgr, 'GET', '/partner/files/contract')).status, 403);
+  const own = (await h.call(tCo, 'GET', '/partner/profile')).body.profile;
+  assert.equal(own.monthlyFee, 900, 'the company\'s own sign-in sees its agreement');
+  assert.equal(own.me.canSeeAgreement, true);
   assert.equal((await h.call(tBuyer, 'GET', '/partner/files/contract')).status, 403);
   // its work
   assert.equal((await h.call(tBuyer, 'GET', '/partner/meta')).status, 200);

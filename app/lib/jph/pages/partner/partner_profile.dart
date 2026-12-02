@@ -187,7 +187,8 @@ class _PartnerProfilePageState extends State<PartnerProfilePage> {
       final fixed = data['kind'] == 'fixed';
       // 105 — who signed in: the company's own sign-in, a manager, or a media buyer (who never sees the agreement / money)
       final me = lm(data['me']);
-      final fin = me['canFinance'] != false;
+      // the accounting and documents boxes: the company's own sign-in only (no team account — manager or media buyer)
+      final fin = me['canSeeAgreement'] == true || (me.isEmpty);
       final companyLogin = me['companyLogin'] != false;
       final roleAr = me['role'] == 'media_buyer' ? 'ميديا باير' : me['role'] == 'manager' ? 'مدير عام' : 'شركة تسويق';
       return AppBackground(

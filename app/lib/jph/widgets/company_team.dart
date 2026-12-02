@@ -6,7 +6,7 @@ import 'jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// 105 — a marketing company's team accounts («حسابات الفريق»): each with its own e-mail / mobile + password and a role:
-///  • مدير عام  — sees everything the company's own sign-in sees (its agreement, payments and their codes too)
+///  • مدير عام  — payments and their codes, the team; not the accounting / documents boxes (company's own sign-in only)
 ///  • ميديا باير — campaigns, Meta, leads and their phones, adding a lead / a campaign; never the agreement or money.
 /// The same box on the office's company form (basePath /marketing-companies/:id/users) and on the company's own profile
 /// (basePath /partner/team). The server decides who may do what; this only shows it.
@@ -77,7 +77,7 @@ class _CompanyTeamBoxState extends State<CompanyTeamBox> {
         const SizedBox(height: 4),
         Text(role == 'media_buyer'
             ? 'الحملات والليدز وأرقامهم وإضافة ليد / حملة — من غير النسبة والمبلغ الشهري والعقد والمدفوعات وأكوادها'
-            : 'بيشوف كل حاجة زي حساب الشركة: الاتفاقات المالية والمدفوعات وأكواد الصرف وحسابات الفريق',
+            : 'الحملات والليدز والمدفوعات وأكواد الصرف وحسابات الفريق — من غير مربع المحاسبة والمستندات (لحساب الشركة نفسه بس)',
             style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
       ]),
       JphUi.input(isDark: isDark, label: 'الإيميل (للدخول)', controller: email, icon: Icons.email_rounded, big: false),
@@ -136,7 +136,7 @@ class _CompanyTeamBoxState extends State<CompanyTeamBox> {
           Expanded(child: Text('حسابات الفريق', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: text))),
           TextButton.icon(onPressed: () => _edit(null), icon: const Icon(Icons.person_add_alt_1_rounded), label: const Text('حساب جديد')),
         ]),
-        Text('كل حساب بدخول وكلمة مرور خاصة بيه وصلاحياته. الميديا باير مبيشوفش النسبة ولا المبلغ الشهري ولا العقد ولا المدفوعات.',
+        Text('كل حساب بدخول وكلمة مرور خاصة بيه وصلاحياته. مربع المحاسبة والمستندات بيظهر لحساب الشركة نفسه بس — والميديا باير كمان مبيشوفش المدفوعات.',
             style: TextStyle(fontSize: 12.5, color: sub)),
         const SizedBox(height: 8),
         if (_loading)
