@@ -44,6 +44,7 @@ if [ -s "$STAGE/android/latest.json" ]; then
   test -n "$APK" && test -s "$STAGE/android/$APK" || { echo "android update incomplete"; exit 1; }
   cp "$STAGE/android/$APK" "$APP/android/$APK"
   cp "$STAGE/android/$APK" "$APP/android/value-attendance.apk"   # fixed link for a first / manual install
+  cp "$STAGE/android/$APK" "$APP/android/valunivo.apk"           # the same, under the app's name (2026-12-02, owner)
   cp "$STAGE/android/latest.json" "$APP/android/latest.json"
   # phones on a version from before the move still ask the old address
   mkdir -p "$OLD/android"
