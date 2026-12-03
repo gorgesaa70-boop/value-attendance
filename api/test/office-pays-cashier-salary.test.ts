@@ -8,12 +8,13 @@ import { harness, cast, PW, confirmPayout, type Harness } from './helpers.ts';
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>; let tGm = '';
 
 before(async () => {
-  h = await harness('2026-03-01T06:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
   const gm = await h.call(c.t.owner, 'POST', '/employees', { code: 'GM1', fullName: 'المدير العام', role: 'manager' });
   await h.db.query(`UPDATE employees SET must_change_password = false, password_hash = (SELECT password_hash FROM employees WHERE code = 'E1') WHERE id = $1`, [gm.body.id]);
   tGm = await h.login('GM1', PW);
   for (const id of [c.ids.hr, c.ids.e1]) {
     await h.db.query(`INSERT INTO employee_salaries (employee_id, base_salary, updated_by) VALUES ($1, 6000, $2)`, [id, c.ids.owner]);
+    await h.db.query(`UPDATE employees SET attendance_exempt = true WHERE id = $1`, [id]);
   }
 });
 after(async () => { await h.close(); });
