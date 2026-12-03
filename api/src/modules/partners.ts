@@ -775,6 +775,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     await needTeam();
     const f = await readUser(b, true);
     return db.tx(async (q) => {
+      await pinTo(q, 'crm');   // the company's lock is taken in crm (core only holds a read-only copy), where its users live
       const c = await one(q, `SELECT id FROM marketing_companies WHERE id = $1 FOR UPDATE`, [companyId]);
       if (!c) throw notFound();
       const n = await one(q, `SELECT count(*)::int AS n FROM marketing_company_users WHERE company_id = $1`, [companyId]);
