@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:ui' as ui;
+
+import 'package:image_picker/image_picker.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide Text;
@@ -344,8 +347,11 @@ class _SalariesPayTabState extends _MonthTabState<SalariesPayTab> {
   Future<void> _payCompany(Map<String, dynamic> c) async {
     final m = _ym(widget.month.value);
     if (!await _confirm(context, 'صرف راتب الشركة', '${c['name']} — ${JphUi.money(c['left'])}\n'
-        'راتب ${JphUi.monthAr(m)} — هيظهر للشركة كود من 4 أرقام على التطبيق، تكتبه إنت، والمبلغ بيتخصم من الخزنة ساعتها.')) return;
-    await run({'action': 'cash_post', 'path': '/marketing-companies/${c['companyId']}/pay', 'body': {'month': m}, 'ok': 'اتصرف — اكتب كود الشركة'});
+        'راتب ${JphUi.monthAr(m)} — اختار صورة إيصال الصرف بعد ما المستلم يمضي عليه، والمبلغ بيتخصم من الخزنة على طول.')) return;
+    if (!mounted) return;
+    final receipt = await pickSignedReceipt(context);
+    if (receipt == null) return;
+    await run({'action': 'cash_post', 'path': '/marketing-companies/${c['companyId']}/pay', 'body': {'month': m, 'attachment': receipt}, 'ok': 'اتصرف ✅ — واتحفظ الإيصال الموقّع'});
   }
 
   Widget _myPayout(bool isDark, Map<String, dynamic> p) {
@@ -437,8 +443,11 @@ class _CommissionsPayTabState extends _MonthTabState<CommissionsPayTab> {
 
   Future<void> _payCompany(Map<String, dynamic> c) async {
     if (!await _confirm(context, 'صرف عمولة الشركة', '${c['name']} — ${JphUi.money(c['left'])}\n'
-        'هيظهر للشركة كود من 4 أرقام على التطبيق، تكتبه إنت، والمبلغ بيتخصم من الخزنة ساعتها.')) return;
-    await run({'action': 'cash_post', 'path': '/marketing-companies/${c['companyId']}/pay', 'body': <String, dynamic>{}, 'ok': 'اتصرف — اكتب كود الشركة'});
+        'اختار صورة إيصال الصرف بعد ما المستلم يمضي عليه، والمبلغ بيتخصم من الخزنة على طول.')) return;
+    if (!mounted) return;
+    final receipt = await pickSignedReceipt(context);
+    if (receipt == null) return;
+    await run({'action': 'cash_post', 'path': '/marketing-companies/${c['companyId']}/pay', 'body': <String, dynamic>{'attachment': receipt}, 'ok': 'اتصرف ✅ — واتحفظ الإيصال الموقّع'});
   }
 
   @override
@@ -505,7 +514,38 @@ class _CommissionsPayTabState extends _MonthTabState<CommissionsPayTab> {
   }
 }
 
-/// a marketing company's row (salary or commission): what is due, its payment day, صرف, and the code entry when it waits
+/// 2026-12-03 (owner): a marketing company is paid against its signed voucher — its photo (camera or gallery), base64;
+/// null when nothing was chosen or it is too big
+Future<String?> pickSignedReceipt(BuildContext context) async {
+  final src = await showModalBottomSheet<ImageSource>(
+    context: context,
+    builder: (s) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Padding(padding: EdgeInsets.all(14), child: Text('صورة إيصال الصرف الموقّع', style: TextStyle(fontWeight: FontWeight.w800))),
+        if (!kIsWeb) ListTile(leading: const Icon(Icons.photo_camera_rounded), title: const Text('صوّر الإيصال'), onTap: () => Navigator.pop(s, ImageSource.camera)),
+        ListTile(leading: const Icon(Icons.photo_library_rounded), title: const Text('اختار صورة'), onTap: () => Navigator.pop(s, ImageSource.gallery)),
+      ]),
+    ),
+  );
+  if (src == null) return null;
+  XFile? f;
+  try {
+    f = await ImagePicker().pickImage(source: src, imageQuality: 60, maxWidth: 1400, maxHeight: 1400);
+  } catch (_) {
+    f = null;
+  }
+  if (f == null) return null;
+  final bytes = await f.readAsBytes();
+  if (!context.mounted) return null;
+  if (bytes.length > 600000) {
+    JphUi.toast(context, {'success': false, 'message': 'الصورة كبيرة — صوّرها تاني أو اختار صورة أصغر من 600 KB'});
+    return null;
+  }
+  return base64Encode(bytes);
+}
+
+/// a marketing company's row (salary or commission): what is due, its payment day, صرف (with its signed voucher), and the
+/// code entry for a payment still waiting for one from before
 Widget companyPayCard(BuildContext context, bool isDark, Map<String, dynamic> c,
     {required bool busy, required VoidCallback onPay, required Future<void> Function() after}) {
   final fixed = c['kind'] == 'fixed';
@@ -522,13 +562,11 @@ Widget companyPayCard(BuildContext context, bool isDark, Map<String, dynamic> c,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('${c['name'] ?? ''}', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
             Text(fixed
-                    ? (status == 'received' ? 'اتصرف ✅' : status == 'awaiting_receipt' ? 'مستني كود الشركة' : 'راتب الشهر')
+                    ? (status == 'received' ? 'اتصرف ✅' : status == 'awaiting_receipt' ? 'مستني موافقة / كود' : 'راتب الشهر')
                     : (c['payableNow'] == true ? 'مستحق الصرف' : 'ميعاد الصرف ${c['nextPaymentDate'] ?? ''}'),
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: JphUi.sub(isDark))),
             if ((c['waiting'] as num? ?? 0) > 0)
-              Text('مستني الكود: ${JphUi.money(c['waiting'])}', style: TextStyle(fontSize: 12, color: Ar.amber)),
-            if (c['hasApp'] != true)
-              Text('الشركة ملهاش دخول على التطبيق — فعّل حسابها عشان يوصلها الكود', style: TextStyle(fontSize: 12, color: Ar.red)),
+              Text('مستني: ${JphUi.money(c['waiting'])}', style: TextStyle(fontSize: 12, color: Ar.amber)),
           ]),
         ),
         CountUpText(JphUi.money(fixed ? c['due'] : c['left']),
@@ -539,13 +577,14 @@ Widget companyPayCard(BuildContext context, bool isDark, Map<String, dynamic> c,
         const SizedBox(height: 8),
         Text('راتب الشركة بيتصرف بعد انتهاء الشهر — من يوم ${c['opensOn']}', style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
       ],
-      if (c['canPay'] == true && c['hasApp'] == true) ...[
+      if (c['canPay'] == true) ...[
         const SizedBox(height: 10),
         // 2026-12-03 (owner): the voucher is printed (two copies) BEFORE paying, and signed on handing the money over
         _actionButton('طباعة إيصال الصرف', Icons.print_rounded, Ar.accent, () => Navigator.push(context, MaterialPageRoute(
             builder: (_) => PaymentVoucherPage(expense: PaymentVoucher.company(c, '${c['month'] ?? ''}'))))),
         const SizedBox(height: 8),
-        _actionButton(fixed ? 'صرف الراتب' : 'صرف العمولة', Icons.payments_rounded, JphUi.primary(isDark), busy ? null : onPay),
+        _actionButton(fixed ? 'صرف الراتب (برفع الإيصال الموقّع)' : 'صرف العمولة (برفع الإيصال الموقّع)', Icons.payments_rounded,
+            JphUi.primary(isDark), busy ? null : onPay),
       ],
       if ((c['verifyExpenseId'] ?? '').toString().isNotEmpty) ...[
         const SizedBox(height: 10),

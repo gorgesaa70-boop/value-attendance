@@ -95,18 +95,19 @@ test('a media buyer: campaigns and leads yes; the agreement, the contract, the p
   assert.equal((await h.call(tBuyer, 'GET', '/partner/meta')).status, 200);
   assert.equal((await h.call(tBuyer, 'GET', '/partner/dashboard')).status, 200);
   assert.equal((await h.call(tBuyer, 'GET', '/partner/leads')).status, 200);
-  // a payment to the company waits for its code: the manager gets it, the media buyer neither sees it nor its notification
-  await h.call(c.t.owner, 'POST', '/cash/adjustments', { cashbox: 'hr', kind: 'opening', amount: 100000, reason: 'رصيد افتتاحي' });
-  h.now.value = new Date('2026-03-31T09:00:00Z'); // (a month's fee is paid from its last day)
-  const p = await h.call(c.t.hr, 'POST', `/marketing-companies/${co}/pay`, { month: '2026-03' });
-  assert.equal(p.status, 201, JSON.stringify(p.body));
+  // a payment to the company waiting for its code (from before the signed-voucher change): the manager gets it, the
+  // media buyer neither sees it nor its notification
+  const pid = (await h.db.query(`INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, occurred_at, recorded_by, status, payment_method, marketing_company_id)
+       VALUES ('hr', 900, 'شركة تسويق', 'راتب', 'ميديا تيم', now(), $1, 'awaiting_otp', 'cash', $2) RETURNING id`, [c.ids.hr, co])).rows[0].id;
+  await h.db.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
+       VALUES ($1, $2, 'payment_otp', 'راتب: 900 جنيه — مستني تأكيدك', 'افتح التطبيق', 'cash_expense', $3, now())`, [co, `payment:${pid}`, pid]);
   assert.deepEqual((await h.call(tBuyer, 'GET', '/partner/payments')).body.payments, []);
-  assert.equal((await h.call(tBuyer, 'POST', `/partner/payments/${p.body.payment.id}/code`, {})).status, 403);
+  assert.equal((await h.call(tBuyer, 'POST', `/partner/payments/${pid}/code`, {})).status, 403);
   const bn = (await h.call(tBuyer, 'GET', '/notifications')).body;
   assert.ok(!bn.notifications.some((n: any) => n.type === 'payment_otp' || n.entity === 'cash_expense'), 'no money notification');
   const mine = (await h.call(tMgr, 'GET', '/partner/payments')).body.payments;
   assert.equal(mine.length, 1);
-  const k = await h.call(tMgr, 'POST', `/partner/payments/${p.body.payment.id}/code`, {});
+  const k = await h.call(tMgr, 'POST', `/partner/payments/${pid}/code`, {});
   assert.equal(k.status, 200); assert.match(k.body.code, /^\d{4}$/);
   assert.ok((await h.call(tMgr, 'GET', '/notifications')).body.notifications.some((n: any) => n.type === 'payment_otp'));
   // the team and the company's own sign-in / logo are not his

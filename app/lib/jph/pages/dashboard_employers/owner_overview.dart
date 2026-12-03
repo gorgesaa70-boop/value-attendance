@@ -36,8 +36,10 @@ class OwnerOverview extends StatefulWidget {
   final String uid, name, role;
   /// the attendance & requests view (the previous home)
   final VoidCallback onOpenClassic;
+  /// 2026-12-03 (owner): the requests waiting for him (permission / leave / financial …) — first, right under the header
+  final Widget? requests;
   const OwnerOverview({super.key, required this.isDark, required this.header, required this.uid, required this.name,
-      required this.role, required this.onOpenClassic});
+      required this.role, required this.onOpenClassic, this.requests});
 
   @override
   State<OwnerOverview> createState() => _OwnerOverviewState();
@@ -1051,6 +1053,9 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     return m[a.split('.').first] ?? 'عمل حركة';
   }
 
+  /// the «latest» card is a list of requests on the finance and the employees views (on the leads view: the newest leads)
+  bool get _requestsFirst => _view == 'finance' || _view == 'employees';
+
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.of(context).size.width >= 980;
@@ -1066,9 +1071,9 @@ class _OwnerOverviewState extends State<OwnerOverview> {
           children: [
             widget.header,
             const SizedBox(height: 18),
+            // the requests waiting for him: at the top (عربون / مقدم مستني «تم الاستلام» is among them)
+            widget.requests ?? const PendingSalesMoneyCard(),
             _greeting(),
-            // عربون حجز / مقدم تعاقد مستني «تم الاستلام»
-            const PendingSalesMoneyCard(),
             _switchButtons(),
             if (!ready && _error == null) const Padding(padding: EdgeInsets.all(48), child: Center(child: CircularProgressIndicator())),
             if (_error != null)
@@ -1080,6 +1085,8 @@ class _OwnerOverviewState extends State<OwnerOverview> {
                 ]),
               ),
             if (ready) ...[
+              // «الطلبات المالية» / «الإجازات والأذونات» waiting for his decision: right after the view switch, before the numbers
+              if (_requestsFirst) _latest(0),
               _kpis(),
               if (_view == 'employees' && _d!['presence'] != null) _presence(),
               // the admin officer (المسؤول الإداري) with this board: «الموظفين دلوقتي» on every view, like the GM's
@@ -1087,12 +1094,12 @@ class _OwnerOverviewState extends State<OwnerOverview> {
               if (_view != 'employees') Padding(padding: const EdgeInsets.only(bottom: 14), child: PresenceBox(isDark: widget.isDark, adminOfficerOnly: true)),
               if (wide)
                 Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Expanded(flex: 3, child: Column(children: [_chart(0), _pipeline(1), _ranked(2), _latest(3)])),
+                  Expanded(flex: 3, child: Column(children: [_chart(0), _pipeline(1), _ranked(2), if (!_requestsFirst) _latest(3)])),
                   const SizedBox(width: 16),
                   Expanded(flex: 2, child: Column(children: [_wallet(4), _ring(5), _coming(6), _attention(7)])),
                 ])
               else ...[
-                _chart(0), _pipeline(1), _ranked(2), _latest(3), _wallet(4), _ring(5), _coming(6), _attention(7),
+                _chart(0), _pipeline(1), _ranked(2), if (!_requestsFirst) _latest(3), _wallet(4), _ring(5), _coming(6), _attention(7),
               ],
             ],
           ],

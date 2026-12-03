@@ -2,7 +2,8 @@ import { createHash, randomInt } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
-import { isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
+import { imageAttachment, isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
+import { storeAttachment, fileSchemaInstalled } from '../lib/files.ts';
 import { audit, authenticate, type Actor } from '../auth/context.ts';
 import { authenticatePartner, canFinance } from '../auth/partner.ts';
 import { local } from '../lib/time.ts';
@@ -41,6 +42,23 @@ export async function companyForPayment(q: Q, id: string) {
     throw new AppError('unprocessable', 'شركة التسويق دي ملهاش دخول على التطبيق — فعّل حسابها الأول عشان يوصلها كود الصرف', { reason: 'company_no_app' });
   }
   return c;
+}
+
+/**
+ * 2026-12-03 (owner): a marketing company is paid against its SIGNED voucher — printed (two copies), signed by whoever
+ * receives the money, photographed and uploaded with «صرف». No code any more: the payment is out of the cashbox at once
+ * (or after the manager's approval above the threshold). Payments still waiting for a code from before stay confirmable.
+ */
+export function signedReceipt(b: Record<string, unknown>): Buffer {
+  const v = b.attachment;
+  if (typeof v !== 'string' || !v) throw invalid('ارفع صورة إيصال الصرف بعد توقيع المستلم', { field: 'attachment', reason: 'receipt_required' });
+  return imageAttachment(v, 'attachment', 600_000, 'صورة الإيصال لازم تكون صورة أقل من 600 KB');
+}
+/** the company is told it was paid (the signed voucher is with the office) */
+export async function tellCompanyPaid(q: Q, x: { id: string; marketing_company_id: string; amount_egp: unknown }, what: string) {
+  await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
+                 VALUES ($1, $2, 'payment_received', $3, $4, 'cash_expense', $5, now()) ON CONFLICT (company_id, key) DO NOTHING`,
+    [x.marketing_company_id, `paid:${x.id}`, `${what}: ${r2(N(x.amount_egp))} جنيه — اتصرف`, 'اتصرف المبلغ واستلمه مندوبكم بإيصال موقّع', x.id]);
 }
 
 /** the company is told a payment waits for its code — the code itself is never in a notification */
@@ -142,9 +160,13 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
     if (!canBox(a, box)) throw forbidden('محتاج صلاحية الصرف من الخزنة دي');
     const method = oneOf(b, 'paymentMethod', ['cash', 'bank'] as const, true) ?? 'cash';
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
+    // the signed voucher's photo (stored first: R2 when installed, else in the row)
+    const att = signedReceipt(b);
+    const attFile = await storeAttachment(db, 'expense_attachment', att, 'receipt', a.id);
     const out = await db.tx(async (q) => {
       await need(q);
-      const c = await companyForPayment(q, req.params.id);
+      const c = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!c) throw notFound();
       if (c.status !== 'active') throw conflict('الشركة دي مش نشطة');
       let amount: number, period: string | null = null, what: string;
       if (c.kind === 'fixed') {
@@ -172,14 +194,18 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
       amount = r2(amount);
       const s = await one(q, `SELECT expense_approval_threshold FROM company_settings LIMIT 1`);
       const needsApproval = box === 'hr' && !canOffice(a) && amount > Number(s?.expense_approval_threshold ?? 1000);
+      const status = needsApproval ? 'pending_approval' : 'posted';
+      const fileCol = attFile && (await fileSchemaInstalled(q));
       const x = await one(q, `
-        INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, occurred_at, recorded_by, status, payment_method, marketing_company_id, mk_period)
-        VALUES ($1,$2,'شركة تسويق',$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, ref_no, marketing_company_id, amount_egp`,
-        [box, amount, `${what} — ${c.name}`, c.name, note, clock(), a.id, needsApproval ? 'pending_approval' : 'awaiting_otp', method, c.id, period]);
+        INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, occurred_at, recorded_by, status, payment_method, marketing_company_id, mk_period,
+               approved_by, approved_at, ${fileCol ? 'attachment_file_id' : 'attachment'})
+        VALUES ($1,$2,'شركة تسويق',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id, ref_no, marketing_company_id, amount_egp`,
+        [box, amount, `${what} — ${c.name}`, c.name, note, clock(), a.id, status, method, c.id, period,
+          status === 'posted' ? a.id : null, status === 'posted' ? clock() : null, fileCol ? attFile : att]);
       await audit(q, a.id, 'cash.company_payment', 'cash_expense', x.id, undefined,
-        { company: c.id, kind: c.kind, amount, period, cashbox: box, status: needsApproval ? 'pending_approval' : 'awaiting_otp' });
-      if (!needsApproval) await tellCompany(q, x, a.fullName, what);
-      return { id: x.id, refNo: Number(x.ref_no), amount, status: needsApproval ? 'pending_approval' : 'awaiting_otp' };
+        { company: c.id, kind: c.kind, amount, period, cashbox: box, status, by: 'signed_receipt' });
+      if (status === 'posted') await tellCompanyPaid(q, x, what);
+      return { id: x.id, refNo: Number(x.ref_no), amount, status };
     });
     return ok({ payment: out }, 201);
   });
