@@ -1442,6 +1442,17 @@ class _FixedExpensesState extends State<_FixedExpenses> {
               const SizedBox(height: 6),
               Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 6, children: [
                 TextButton.icon(onPressed: () => _edit(f), icon: const Icon(Icons.edit_rounded, size: 18), label: const Text('تعديل')),
+                // 2026-12-03 (owner): the voucher (two copies) is printed BEFORE paying, and signed on handing the money over
+                if (paid == null && active)
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PaymentVoucherPage(expense: {
+                      'refNo': '', 'occurredAt': DateTime.now().toIso8601String(), 'amount': f['amount'], 'beneficiary': f['beneficiary'],
+                      'category': f['category'], 'reason': '${f['name']} — $_monthAr', 'cashbox': _payFrom, 'paymentMethod': f['paymentMethod'],
+                      'notes': f['notes'], 'fileName': 'إيصال صرف ${f['name']} - $_monthAr',
+                    }))),
+                    icon: const Icon(Icons.print_rounded, size: 18),
+                    label: const Text('طباعة الإيصال'),
+                  ),
                 if (paid == null && active)
                   ElevatedButton.icon(
                     onPressed: () => _pay(f),
