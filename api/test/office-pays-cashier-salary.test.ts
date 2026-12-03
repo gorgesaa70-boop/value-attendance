@@ -8,7 +8,7 @@ import { harness, cast, PW, confirmPayout, type Harness } from './helpers.ts';
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>; let tGm = '';
 
 before(async () => {
-  h = await harness('2026-03-25T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-01T06:00:00Z'); c = await cast(h);
   const gm = await h.call(c.t.owner, 'POST', '/employees', { code: 'GM1', fullName: 'المدير العام', role: 'manager' });
   await h.db.query(`UPDATE employees SET must_change_password = false, password_hash = (SELECT password_hash FROM employees WHERE code = 'E1') WHERE id = $1`, [gm.body.id]);
   tGm = await h.login('GM1', PW);
@@ -24,7 +24,7 @@ test('HR cannot pay her own salary; the manager can (and only hers); she confirm
   assert.equal(list.status, 200, JSON.stringify(list.body));
   const hrRow = list.body.salaries.find((x: any) => x.employeeId === c.ids.hr);
   const e1Row = list.body.salaries.find((x: any) => x.employeeId === c.ids.e1);
-  assert.equal(hrRow.canPay, true, 'the salary payer\'s own salary: the manager pays it');
+  assert.ok(hrRow.remaining > 0, JSON.stringify(hrRow)); assert.equal(hrRow.canPay, true, 'the salary payer\'s own salary: the manager pays it');
   assert.equal(e1Row.canPay, false, 'any other salary stays HR\'s');
   assert.equal((await h.call(tGm, 'POST', '/payouts/salary', { employeeId: c.ids.e1, month: '2026-03' })).status, 403);
   const p = await h.call(tGm, 'POST', '/payouts/salary', { employeeId: c.ids.hr, month: '2026-03' });
