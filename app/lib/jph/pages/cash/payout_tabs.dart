@@ -588,8 +588,16 @@ Widget companyPayCard(BuildContext context, bool isDark, Map<String, dynamic> c,
       ],
       if ((c['verifyExpenseId'] ?? '').toString().isNotEmpty) ...[
         const SizedBox(height: 10),
-        paymentCodeButton(context, mine: false, company: true, id: '${c['verifyExpenseId']}', title: fixed ? 'الراتب' : 'العمولة',
-            who: '${c['name'] ?? 'الشركة'}', after: after),
+        // a payment from before, still waiting for the company's code: confirmed WITHOUT the code — with its signed voucher
+        _actionButton('تأكيد الصرف (برفع الإيصال الموقّع)', Icons.verified_rounded, Ar.green, () async {
+          final receipt = await pickSignedReceipt(context);
+          if (receipt == null || !context.mounted) return;
+          final r = await ApiService.post({'action': 'cash_post', 'path': '/cash/expenses/${c['verifyExpenseId']}/verify',
+              'body': {'attachment': receipt}, 'ok': 'اتأكد الصرف ✅'});
+          if (!context.mounted) return;
+          JphUi.toast(context, r);
+          if (r['success'] == true) await after();
+        }),
       ],
     ]),
   );

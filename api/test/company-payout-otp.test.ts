@@ -135,6 +135,18 @@ test('the general expense form to a company: its signed voucher; above the thres
   assert.match(String(k), /^\d{4}$/);
   assert.equal((await h.call(c.t.hr, 'POST', `/cash/expenses/${old}/verify`, { code: k })).status, 200);
   assert.equal(await hrBox(), before - 5500);
+  // … and WITHOUT the code: confirmed with its signed voucher's photo (2026-12-03, owner)
+  const old2 = (await h.db.query(`INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, occurred_at, recorded_by, status, payment_method, marketing_company_id)
+       VALUES ('hr', 400, 'شركة تسويق', 'راتب 2026-02 — ميديا ثابت', 'ميديا', now(), $1, 'awaiting_otp', 'cash', $2) RETURNING id`, [c.ids.hr, fixed])).rows[0].id;
+  const noPic = await h.call(c.t.hr, 'POST', `/cash/expenses/${old2}/verify`, {});
+  assert.equal(noPic.status, 400); assert.equal(noPic.body.error.details.reason, 'receipt_required');
+  assert.equal((await h.call(c.t.e1, 'POST', `/cash/expenses/${old2}/verify`, { attachment: IMG })).status, 403);
+  const signed = await h.call(c.t.hr, 'POST', `/cash/expenses/${old2}/verify`, { attachment: IMG });
+  assert.equal(signed.status, 200, JSON.stringify(signed.body));
+  assert.equal((await h.db.query(`SELECT status FROM cash_expenses WHERE id = $1`, [old2])).rows[0].status, 'posted');
+  assert.equal((await h.call(c.t.hr, 'GET', `/cash/expenses/${old2}/attachment`)).status, 200, 'its signed voucher kept');
+  assert.equal(await hrBox(), before - 5900);
+  assert.equal((await h.call(c.t.hr, 'POST', `/cash/expenses/${old2}/verify`, { attachment: IMG })).status, 409, 'once');
 });
 
 test('a fixed company\'s fee opens on the month\'s last day', async () => {

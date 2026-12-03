@@ -249,7 +249,30 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
   r.post('/cash/expenses/:id/verify', async (req) => {
     const a = await authenticate(db, req);
     if (!isUuid(req.params.id)) throw notFound();
-    const code = obj(req.body).code;
+    const body = obj(req.body);
+    // 2026-12-03 (owner): a payment still waiting for the company's code (from before the signed voucher) is confirmed
+    // WITHOUT the code — against its signed voucher's photo, like every company payment now
+    if (body.code === undefined || body.code === null || body.code === '') {
+      const att = signedReceipt(body);
+      const attFile = await storeAttachment(db, 'expense_attachment', att, 'receipt', a.id);
+      await db.tx(async (q) => {
+        await need(q);
+        const x = await one(q, `SELECT * FROM cash_expenses WHERE id = $1 FOR UPDATE`, [req.params.id]);
+        if (!x || !x.marketing_company_id) throw notFound();
+        if (!canBox(a, x.cashbox)) throw forbidden();
+        if (!OPEN.includes(x.status)) throw new AppError('conflict', 'الصرف ده اتأكد أو اتلغى', { reason: 'not_open' });
+        const fileCol = attFile && (await fileSchemaInstalled(q));
+        await q.query(`UPDATE cash_expenses SET status = 'posted', approved_by = COALESCE(approved_by, $2), approved_at = $3,
+                         ${fileCol ? 'attachment = NULL, attachment_file_id = $4' : 'attachment = $4'} WHERE id = $1`,
+          [x.id, a.id, clock(), fileCol ? attFile : att]);
+        // its code (if one was asked for) is no longer of use
+        await q.query(`UPDATE action_otps SET used_at = now() WHERE company_id = $1 AND action = $2 AND used_at IS NULL`, [x.marketing_company_id, act(x.id)]);
+        await audit(q, a.id, 'cash.company_payment.verified', 'cash_expense', x.id, { status: x.status }, { status: 'posted', by: 'signed_receipt', company: x.marketing_company_id });
+        await tellCompanyPaid(q, x, x.category === 'شركة تسويق' ? String(x.reason ?? '').split(' — ')[0] || 'صرف' : x.category);
+      });
+      return ok({ ok: true, status: 'posted' });
+    }
+    const code = body.code;
     const bad = (reason = 'otp_invalid') => new AppError('validation_failed',
       reason === 'otp_locked' ? 'اتكتب كود غلط كتير — استنى ساعة' : 'الكود غلط أو خلص وقته — اطلب من الشركة الكود اللي ظاهر عندها دلوقتي', { reason, field: 'code' });
     if (typeof code !== 'string' || !/^\d{4}$/.test(code)) throw bad();
