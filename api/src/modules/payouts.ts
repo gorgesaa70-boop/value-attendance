@@ -272,7 +272,7 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     const sum = (k: 'due' | 'paid' | 'received' | 'awaiting' | 'remaining') =>
       Math.round(rows.reduce((s, x) => s + Math.max(0, x[k]), 0) * 100) / 100;
     // the fixed («راتب ثابت») marketing companies' monthly fee, paid the same way (with the company's code) — once 084 runs
-    const companies = await companySalaryRows(db, a, period);
+    const companies = await companySalaryRows(db, a, period, t);
     return ok({ currency: 'EGP', month: period.slice(0, 7), salaries: rows, canPay: paysSalaries(a) || rows.some((x) => x.canPay), companies,
       totals: { due: sum('due'), paid: sum('paid'), received: sum('received'), awaiting: sum('awaiting'), remaining: sum('remaining') } });
   });

@@ -27,7 +27,7 @@ Future<void> printPayslip({
 
   String txt(Object? v) => (v == null || '$v'.isEmpty) ? '0' : '$v';
 
-  // descriptions (top) → values (bottom); two blocks so each cell stays readable on A4 landscape
+  // descriptions (top) → values (bottom); two blocks so each cell stays readable on the A4 page
   final earnings = <List<String>>[
     ['أيام الحضور', txt(monthly['workDays'])],
     ['الغياب', txt(monthly['absent'])],
@@ -44,7 +44,7 @@ Future<void> printPayslip({
     ['خصم الغياب', money(monthly['absentDeduction'])],
     ['خصومات', money(monthly['deduction'])],
     ['السلف', money(monthly['advance'])],
-    ['المستلم', money(monthly['received'])],
+    ['المبلغ المستلم', money(monthly['received'])],
     ['المتأخرات', money(monthly['arrears'])],
     ['صافي الراتب المستحق', money(monthly['dueSalary'])],
   ];
@@ -130,7 +130,7 @@ Future<void> printPayslip({
     margin: const pw.EdgeInsets.fromLTRB(24, 24, 24, 24),
     textDirection: pw.TextDirection.rtl,
     build: (_) => pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: [
-      slip(title: 'بيان راتب', signatures: true),
+      slip(title: 'بيان راتب — نسخة الشركة', signatures: true),
       pw.Spacer(),
       cutLine(),
       pw.Spacer(),

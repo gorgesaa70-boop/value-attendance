@@ -97,6 +97,7 @@ test('a media buyer: campaigns and leads yes; the agreement, the contract, the p
   assert.equal((await h.call(tBuyer, 'GET', '/partner/leads')).status, 200);
   // a payment to the company waits for its code: the manager gets it, the media buyer neither sees it nor its notification
   await h.call(c.t.owner, 'POST', '/cash/adjustments', { cashbox: 'hr', kind: 'opening', amount: 100000, reason: 'رصيد افتتاحي' });
+  h.now.value = new Date('2026-03-31T09:00:00Z'); // (a month's fee is paid from its last day)
   const p = await h.call(c.t.hr, 'POST', `/marketing-companies/${co}/pay`, { month: '2026-03' });
   assert.equal(p.status, 201, JSON.stringify(p.body));
   assert.deepEqual((await h.call(tBuyer, 'GET', '/partner/payments')).body.payments, []);
