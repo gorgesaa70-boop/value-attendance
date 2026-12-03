@@ -11,7 +11,7 @@ const day = async (emp: string, date: string) =>
   (await h.call(c.t.owner, 'GET', `/attendance?employeeId=${emp}&month=2026-03`)).body.days.find((d: any) => d.date === date)?.status;
 const attend = (emp: string, date: string) => h.db.query(`INSERT INTO attendance (employee_id, work_date, schedule_start, schedule_end, late_grace_minutes,
     early_grace_minutes, overtime_enabled, overtime_min_minutes, check_in_at, original_check_in_at, check_out_at, source)
-  VALUES ($1, $2, '10:00', '18:00', 15, 0, false, 30, ($2 || 'T07:55:00Z')::timestamptz, ($2 || 'T07:55:00Z')::timestamptz, ($2 || 'T16:05:00Z')::timestamptz, 'check_in')`, [emp, date]);
+  VALUES ($1, $2::date, '10:00', '18:00', 15, 0, false, 30, $3::timestamptz, $3::timestamptz, $4::timestamptz, 'check_in')`, [emp, date, `${date}T07:55:00Z`, `${date}T16:05:00Z`]);
 const auditAt = (emp: string, action: string, at: string) => h.db.query(
   `INSERT INTO audit_log (actor_id, action, entity, entity_id, before, after, at) VALUES ($1, $2, 'employee', $3, '{}'::jsonb, '{}'::jsonb, $4)`,
   [c.ids.owner, action, emp, at]);
@@ -35,7 +35,7 @@ test('صرف الراتب: not before the 20th; a «تم التصفيه» employ
   // settled: his salary is paid now (even with his sign-in off)
   await h.db.query(`UPDATE employees SET status = 'inactive', legacy_fields = COALESCE(legacy_fields, '{}'::jsonb) || '{"status":"تم التصفيه","settledAt":"2026-03-09"}' WHERE id = $1`, [c.ids.e2]);
   const s = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.salaries.find((x: any) => x.employeeId === c.ids.e2);
-  assert.deepEqual([s.settled, s.canPay, s.opensOn], [true, true, null]);
+  assert.deepEqual([s.settled, s.canPay, s.opensOn], [true, true, null], JSON.stringify(s));
   const p = await h.call(c.t.hr, 'POST', '/payouts/salary', { employeeId: c.ids.e2, month: '2026-03' });
   assert.equal(p.status, 201, JSON.stringify(p.body));
   // a past month: any time
