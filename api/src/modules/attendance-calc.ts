@@ -135,7 +135,7 @@ function cfgOf(rows: any[]): { weekendRule: boolean; absencePolicy: AbsencePolic
  * 2026-12-03 (owner): while his sign-in is off he has no check-in / check-out, no absence and no salary for those days.
  * The periods come from the deactivate / activate audit entries (Cairo dates; the day it was turned off and the day it was
  * turned back on both count as off unless he has attendance that day). Turned off before this was audited: from the day
- * after his last attendance.
+ * after his last attendance (no attendance at all — nothing is assumed).
  */
 const DISABLED_SQL = (e: string) => `(
     SELECT COALESCE(jsonb_agg(jsonb_build_array(x.f, x.t) ORDER BY x.f), '[]'::jsonb) FROM (
@@ -144,8 +144,8 @@ const DISABLED_SQL = (e: string) => `(
                          AND n.action = 'employee.activate' AND n.at > l.at) AT TIME ZONE 'Africa/Cairo')::date, 'YYYY-MM-DD') AS t
         FROM audit_log l WHERE l.entity = 'employee' AND l.entity_id = ${e}.id::text AND l.action = 'employee.deactivate'
       UNION ALL
-      SELECT to_char(COALESCE((SELECT max(x2.work_date) + 1 FROM attendance x2 WHERE x2.employee_id = ${e}.id), ${e}.joining_date), 'YYYY-MM-DD'), NULL
-       WHERE ${e}.status = 'inactive' AND NOT EXISTS (SELECT 1 FROM audit_log l2 WHERE l2.entity = 'employee' AND l2.entity_id = ${e}.id::text
+      SELECT to_char((SELECT max(x2.work_date) + 1 FROM attendance x2 WHERE x2.employee_id = ${e}.id), 'YYYY-MM-DD'), NULL
+       WHERE ${e}.status = 'inactive' AND EXISTS (SELECT 1 FROM attendance x3 WHERE x3.employee_id = ${e}.id) AND NOT EXISTS (SELECT 1 FROM audit_log l2 WHERE l2.entity = 'employee' AND l2.entity_id = ${e}.id::text
                                                       AND l2.action = 'employee.deactivate')
     ) x)`;
 

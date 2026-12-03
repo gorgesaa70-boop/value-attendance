@@ -62,7 +62,7 @@ test('sign-in turned off: those days are neither absences nor paid days; back on
   // 03-05 … 03-12 (8 days) are off: not elapsed (so not paid), and the work days among them are no longer absences
   assert.equal(before.elapsedDays - after.elapsedDays, 8, `${before.elapsedDays} → ${after.elapsedDays}`);
   assert.ok(after.absence.days < before.absence.days, `absences ${before.absence.days} → ${after.absence.days}`);
-  assert.equal(after.absence.days, before.absence.days - 6, 'Sun–Thu 03-05, 03-08 … 03-12 (6 work days) are no longer absences');
+  assert.equal(after.absence.days, before.absence.days - 7, '03-05, 03-07 … 03-12 (7 work days, Friday off) are no longer absences');
   h.now.value = new Date('2026-03-10T08:00:00Z');
 });
 
