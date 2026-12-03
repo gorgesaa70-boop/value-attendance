@@ -57,6 +57,24 @@ class PaymentVoucher {
     };
   }
 
+  /// 2026-12-03 (owner): a marketing company's monthly fee («راتب ثابت») — printed BEFORE paying it, signed on handing over
+  static Map<String, dynamic> company(Map<String, dynamic> c, String month) {
+    final fixed = c['kind'] != 'commission';
+    final amount = (c['left'] is num ? c['left'] as num : num.tryParse('${c['left']}') ?? 0);
+    final what = fixed ? 'راتب شركة تسويق' : 'عمولة شركة تسويق';
+    return {
+      'voucherTitle': 'إيصال صرف $what', 'refNo': '', 'occurredAt': DateTime.now().toIso8601String(), 'amount': amount.abs(),
+      'rows': [
+        ['صرفنا للسادة', '${c['name'] ?? ''}'],
+        ['__amount', ''],
+        ['وذلك عن', fixed ? 'الراتب الثابت — شهر $month' : 'العمولة المستحقة${month.isEmpty ? '' : ' — حتى شهر $month'}'],
+        ['طريقة الصرف', 'نقداً'],
+      ],
+      'signers': ['المستلم عن الشركة', 'المحاسب', 'المدير'],
+      'fileName': 'إيصال صرف $what - ${c['name'] ?? ''} - $month',
+    };
+  }
+
   static Future<Uint8List> build(Map<String, dynamic> x) async {
     final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Cairo-Bold.ttf'));
     final regular = pw.Font.ttf(await rootBundle.load('assets/fonts/Cairo-Regular.ttf'));

@@ -12,6 +12,7 @@ import '../attendance/attendance_report_page.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/payment_code.dart';
+import '../../forms/payment_voucher_pdf.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// الخزنة ← الطلبات: شريط تاني تحت شريط الصفحة — سلف | مرتبات | عمولات.
@@ -526,6 +527,10 @@ Widget companyPayCard(BuildContext context, bool isDark, Map<String, dynamic> c,
       ]),
       if (c['canPay'] == true && c['hasApp'] == true) ...[
         const SizedBox(height: 10),
+        // 2026-12-03 (owner): the voucher is printed (two copies) BEFORE paying, and signed on handing the money over
+        _actionButton('طباعة إيصال الصرف', Icons.print_rounded, Ar.accent, () => Navigator.push(context, MaterialPageRoute(
+            builder: (_) => PaymentVoucherPage(expense: PaymentVoucher.company(c, '${c['month'] ?? ''}'))))),
+        const SizedBox(height: 8),
         _actionButton(fixed ? 'صرف الراتب' : 'صرف العمولة', Icons.payments_rounded, JphUi.primary(isDark), busy ? null : onPay),
       ],
       if ((c['verifyExpenseId'] ?? '').toString().isNotEmpty) ...[
