@@ -1,5 +1,5 @@
 // Summarises a TEST_DOMAIN_TRACE file into the phase 1 burn-down table (docs/db-split/phase1-burndown.md):
-//   TEST_EXTRA_MIGRATIONS=106_split_outbox.sql TEST_DOMAIN_TRACE=/tmp/t.jsonl npm test
+//   TEST_EXTRA_MIGRATIONS=108_split_outbox.sql TEST_DOMAIN_TRACE=/tmp/t.jsonl npm test
 //   node scripts/split-burndown.mjs /tmp/t.jsonl
 import { readFileSync } from 'node:fs';
 const lines = readFileSync(process.argv[2], 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));

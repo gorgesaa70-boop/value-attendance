@@ -21,6 +21,9 @@ dependencies:
   # optional fingerprint / face / device-PIN lock over the saved session (2.x API: AuthenticationOptions)
   local_auth: '>=2.3.0 <3.0.0'
   geolocator: ^13.0.1
+  # the office Wi-Fi next to the location: a small in-repo Android plugin (works in the background service too)
+  valunivo_wifi:
+    path: packages/valunivo_wifi
   # in-shift follow-up keeps running with the app closed (foreground service with its own engine)
   flutter_background_service: ^5.1.0
   # first start: location (required), display over other apps, unrestricted battery

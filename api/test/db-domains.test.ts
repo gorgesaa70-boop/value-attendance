@@ -19,7 +19,7 @@ test('every table of every migration belongs to exactly one domain (or to every 
     const homeless = tables.filter((t: string) => !TABLE_DOMAIN.has(t) && !(IN_EVERY_DATABASE as readonly string[]).includes(t));
     assert.deepEqual(homeless, [], 'add each new table to src/db-domains.ts');
     const count = (d: string) => tables.filter((t: string) => TABLE_DOMAIN.get(t) === d).length;
-    assert.deepEqual(Object.fromEntries(DOMAINS.map((d) => [d, count(d)])), { core: 49, crm: 30, finance: 37, realestate: 10 });   // core +6: the internal wallet (102)
+    assert.deepEqual(Object.fromEntries(DOMAINS.map((d) => [d, count(d)])), { core: 49, crm: 31, finance: 37, realestate: 10 });   // core +6: the internal wallet (102)
     // production also applied 099 / 100 from db/proposed (2026-11-30): their tables have a home too
     for (const t of ['kpi_templates', 'kpi_template_items', 'kpi_periods', 'kpi_period_events', 'kpi_m100_owned_definitions']) assert.equal(TABLE_DOMAIN.get(t), 'core', t);
   } finally { await h.close(); }

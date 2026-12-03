@@ -8,6 +8,7 @@ import { assertDelegable, assertNoLockout, assertNotOwnProfile } from '../auth/p
 import { isRegistered } from '../lib/permission-registry.ts';
 import { validateExitTiers } from '../lib/attendance-policy.ts';
 import { validatePolygon } from '../lib/geo.ts';
+import { mergeWifi, type OfficeAp, validateWifi } from '../lib/office-wifi.ts';
 
 function dayDivisor(b: Record<string, unknown>) {
   if (b.dayDivisor === undefined) return undefined;
@@ -222,6 +223,16 @@ export const orgModule: Module = (r, { db }) => {
         polygon = { set: true, value: v.vertices };
       }
     }
+    // the office Wi-Fi (103): the access points that put a connected phone in this office — the same two roles
+    let wifi: OfficeAp[] | null = null;
+    if (b.wifi !== undefined) {
+      if (!('wifi_networks' in before)) throw new AppError('unprocessable', 'The office Wi-Fi needs migration 103', { reason: 'not_installed' });
+      await requireOwnerOrAdminOfficer(db, a);
+      const v = validateWifi(b.wifi);
+      if (!v.ok) throw invalid(v.error, { field: 'wifi' });
+      // what was learnt about each access point (heard far from the office) stays, unless the admin trusts it again
+      wifi = mergeWifi(before.wifi_networks, v.list);
+    }
     let l = await one(db, `UPDATE work_locations SET name=$2, lat=$3, lng=$4, radius_m=$5, active=$6 WHERE id = $1 RETURNING *`, [
       before.id, str(b, 'name', { optional: true, min: 2, max: 80 }) ?? before.name,
       num(b, 'lat', { optional: true, min: -90, max: 90 }) ?? before.lat, num(b, 'lng', { optional: true, min: -180, max: 180 }) ?? before.lng,
@@ -230,6 +241,7 @@ export const orgModule: Module = (r, { db }) => {
       l = await one(db, `UPDATE work_locations SET polygon = $2::jsonb, polygon_updated_at = now(), polygon_updated_by = $3 WHERE id = $1 RETURNING *`,
         [l.id, polygon.value === null ? null : JSON.stringify(polygon.value), a.id]);
     }
+    if (wifi) l = await one(db, `UPDATE work_locations SET wifi_networks = $2::jsonb WHERE id = $1 RETURNING *`, [l.id, JSON.stringify(wifi)]);
     await audit(db, a.id, 'location.update', 'work_location', l.id, before, l);
     return ok({ location: l });
   });
@@ -297,6 +309,15 @@ export const orgModule: Module = (r, { db }) => {
       }
       policy = { mode, hours: hours === null || hours === undefined ? null : Number(hours), exitTiers, exitOn };
     }
+    // 104 — automatic check-out: on / off and how long after the shift end it keeps following (null = to the day's end).
+    // Refused before 104 is installed (never silently ignored); validated before anything is written.
+    let autoOut: { on: boolean; window: number | null } | null = null;
+    if (b.autoCheckoutEnabled !== undefined || b.autoCheckoutWindowMinutes !== undefined) {
+      if (!('auto_checkout_enabled' in before)) throw new AppError('unprocessable', 'Automatic check-out needs migration 104', { reason: 'not_installed' });
+      const window = b.autoCheckoutWindowMinutes === undefined ? before.auto_checkout_window_minutes
+        : b.autoCheckoutWindowMinutes === null ? null : num(b, 'autoCheckoutWindowMinutes', { int: true, min: 30, max: 1440 })!;
+      autoOut = { on: bool(b, 'autoCheckoutEnabled') ?? before.auto_checkout_enabled, window: window === null || window === undefined ? null : Number(window) };
+    }
     // the GPS location policy (proposed 099) is not a general setting: it has its own endpoint, open only to the owner
     // and the administrative officer (PATCH /attendance/location-policy) — refused here, never silently ignored
     if (LOCATION_POLICY_FIELDS.some((f) => b[f] !== undefined)) {
@@ -347,6 +368,9 @@ export const orgModule: Module = (r, { db }) => {
     if (policy) {
       s3 = await one(db, `UPDATE company_settings SET absence_threshold_mode = $1, absence_threshold_hours = $2,
           unauthorized_exit_tiers = $3::jsonb, unauthorized_exit_deduction = $4 RETURNING *`, [policy.mode, policy.hours, JSON.stringify(policy.exitTiers), policy.exitOn]);
+    }
+    if (autoOut) {
+      s3 = await one(db, `UPDATE company_settings SET auto_checkout_enabled = $1, auto_checkout_window_minutes = $2 RETURNING *`, [autoOut.on, autoOut.window]);
     }
     await audit(db, a.id, 'settings.update', 'settings', null, publicSettings(before), publicSettings(s3));
     return ok({ settings: publicSettings(s3) });

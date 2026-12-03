@@ -92,6 +92,20 @@ class RingAlert {
     } catch (_) {}
   }
 
+  /// 2026-12-03 (owner): the app was opened — every ringing alert (a permission / visit request, its answer, an overdue
+  /// return …) stops at once; what it was about is in the app now. The «Valunivo Call» screens are left to their own
+  /// screen (answered there).
+  static Future<void> silence() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final active = await _android?.getActiveNotifications() ?? const [];
+      for (final n in active) {
+        if (n.channelId != ringChannel || n.id == null || n.id == callExit || n.id == callCheckIn) continue;
+        await _plugin.cancel(id: n.id!, tag: n.tag);
+      }
+    } catch (_) {}
+  }
+
   static Future<void> show({required int id, required String title, required String body, String? payload}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final call = callKind(payload);

@@ -159,7 +159,8 @@ export function buildPayroll(data: PayrollData, period: string, now: string, rul
     const a = attBy.get(d.date);
     if (!a || !d.attendance) continue;
     const start = timeToMinutes(a.schedule_start), end = timeToMinutes(a.schedule_end);
-    const lateRaw = Math.max(0, local(new Date(a.check_in_at)).minutes - start);
+    // minus the late minutes an approved permission / visit covers (attendance-calc.ts outingLateCover)
+    const lateRaw = Math.max(0, local(new Date(a.check_in_at)).minutes - start - (d.outingLateCoverMinutes ?? 0));
     let earlyRaw = 0;
     if (a.check_out_at) {
       const o = local(new Date(a.check_out_at));

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
 import 'office_geofence.dart';
+import 'office_wifi.dart';
 
 /// The attendance location system (one pipeline, used by check-in and check-out):
 ///  1. fresh fix + high accuracy: a live GPS stream, never a cached / last-known position;
@@ -111,7 +112,8 @@ enum FixState {
   outside('الموقع خارج المكتب'),
   uncertain('مش متأكدين إنك جوه المكتب — قرّب من نص المكتب واستنى ثواني'),
   verified('تم التحقق ✅'),
-  noOffice('تم أخذ الموقع ✅');
+  noOffice('تم أخذ الموقع ✅'),
+  wifi('واي فاي المكتب ✅');
 
   final String message;
   const FixState(this.message);
@@ -168,7 +170,15 @@ class FixReport {
   final int rounds;
   final FixPolicy policy;
   final DateTime finishedAt;
-  FixReport({required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
+
+  /// the Wi-Fi access point the phone was connected to at the check (sent next to the location)
+  final String? wifiBssid, wifiSsid;
+
+  /// the office access points the phone heard in its scan at the check (sent next to the location; never the
+  /// neighbours' networks) and what the office Wi-Fi says (2026-12-02)
+  final List<WifiSighting> wifiSeen;
+  final WifiPresence wifiPresence;
+  FixReport({this.wifiBssid, this.wifiSsid, this.wifiSeen = const [], this.wifiPresence = WifiPresence.absent, required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
       required this.stable, required this.precise, required this.took, required this.rounds, required this.policy})
       : finishedAt = DateTime.now().toUtc();
 
@@ -186,6 +196,8 @@ class FixReport {
       'fixSamples': f.samples, 'fixSpreadM': double.parse(f.spreadM.toStringAsFixed(1)), 'fixStable': stable,
       if (!precise) 'approximate': true,
       if (f.frozen) 'fixFrozen': true,
+      if (wifiBssid != null) 'wifiBssid': wifiBssid,
+      if (wifiSeen.isNotEmpty) 'wifiSeen': [for (final s in wifiSeen) s.toJson()],
     };
   }
 
@@ -224,6 +236,43 @@ class LocationFix {
       try {
         precise = await Geolocator.getLocationAccuracy() != LocationAccuracyStatus.reduced;
       } catch (_) {/* not reported on this platform */}
+    }
+
+    // 2026-12-02 (owner): the office Wi-Fi FIRST — heard loudly (or connected), it settles the punch at once instead of
+    // waiting for the GPS to settle indoors. One quick fresh reading is still taken: the server needs a real, recent
+    // location, and a fake or approximate one is never covered by the Wi-Fi (the server applies the same rule).
+    if (precise) {
+      final wifi0 = await OfficeWifi.current();
+      final seen0 = OfficeWifi.officeSightings(await OfficeWifi.nearby(), policy.offices);
+      if (OfficeWifi.presence(wifi0?.bssid, seen0, policy.offices) == WifiPresence.strong) {
+        progress.value = (state: FixState.improving, samples: 0, bestM: null);
+        Position? p;
+        try {
+          p = await Geolocator.getCurrentPosition(
+              locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 8)));
+        } catch (_) {
+          try {
+            p = await Geolocator.getLastKnownPosition();
+          } catch (_) {}
+        }
+        if (p != null) {
+          final s0 = FixSample.of(p);
+          if (DateTime.now().toUtc().difference(s0.at).inSeconds <= 60) {
+            final fix = fuse([s0])!;
+            final j = judgeFix(fix, policy, stable: true);
+            // (a precise fix far from every office contradicts the Wi-Fi: it decides nothing then — the normal check below)
+            final bad = j.state == FixState.mocked || j.state == FixState.suspicious ||
+                gpsContradictsWifi(fix.lat, fix.lng, fix.accuracyM, policy.offices);
+            final r = FixReport(state: bad ? j.state : FixState.wifi, fix: fix, samples: [s0], distanceM: j.distanceM,
+                confidence: bad ? j.confidence : 1, stable: true, precise: precise, took: DateTime.now().difference(started),
+                rounds: 1, policy: policy, wifiBssid: wifi0?.bssid, wifiSsid: wifi0?.ssid, wifiSeen: seen0,
+                wifiPresence: WifiPresence.strong);
+            progress.value = null;
+            return last = r;
+          }
+        }
+        // no fresh reading in time: the normal GPS check below (the Wi-Fi still covers it at the end)
+      }
     }
 
     final target = policy.maxAccuracyM;
@@ -281,10 +330,21 @@ class LocationFix {
     final fix = fuse(samples)!;
     final stable = samples.length >= 3 ? isStable(samples, targetM: math.max(target, fix.accuracyM)) : false;
     var j = judgeFix(fix, policy, stable: stable);
+    // the office Wi-Fi — connected, or heard loudly in a fresh scan (2026-12-02, the shift follow-up's rule): it stands in
+    // for a GPS fix that is weak / unsettled / on the edge / bounced outside indoors (the server applies the same rule)
+    // — never for a fake or approximate location
+    final wifi = await OfficeWifi.current();
+    final seen = OfficeWifi.officeSightings(await OfficeWifi.nearby(), policy.offices);
+    final presence = OfficeWifi.presence(wifi?.bssid, seen, policy.offices);
+    if (presence == WifiPresence.strong && !gpsContradictsWifi(fix.lat, fix.lng, fix.accuracyM, policy.offices) &&
+        const [FixState.weak, FixState.unstable, FixState.uncertain, FixState.outside].contains(j.state)) {
+      j = (state: FixState.wifi, distanceM: j.distanceM, confidence: 1);
+    }
     // a reduced-accuracy (approximate) location can never prove presence
     if (!precise && j.state != FixState.mocked) j = (state: FixState.approximate, distanceM: j.distanceM, confidence: j.confidence);
     final r = FixReport(state: j.state, fix: fix, samples: samples, distanceM: j.distanceM, confidence: j.confidence,
-        stable: stable, precise: precise, took: DateTime.now().difference(started), rounds: rounds, policy: policy);
+        stable: stable, precise: precise, took: DateTime.now().difference(started), rounds: rounds, policy: policy,
+        wifiBssid: wifi?.bssid, wifiSsid: wifi?.ssid, wifiSeen: seen, wifiPresence: presence);
     progress.value = null;
     return last = r;
   }

@@ -52,6 +52,11 @@ class _LateRulesPageState extends State<LateRulesPage> {
   bool _early = true;
   /// قاعدة الإجازة الأسبوعية: غياب الخميس والسبت معاً ← الجمعة غياب
   bool _weekendRule = false;
+  /// 104 — الانصراف التلقائي: installed on the server (otherwise its card is hidden), on / off, and how long after the
+  /// shift end the phone keeps following (null = to the end of the day)
+  bool _autoInstalled = false;
+  bool _autoOn = false;
+  int? _autoWindow;
   bool _loading = true;
   bool _saving = false;
   String? _error;
@@ -95,6 +100,9 @@ class _LateRulesPageState extends State<LateRulesPage> {
       _enabled = s['payroll_auto_deductions'] == true && s['deduction_mode'] == 'tiers';
       _early = s['early_deduction'] != false;
       _weekendRule = s['weekend_absence_rule'] == true;
+      _autoInstalled = s.containsKey('auto_checkout_enabled');
+      _autoOn = s['auto_checkout_enabled'] == true;
+      _autoWindow = (s['auto_checkout_window_minutes'] as num?)?.toInt();
       _policies = s.containsKey('absence_threshold_mode');
       _exitOn = s['unauthorized_exit_deduction'] == true;
       _absMode = '${s['absence_threshold_mode'] ?? 'off'}';
@@ -141,7 +149,9 @@ class _LateRulesPageState extends State<LateRulesPage> {
       _error = null;
     });
     final r = await ApiService.post({'action': 'save_late_rules', 'enabled': _enabled, 'tiers': list, 'earlyDeduction': _early,
-      'weekendAbsenceRule': _weekendRule});
+      'weekendAbsenceRule': _weekendRule,
+      if (_autoInstalled) 'autoCheckoutEnabled': _autoOn,
+      if (_autoInstalled) 'autoCheckoutWindowMinutes': _autoWindow});
     var res = r;
     if (r['success'] == true && _policies) {
       // «شرائح خروج بدون إذن» and the absence threshold: separate settings, the server validates them (no overlaps,
@@ -314,6 +324,37 @@ class _LateRulesPageState extends State<LateRulesPage> {
                       onChanged: (v) => setState(() => _weekendRule = v),
                     ),
                   ),
+                  if (_autoInstalled) ...[
+                    const SizedBox(height: 14),
+                    GlassCard(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: _autoOn,
+                          activeColor: AppColors.primary,
+                          title: const Text('الانصراف التلقائي', style: TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: Text('لو الموظف لسه مسجلش انصراف وخرج من المكتب بعد نهاية الشيفت، الانصراف بيتسجل لوحده بوقت خروجه، '
+                              'ويوصله إشعار. بعد الشيفت مفيش تنبيه خروج ولا خصم. فعّلها بعد ما موبايلات الموظفين تتحدث لآخر نسخة (النسخة بتظهر في أجهزة الموظف).', style: sub),
+                          onChanged: (v) => setState(() => _autoOn = v),
+                        ),
+                        if (_autoOn) ...[
+                          const SizedBox(height: 6),
+                          DropdownButtonFormField<int?>(
+                            value: _autoWindow,
+                            decoration: _input('يفضل يتابع بعد نهاية الشيفت'),
+                            items: const [
+                              DropdownMenuItem<int?>(value: 120, child: Text('ساعتين')),
+                              DropdownMenuItem<int?>(value: 240, child: Text('4 ساعات')),
+                              DropdownMenuItem<int?>(value: null, child: Text('لحد آخر اليوم')),
+                            ],
+                            onChanged: (v) => setState(() => _autoWindow = v),
+                          ),
+                          const SizedBox(height: 4),
+                          Text('لو فضل في المكتب بعد المدة دي، الانصراف بيفضل زي الأول (يسجله بنفسه أو يتعدل من التقرير).', style: sub),
+                        ],
+                      ]),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   GlassCard(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

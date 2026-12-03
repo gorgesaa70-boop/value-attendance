@@ -6,7 +6,7 @@ import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors
 import { imageAttachment, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, has, type Actor, can, notSettled } from '../auth/context.ts';
 import { notify } from './notify.ts';
-import { companyForPayment, companyOtpInstalled, tellCompany } from './company-payouts.ts';
+import { signedReceipt, tellCompanyPaid } from './company-payouts.ts';
 import { checkClassification, classificationInstalled } from './expense-classes.ts';
 import { onBrokerageReceiptReversed } from './brokerage.ts';
 import { computePayrollMany, loadRules } from './payroll-calc.ts';
@@ -1020,9 +1020,11 @@ export const cashModule: Module = (r, { db, clock }) => {
     const beneficiary = str(b, 'beneficiary', { min: 2, max: 120 })!.trim();
     const notes = str(b, 'notes', { optional: true, max: 1000 }) ?? '';
     const ref = clientRef(b);
-    const att = attachment(b);
-    // permission first: nothing is stored for someone who may not upload it
-    if (att && !canAttachmentUpload(a)) throw forbidden('رفع صورة الإيصال محتاج صلاحية «رفع صور الإيصالات»');
+    // 2026-12-03 (owner): money to a marketing company goes against its signed voucher's photo (no code any more)
+    const toCompany = typeof b.marketingCompanyId === 'string' && isUuid(b.marketingCompanyId);
+    const att = toCompany ? signedReceipt(b) : attachment(b);
+    // permission first: nothing is stored for someone who may not upload it (the company's signed voucher is part of paying it)
+    if (att && !toCompany && !canAttachmentUpload(a)) throw forbidden('رفع صورة الإيصال محتاج صلاحية «رفع صور الإيصالات»');
     // a retried form (same clientRef) gets the first row back and stores nothing
     const retry = ref ? await one(db, `SELECT 1 FROM cash_expenses WHERE client_ref = $1`, [ref]) : null;
     const attFile = retry ? null : await storeAttachment(db, 'expense_attachment', att, 'receipt', a.id);
@@ -1032,9 +1034,6 @@ export const cashModule: Module = (r, { db, clock }) => {
     const out = await db.tx(async (q) => {
       await pinTo(q, 'finance');
       if (mkId && !(await one(q, `SELECT 1 FROM marketing_companies WHERE id = $1`, [mkId]))) throw invalid('اختار شركة التسويق', { field: 'marketingCompanyId' });
-      // a marketing company's money waits for the company's code once 084 runs (the same rule as «صرف» from its page)
-      const companyOtp = !!mkId && await companyOtpInstalled(q);
-      if (companyOtp) await companyForPayment(q, mkId!);
       if (ref) {
         const dup = await priorByClientRef(q, 'cash_expenses', ref, a.id, (r) => r.cashbox === box && r.owner_draw_id == null
           && sameAmount(r.amount_egp, amount) && r.category === category && r.payment_method === method
@@ -1047,7 +1046,7 @@ export const cashModule: Module = (r, { db, clock }) => {
       const threshold = Number(s?.expense_approval_threshold ?? 1000);
       // HR records directly; above the threshold the manager approves first. Office expenses are the manager's own.
       const needsApproval = box === 'hr' && !canOffice(a) && amount > threshold;
-      const status = needsApproval ? 'pending_approval' : companyOtp ? 'awaiting_otp' : 'posted';
+      const status = needsApproval ? 'pending_approval' : 'posted';
       const x = await one(q, ...withFile(`
         INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, attachment, client_ref, occurred_at, recorded_by,
                status, approved_by, approved_at, payment_method, marketing_company_id)
@@ -1057,7 +1056,7 @@ export const cashModule: Module = (r, { db, clock }) => {
       if (cls && (cls.groupId || cls.categoryId)) {
         await q.query(`UPDATE cash_expenses SET expense_group_id = $2, expense_category_id = $3 WHERE id = $1`, [x.id, cls.groupId, cls.categoryId]);
       }
-      if (status === 'awaiting_otp') await tellCompany(q, x, a.fullName, category);
+      if (status === 'posted' && mkId) await tellCompanyPaid(q, x, category);
       await audit(q, a.id, 'cash.expense', 'cash_expense', x.id, undefined,
         { cashbox: box, amount, category, reason, beneficiary, status, threshold, ...(cls ? { groupId: cls.groupId, categoryId: cls.categoryId } : {}) });
       if (needsApproval) {
@@ -1295,13 +1294,10 @@ export const cashModule: Module = (r, { db, clock }) => {
       if (x.status !== 'pending_approval') throw conflict('This expense is not waiting for approval');
       if (x.recorded_by === a.id) throw forbidden('You cannot approve your own expense');
       if (x.owner_draw_id && !(await ownerIds(q)).includes(a.id)) throw forbidden('سحب الأرباح يوافق عليه مالك تاني');
-      if (decision === 'approve' && x.marketing_company_id && await companyOtpInstalled(q)) {
-        // approved, and now waits for the company's code (posted — out of the cashbox — when the payer enters it)
-        await q.query(`UPDATE cash_expenses SET status = 'awaiting_otp', approved_by = $2, reviewed_by = $2, reviewed_at = now() WHERE id = $1`, [x.id, a.id]);
-        const payer = await one(q, `SELECT full_name FROM employees WHERE id = $1`, [x.recorded_by]);
-        await tellCompany(q, x, payer?.full_name ?? '', x.category);
-      } else if (decision === 'approve') {
+      if (decision === 'approve') {
         await q.query(`UPDATE cash_expenses SET status = 'posted', approved_by = $2, approved_at = now(), reviewed_by = $2, reviewed_at = now() WHERE id = $1`, [x.id, a.id]);
+        // a marketing company's money (paid against its signed voucher) is out now: the company is told
+        if (x.marketing_company_id) await tellCompanyPaid(q, x, x.category);
       } else {
         await q.query(`UPDATE cash_expenses SET status = 'rejected', approved_by = $2, approved_at = now(), reject_reason = $3 WHERE id = $1`, [x.id, a.id, reason]);
       }

@@ -1,4 +1,4 @@
--- 105 — ARCHIVE INSTEAD OF DELETE (owner decision 2026-11-30: «أي مسح من جوه التطبيق يبقى أرشفة بدل مسح نهائي»).
+-- 107 — ARCHIVE INSTEAD OF DELETE (owner decision 2026-11-30: «أي مسح من جوه التطبيق يبقى أرشفة بدل مسح نهائي»).
 -- PREPARED, NOT APPLIED. Lives in db/proposed only; moves to db/migrations (which every deploy applies) only with approval.
 --
 -- What it does, for every table of schema public except the EXCLUDED list below:
@@ -17,7 +17,7 @@
 --   sessions, partner_sessions (login tokens), password_otps, action_otps, partner_email_otps (one-time codes),
 --   login_throttle (failed-login counters), schema_migrations, schema_migration_rollbacks, archived_rows, archive_restores.
 --
--- Rollback: 105_rollback.sql removes the triggers and functions and KEEPS archived_rows and its data (renamed).
+-- Rollback: 107_rollback.sql removes the triggers and functions and KEEPS archived_rows and its data (renamed).
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS archived_rows (
@@ -151,7 +151,7 @@ SELECT count(*) AS tables_attached FROM archive_attach_all();
 
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM archive_uncovered_tables()) THEN
-    RAISE EXCEPTION '105: tables left without archive triggers: %', (SELECT string_agg(t, ', ') FROM archive_uncovered_tables() t);
+    RAISE EXCEPTION '107: tables left without archive triggers: %', (SELECT string_agg(t, ', ') FROM archive_uncovered_tables() t);
   END IF;
 END $$;
 

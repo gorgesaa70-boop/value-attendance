@@ -6,19 +6,19 @@ import { harness, cast, type Harness } from './helpers.ts';
 import { MIGRATIONS_DIR } from '../src/migrate-core.ts';
 
 /**
- * Proposed 105 (owner decision 2026-11-30): every delete inside the app becomes an archive. The row leaves the screens
+ * Proposed 107 (owner decision 2026-11-30): every delete inside the app becomes an archive. The row leaves the screens
  * as before, but a full copy is kept in archived_rows — for API deletes, cascaded children and the owner's TRUNCATE
  * reset — and the archive itself can never be changed, emptied or read by the runtime role.
  * (Its rollback is never executed here — repository rule; test/migration-rollback-static.test.ts checks it as text.)
  */
 const PROPOSED = join(MIGRATIONS_DIR, '..', 'proposed');
-const SQL_105 = readFileSync(join(PROPOSED, '105_archive_instead_of_delete.sql'), 'utf8');
+const SQL_105 = readFileSync(join(PROPOSED, '107_archive_instead_of_delete.sql'), 'utf8');
 
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
 before(async () => {
   h = await harness('2026-11-10T09:00:00Z');
   c = await cast(h);
-  // the template may already carry 105 (TEST_EXTRA_MIGRATIONS run); applying it again must be harmless
+  // the template may already carry 107 (TEST_EXTRA_MIGRATIONS run); applying it again must be harmless
   await h.db.query(SQL_105);
 });
 after(async () => { await h.close(); });
@@ -26,7 +26,7 @@ after(async () => { await h.close(); });
 const archived = async (table: string) =>
   (await h.db.query(`SELECT row_key, row_data, via FROM archived_rows WHERE table_name = $1 ORDER BY id`, [table])).rows;
 
-test('105 covers every table except the short-lived security tables, and is idempotent', async () => {
+test('107 covers every table except the short-lived security tables, and is idempotent', async () => {
   assert.deepEqual((await h.db.query(`SELECT * FROM archive_uncovered_tables()`)).rows, []);
   await h.db.query(SQL_105);
   const n = (await h.db.query(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'zz_archive_before_delete'`)).rows[0].n;

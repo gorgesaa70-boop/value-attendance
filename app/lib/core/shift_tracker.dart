@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
+import 'app_version.dart';
 import 'office_geofence.dart';
+import 'office_wifi.dart';
 import 'ring_alert.dart';
 import 'shift_service.dart';
 
@@ -50,27 +52,62 @@ class ShiftTracker {
   }
 
   /// true when the phone just rang for leaving the office (the server is told at once, not at the next interval).
+  List<String> _recent = const [];
+  ({double lat, double lng, DateTime at})? _trusted;
+  DateTime? _pendingOut;
+  bool _urgent = false;
+  ({String bssid, String? ssid})? _wifi;
+  List<WifiSighting> _seen = const [];
+
   Future<bool> _checkOffice(Position pos) async {
     // the server's rule (office_geofence.dart): the saved outline when there is one, else the circle; a weak reading
     // or one whose accuracy circle still touches the office + margin is never an exit
-    final place = trackingPlace(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, weakFixM: _weakFixM);
-    if (place == OfficePlace.unknown) return false;
-    if (place == OfficePlace.inside) {
+    // + the Confidence Engine: frozen network points and impossible jumps say nothing; an exit needs one strong
+    // reading or two a minute apart
+    final now = DateTime.now();
+    final frozen = seenBefore(_recent, pos.latitude, pos.longitude);
+    _recent = remember(_recent, pos.latitude, pos.longitude);
+    // + the office Wi-Fi (connected, or heard in a scan): loud = in the office whatever the GPS says indoors; faint =
+    // near it, so only a strong GPS reading is an exit; not heard = the GPS decides (a fake location never counts)
+    final strong = strongOutside(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM);
+    final ev = OfficeWifi.withWifi(
+        exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now),
+        OfficeWifi.presence(_wifi?.bssid, _seen, _offices),
+        mocked: pos.isMocked, strongGpsOutside: strong,
+        gpsConflict: gpsContradictsWifi(pos.latitude, pos.longitude, pos.accuracy, _offices));
+    if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
+    final c = confirmExit(ev, now, _pendingOut, strong: strong);
+    _pendingOut = c.pendingSince;
+    if (ev == Evidence.none) return false;
+    if (ev == Evidence.inside) {
       _ringedOutside = false;
+      return false;
+    }
+    if (!c.confirmed) {
+      _urgent = true;
       return false;
     }
     if (_ringedOutside || await _allowedOut()) return false;
     // «تتبع أثناء العمل» / «حضور وانصراف» switched off since the shift started: no ring, stop
     // (asked at the moment of leaving; with no internet the phone rings on its last known settings)
+    Map<String, dynamic>? cfg;
     try {
-      final c = await _api?.get('/tracking/config');
-      if (c != null && c['enabled'] != true) {
+      cfg = await _api?.get('/tracking/config');
+      if (cfg != null && cfg['enabled'] != true) {
         final p = await SharedPreferences.getInstance();
         await p.setBool('tracking_enabled', false);
         await stop();
         return false;
       }
-    } catch (_) {}
+    } catch (_) {
+      cfg = null;
+    }
+    // 104: after the shift (automatic check-out) leaving is no violation — no ring; the server checks him out
+    final p = await SharedPreferences.getInstance();
+    if (pastShiftEnd(cfg, p.getInt('shift_end_ms'), DateTime.now(), (ms) => p.setInt('shift_end_ms', ms))) {
+      _urgent = true; // tell the server now: his exit is his check-out
+      return false;
+    }
     _ringedOutside = true;
     await RingAlert.init();
     await RingAlert.show(id: 7001, title: 'إنت برّه نطاق المكتب ⚠️',
@@ -98,6 +135,9 @@ class ShiftTracker {
 
   /// Starts if the company turned tracking on. Safe to call repeatedly.
   Future<void> start(ApiClient api, {required String notifTitle, required String notifText}) async {
+    // 2026-12-02: the follow-up runs on the Android app only — a computer or a browser gives a location from the IP /
+    // nearby networks (100–400 m) that was read as «left the office» (the server ignores it too)
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     _api = api;
     // the background service may have stopped by itself (e.g. the phone killed it): start it again
     if (_background && !await ShiftService.running()) _background = false;
@@ -164,18 +204,28 @@ class ShiftTracker {
   }
 
   Future<void> _send(Position pos) async {
+    _wifi = await OfficeWifi.current();
+    _seen = await OfficeWifi.nearby();
     final rang = await _checkOffice(pos);
     if (!running) return; // switched off for this employee: stopped, nothing sent
     final now = DateTime.now();
     // a departure the phone just saw goes to the server right away (it alerts the managers), not at the next interval
-    if (!rang && _lastSent != null && now.difference(_lastSent!) < Duration(minutes: _intervalMin) - const Duration(seconds: 20)) return;
+    final soon = _urgent && (_lastSent == null || now.difference(_lastSent!) >= const Duration(seconds: 50));
+    _urgent = false;
+    if (!rang && !soon && _lastSent != null && now.difference(_lastSent!) < Duration(minutes: _intervalMin) - const Duration(seconds: 20)) return;
     _lastSent = now;
     try {
       // send anything recorded offline first (e.g. the check-in) so the order is kept
       await _api?.flushQueue();
+      final ver = await AppVersion.get();
       // no internet: the point is kept with its time and sent later (offline tracking)
       final r = await _api?.postOrQueue('/tracking/ping',
-          {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true}, label: 'موقع');
+          {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
+            'platform': 'android', if (ver != null) 'app': ver,
+            if (_wifi != null) 'wifiBssid': _wifi!.bssid,
+            if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
+              'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()],
+            'wifiScan': scanSummary(_seen)}, label: 'موقع');
       // following was turned off for this employee (or the company): stop
       if (r != null && r['tracking'] == false) {
         final p = await SharedPreferences.getInstance();

@@ -6,7 +6,7 @@ import { route } from '../db-router.ts';
 
 /**
  * The 4-database split, phase 1 step 1 (plan «خطة تقسيم فاليو نيفو»): how the databases stay in step without one
- * transaction spanning two of them — the outbox / inbox of db/proposed/106_split_outbox.sql.
+ * transaction spanning two of them — the outbox / inbox of db/proposed/108_split_outbox.sql.
  *
  *   replica copies  — a change to a replicated table (employees, permissions, settings … from core; projects, units …
  *                     from realestate) is captured by a trigger in the owner database, in the same transaction. The
@@ -280,7 +280,7 @@ export async function resyncReplica(dbs: Dbs, table: string, copy: Domain) {
 }
 
 /**
- * Sets one of the 4 databases up for the split (after 106 is applied there): records which database it is, captures
+ * Sets one of the 4 databases up for the split (after 108 is applied there): records which database it is, captures
  * the replicated tables it owns, and makes the copies of the others read-only (their business triggers are switched
  * off on the copy — they already ran in the owner). Idempotent. Never deletes data.
  */

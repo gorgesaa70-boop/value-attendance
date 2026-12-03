@@ -38,14 +38,14 @@ const LIST: Record<Domain, string> = {
     lead_exports lead_logs lead_quality_events lead_referrals lead_requests lead_routes lead_stages lead_targets
     lead_templates lead_whatsapp deals tasks marketing_companies marketing_company_files meta_data_deletion_requests
     meta_insights_daily meta_pages meta_seen_campaigns integrations partner_email_otps partner_notifications
-    partner_sessions`,
+    partner_sessions marketing_company_users`,
   realestate: `brokerage_listing_photos brokerage_listings developers developer_images ex_inventory
     ex_unit_files project_images partner_projects partner_units commission_projects`,
 };
 
 /**
  * Tables that exist in EVERY one of the 4 databases (each database has its own): migration bookkeeping, the archive of
- * its own deletes (proposed 105), the outbox / inbox of the cross-database events, and the read-only copy of the
+ * its own deletes (proposed 107), the outbox / inbox of the cross-database events, and the read-only copy of the
  * employee directory (synced from core; never written by the API outside the sync).
  */
 export const IN_EVERY_DATABASE = ['schema_migrations', 'archived_rows', 'archive_restores', 'outbox', 'inbox_processed',

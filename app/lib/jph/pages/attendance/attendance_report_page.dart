@@ -458,6 +458,23 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
       ),
     );
     if (ok != true || !mounted) return;
+    // 2026-12-02: a check-in far from the shift (e.g. «12:00 AM» picked for noon) is confirmed first — the server takes
+    // any time, so a slip of the clock picker silently became a 20-hour day
+    final warn = correctionWarning(tIn, tOut, '${day['scheduleStart'] ?? ''}', '${day['scheduleEnd'] ?? ''}');
+    if (warn != null) {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('اتأكد من الوقت', textAlign: TextAlign.center),
+          content: Text(warn, textAlign: TextAlign.center),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('ارجع عدّل')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('أيوه، احفظ')),
+          ],
+        ),
+      );
+      if (sure != true || !mounted) return;
+    }
     final r = await ApiService.post({
       'action': 'attendance_correct', 'uid': selectedUid, 'workDate': day['workDate'] ?? day['date'],
       'checkIn': fmt(tIn), 'checkOut': fmt(tOut), 'reason': reason.text,
@@ -681,7 +698,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
         padding: const EdgeInsets.fromLTRB(18, 0, 18, 120),
         child: AttendanceExpandableCards(
           days: _dayFilter == null ? daily : daily.where((d) => dayMatches(_dayFilter!, '${d['status'] ?? ''}', lateMinutes: int.tryParse('${d['lateMinutes'] ?? 0}') ?? 0,
-              lateDeduction: (d['lateDeduction'] as num?) ?? 0)).toList(),
+              lateDeduction: lateDeductionOf(d))).toList(),
           header: _dayFilter == null
               ? null
               : Padding(
@@ -1002,4 +1019,23 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
     ];
     return names[(m - 1).clamp(0, 11)];
   }
+}
+
+/// A correction that looks like a clock-picker slip (pure — unit tested): a check-in more than 3 hours before the
+/// shift starts or after it ends, or a check-out before the check-in. null = nothing to warn about (or no shift known).
+String? correctionWarning(TimeOfDay? tIn, TimeOfDay? tOut, String scheduleStart, String scheduleEnd) {
+  int? m(String v) {
+    final x = RegExp(r'^(\d{1,2}):(\d{2})').firstMatch(v);
+    return x == null ? null : int.parse(x.group(1)!) * 60 + int.parse(x.group(2)!);
+  }
+  String hhmm(int v) => '${(v ~/ 60).toString().padLeft(2, '0')}:${(v % 60).toString().padLeft(2, '0')}';
+  if (tIn == null) return null;
+  final inM = tIn.hour * 60 + tIn.minute;
+  final outM = tOut == null ? null : tOut.hour * 60 + tOut.minute;
+  if (outM != null && outM <= inM) return 'وقت الانصراف (${hhmm(outM)}) قبل وقت الحضور (${hhmm(inM)}). متأكد؟';
+  final s = m(scheduleStart), e = m(scheduleEnd);
+  if (s == null || e == null || e <= s) return null;
+  if (inM < s - 180) return 'وقت الحضور (${hhmm(inM)}) قبل ميعاد الشيفت (${hhmm(s)}) بأكتر من 3 ساعات — ممكن تكون اخترت ص بدل م. متأكد؟';
+  if (inM >= e) return 'وقت الحضور (${hhmm(inM)}) بعد نهاية الشيفت (${hhmm(e)}). متأكد؟';
+  return null;
 }

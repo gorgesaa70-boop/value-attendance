@@ -1,4 +1,4 @@
--- rollback of 106_split_outbox.sql (only in a database where the split was set up and then abandoned):
+-- rollback of 108_split_outbox.sql (only in a database where the split was set up and then abandoned):
 -- the capture / guard triggers split_install_triggers created, the business triggers of a copy switched back on,
 -- then the functions and the three tables. No business table or row is touched.
 DO $$ DECLARE t record; BEGIN

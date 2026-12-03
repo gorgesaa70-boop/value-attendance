@@ -1,6 +1,6 @@
 # Phase 1 burn-down — what the split router would refuse today
 
-Measured by running the whole API suite with the outbox of proposed 106 in the test database and the split emulated
+Measured by running the whole API suite with the outbox of proposed 108 in the test database and the split emulated
 (`TEST_DOMAIN_TRACE`, api/src/lib/domain-trace.ts): every notification and every follow-up command goes through the
 outbox and the relay, exactly as in split mode. Each row is one place in the code that, with the 4 databases split,
 would run a statement or a transaction spanning two databases — or would lose a lock / read another database's rows by
@@ -8,7 +8,7 @@ moving a transaction. Phase 1 is done when this list holds only the accepted exc
 
 Re-measure:
 
-    TEST_EXTRA_MIGRATIONS=106_split_outbox.sql TEST_DOMAIN_TRACE=/tmp/t.jsonl npm test
+    TEST_EXTRA_MIGRATIONS=108_split_outbox.sql TEST_DOMAIN_TRACE=/tmp/t.jsonl npm test
     node scripts/split-burndown.mjs /tmp/t.jsonl
 
 ## Result (2026-11-30): 274 → 109 → 37 → **0 to fix**, 1 accepted exception

@@ -6,7 +6,8 @@ import { date, imageType, monthParam, num, obj, reqStr, time, uuid, isUuid } fro
 import { assertCanRead, audit, authenticate, can, has, notSettled, readableIds, requirePerm, type Actor } from '../auth/context.ts';
 import { cairoInstant, local, nowKey } from '../lib/time.ts';
 import { activeOffices, checkPunchLocation, locationPolicy, officePolygon } from './attendance-location.ts';
-import { computeMonth, metrics } from './attendance-calc.ts';
+import { trustedBssids } from '../lib/office-wifi.ts';
+import { computeMonth, fetchOuts, metricsWithOutings, type OutingSpan } from './attendance-calc.ts';
 import { classifyDay } from './attendance-day.ts';
 import { notify } from './notify.ts';
 import { effectiveSql } from '../auth/permission-admin.ts';
@@ -93,7 +94,8 @@ async function phoneLocationPolicy(q: Q, gpsRequired: boolean) {
   const [pol, offices] = await Promise.all([locationPolicy(q), activeOffices(q)]);
   return { mode: pol.mode, maxAccuracyM: pol.installed ? pol.maxAccuracyM : 50, boundaryToleranceM: pol.boundaryToleranceM,
     maxAgeSeconds: pol.maxAgeSeconds, gpsRequired,
-    offices: offices.map((l) => ({ id: l.id, name: l.name, lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l) })) };
+    offices: offices.map((l) => ({ id: l.id, name: l.name, lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),
+      wifi: trustedBssids(l.wifi_networks) })) };
 }
 
 export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean; step?: string; now?: Date; employeeId?: string } = {}) {
@@ -149,11 +151,43 @@ export async function applyCorrection(q: Q, p: {
   return attendanceId;
 }
 
-function shape(a: any, today: string) {
+/**
+ * The check-in made by the return from a permission / visit (2026-12-01, owner): an employee who comes back to the
+ * office and had not checked in yet today is checked in at the return — with the return's own location check (the
+ * same rules as a check-in, GPS + the office Wi-Fi). Not when he does not use check-in, when a selfie is required
+ * (the app then asks him to check in), or when he already checked in. Returns the attendance, or why not.
+ */
+export async function checkInAtReturn(q: Q, a: Actor, date: string, now: Date,
+  g: { lat: number | null; lng: number | null; acc: number | null; status: string }, via: string):
+  Promise<{ attendance: any } | { skipped: 'already' | 'exempt' | 'selfie_required' }> {
+  await q.query(`SELECT 1 FROM employees WHERE id = $1 FOR UPDATE`, [a.id]);
+  if (await one(q, `SELECT id FROM attendance WHERE employee_id = $1 AND work_date = $2`, [a.id, date])) return { skipped: 'already' };
+  const s = await scheduleFor(q, a.id);
+  if (s.attendance_exempt) return { skipped: 'exempt' };
+  if (s.emp_selfie_required) return { skipped: 'selfie_required' };
+  const row = await one(q, `
+    INSERT INTO attendance (employee_id, work_date, schedule_start, schedule_end, late_grace_minutes, early_grace_minutes,
+      overtime_enabled, overtime_min_minutes, check_in_at, check_in_lat, check_in_lng, check_in_accuracy_m,
+      geofence_status, original_check_in_at, check_in_offline)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$9,false) RETURNING *`,
+    [a.id, date, s.start_time, s.end_time, s.late_grace_minutes, s.early_grace_minutes, s.overtime_enabled,
+     s.overtime_min_minutes, now, g.lat, g.lng, g.acc, g.status]);
+  await audit(q, a.id, 'attendance.check_in', 'attendance', row.id, undefined, { at: now, geofence: g.status, selfie: false, via });
+  return { attendance: await shapeDay(q, row, date) };
+}
+
+/** `outs`: the approved permissions / visits of that employee and day — they cover late minutes (attendance-calc.ts) */
+function shape(a: any, today: string, outs: OutingSpan[] = []) {
   return { id: a.id, workDate: a.work_date, checkIn: a.check_in_at, checkOut: a.check_out_at,
     corrected: a.corrected, source: a.source, geofence: a.geofence_status,
     checkInOffline: a.check_in_offline === true, checkOutOffline: a.check_out_offline === true,
-    schedule: { start: a.schedule_start, end: a.schedule_end }, ...metrics(a, today) };
+    schedule: { start: a.schedule_start, end: a.schedule_end }, ...metricsWithOutings(a, today, outs) };
+}
+
+/** shape() with the employee's approved permissions / visits of that day read */
+async function shapeDay(q: Q, a: any, today: string) {
+  const d = String(a.work_date).slice(0, 10);
+  return shape(a, today, await fetchOuts(q, [a.employee_id], d, d));
 }
 
 const SELFIE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -228,8 +262,43 @@ export const attendanceModule: Module = (r, { db, clock }) => {
     const { ringOtherPhonesAtCheckIn } = await import('./tracking.ts');
     await ringOtherPhonesAtCheckIn(db, a.id, a.sessionId, l.date, now);
     const { _locationCheck, ...att } = row;
-    return { reply: ok({ attendance: shape(att, l.date) }, 201), usedTime: now, overridden, locationCheck: _locationCheck };
+    return { reply: ok({ attendance: await shapeDay(db, att, l.date) }, 201), usedTime: now, overridden, locationCheck: _locationCheck };
     });
+  });
+
+  /**
+   * 2026-12-02: a punch the PHONE stopped before sending (its location check said «outside» / «uncertain» / «weak»…) is
+   * reported here, so the evidence list shows every failed try with its reading — before, only what reached the server
+   * was recorded. Recording only: it never changes attendance. At most 40 a day per person; the phone's own claims are
+   * stored as claims (state «refused», refusal «phone_<its state>»).
+   */
+  r.post('/attendance/attempts', async (req) => {
+    const a = await authenticate(db, req);
+    const b = obj(req.body ?? {});
+    const step = b.step === 'check_out' ? 'check_out' : b.step === 'check_in' ? 'check_in' : null;
+    if (!step) throw invalid('step must be check_in or check_out', { field: 'step' });
+    const state = typeof b.state === 'string' && /^[a-z]{2,20}$/.test(b.state) ? b.state : null;
+    if (!state) throw invalid('state is required', { field: 'state' });
+    const now = clock();
+    const n = (await one(db, `SELECT count(*)::int AS n FROM attendance_events WHERE employee_id = $1 AND refusal LIKE 'phone\\_%'
+                               AND server_received_at > $2::timestamptz - interval '1 day'`, [a.id, now]))?.n ?? 0;
+    if (n >= 40) return ok({ recorded: false });
+    const lat = num(b, 'lat', { optional: true, min: -90, max: 90 }) ?? null;
+    const lng = num(b, 'lng', { optional: true, min: -180, max: 180 }) ?? null;
+    const acc = num(b, 'accuracyM', { optional: true, min: 0, max: 100000 }) ?? null;
+    const dist = num(b, 'distanceM', { optional: true, min: -100000, max: 10000000 }) ?? null;
+    const flags = ['phone_check'];
+    if (b.wifiHeard === true) flags.push('office_wifi_heard');
+    if (b.wifiConnected === true) flags.push('office_wifi');
+    if (acc !== null && acc > 200) flags.push('low_accuracy');
+    if (lat === null || lng === null) flags.push('no_location');
+    const ses = await one(db, `SELECT device_id FROM sessions WHERE id = $1`, [a.sessionId]);
+    await db.query(`
+      INSERT INTO attendance_events (employee_id, step, server_received_at, offline, lat, lng, accuracy_m, mocked, session_id, device_id, state, refusal, flags)
+      VALUES ($1,$2,$3,false,$4,$5,$6,$7,$8,$9,'refused',$10,$11)`,
+      [a.id, step, now, lat, lng, acc, b.mocked === true ? true : null, a.sessionId, ses?.device_id ?? null,
+       `phone_${state}`.slice(0, 80), [...flags, ...(dist !== null ? [`distance_${Math.round(Math.max(0, dist))}m`] : [])]]);
+    return ok({ recorded: true });
   });
 
   r.post('/attendance/check-out', async (req) => {
@@ -256,7 +325,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       return { ...updated, _locationCheck: g.check };
     });
     const { _locationCheck, ...att } = row;
-    return { reply: ok({ attendance: shape(att, l.date) }), usedTime: now, overridden, locationCheck: _locationCheck };
+    return { reply: ok({ attendance: await shapeDay(db, att, l.date) }), usedTime: now, overridden, locationCheck: _locationCheck };
     });
   });
 
@@ -299,7 +368,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
     const holiday = await one(db, `SELECT name FROM holidays WHERE day = $1`, [l.date]);
     const settings = await one(db, `SELECT gps_required, break_minutes, selfie_required FROM company_settings`);
     const br = row ? await one(db, `SELECT * FROM attendance_breaks WHERE attendance_id = $1`, [row.id]) : undefined;
-    return ok({ date: l.date, attendance: row ? shape(row, l.date) : null,
+    return ok({ date: l.date, attendance: row ? await shapeDay(db, row, l.date) : null,
       break: br ? breakShape(br, clock()) : null, breakAllowedMinutes: settings.break_minutes,
       schedule: { start: s.start_time, end: s.end_time, lateGraceMinutes: s.late_grace_minutes, weekendDays: s.weekend_days },
       isWeekend: s.weekend_days.includes(l.isoDow), holiday: holiday?.name ?? null, gpsRequired: settings.gps_required,
@@ -328,10 +397,11 @@ export const attendanceModule: Module = (r, { db, clock }) => {
     // today's class of each person — the one shared definition (attendance-day.ts): absent only when it is a working
     // day without leave / mission / holiday and the shift has started; «not_yet» before that
     const cls = await classifyDay(db, rows.rows.map((x) => x.employee_id), l.date, nowKey(clock()));
+    const outs = await fetchOuts(db, rows.rows.filter((x) => x.id).map((x) => x.employee_id), l.date, l.date);
     const board = rows.rows.map((x) => ({
       employeeId: x.employee_id, fullName: x.full_name, code: x.code, jobTitle: x.job_title, teamName: x.team_name,
       dayStatus: cls.get(x.employee_id)?.status ?? 'not_counted',
-      attendance: x.id ? shape(x, l.date) : null,
+      attendance: x.id ? shape(x, l.date, outs.filter((o) => o.employee_id === x.employee_id)) : null,
       break: x.id && brBy.has(x.id) ? breakShape(brBy.get(x.id), clock()) : null,
     }));
     return ok({ date: l.date, board });
@@ -374,10 +444,11 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       if (!outBy.has(k)) outBy.set(k, []);
       outBy.get(k)!.push({ kind: o.kind, from: o.from_at, expectedReturn: o.expected_return_at, returnedAt: o.returned_at });
     }
+    const outSpans = await fetchOuts(db, [employeeId], from, to);
     const seeLoc = employeeId === a.id || can(a, 'attendance.view_location', ['attendance.read_all', 'attendance.read_team']);
     return ok({ days: rows.rows.map((x) => ({
       // where he checked in / out: his own, or with «عرض مواقع الموظفين»
-      ...shape(x, today), ...(seeLoc ? { checkInLat: x.check_in_lat, checkInLng: x.check_in_lng, checkOutLat: x.check_out_lat, checkOutLng: x.check_out_lng }
+      ...shape(x, today, outSpans.filter((o) => o.day === String(x.work_date).slice(0, 10))), ...(seeLoc ? { checkInLat: x.check_in_lat, checkInLng: x.check_in_lng, checkOutLat: x.check_out_lat, checkOutLng: x.check_out_lng }
         : { checkInLat: null, checkInLng: null, checkOutLat: null, checkOutLng: null }),
       breakStart: x.break_start, breakEnd: x.break_end, hasSelfie: x.has_selfie, outings: outBy.get(String(x.work_date)) ?? [],
       correctedByName: x.corrected_by_name ?? null,

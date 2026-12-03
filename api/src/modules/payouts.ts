@@ -27,6 +27,26 @@ export async function cashBalance(q: Q, _employeeId?: string): Promise<number> {
 
 /** صرف الراتب is HR's desk only: المدير and the owner (office cashbox) see who was paid and who was not, nothing more. */
 const paysSalaries = (a: Actor) => has(a, 'finance.disburse') && !has(a, 'cash.office');
+/**
+ * 2026-12-03 (owner): whoever pays the salaries (المحاسب / المسؤول الإداري) never pays his own — so HIS salary is paid by
+ * the office side (المدير / المالك: cash.office + finance.fund), the same way (his 4-digit code, out of خزنة المحاسب).
+ * The office side pays no one else's salary.
+ */
+/**
+ * 2026-12-03 (owner): «صرف الراتب» opens on the month's 20th (a past month: any time). A «تم التصفيه» employee is paid
+ * what he has any time (he is leaving — his salary is not held to the 20th).
+ */
+export const SALARY_DAY = 20;
+export const salaryOpen = (period: string, today: string, settled: boolean) =>
+  settled || period.slice(0, 7) < today.slice(0, 7) || (period.slice(0, 7) === today.slice(0, 7) && Number(today.slice(8, 10)) >= SALARY_DAY);
+const officePays = (a: Actor) => has(a, 'cash.office') && has(a, 'finance.fund');
+/** the employees whose salary the office side pays: the salary payers (finance.disburse without the office cashbox) */
+async function salaryPayerIds(q: Q): Promise<Set<string>> {
+  const r = await q.query(`SELECT e.id FROM employees e WHERE e.status = 'active'
+     AND EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_key = COALESCE(e.position_key, e.role_key) AND rp.perm_key = 'finance.disburse')
+     AND NOT EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_key = COALESCE(e.position_key, e.role_key) AND rp.perm_key = 'cash.office')`);
+  return new Set(r.rows.map((x) => String(x.id)));
+}
 
 const COLS = `p.*, e.full_name AS employee_name, e.code AS employee_code, c.full_name AS created_by_name`;
 const FROM = `FROM payouts p JOIN employees e ON e.id = p.employee_id JOIN employees c ON c.id = p.created_by`;
@@ -224,10 +244,12 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     const period = monthParam(req.query.get('month') ?? local(clock()).date.slice(0, 7));
     const rules = await loadRules(db);
     const t = local(clock()).date;
-    const emps = await db.query(`SELECT e.id, e.full_name, e.code FROM employees e JOIN employee_salaries s ON s.employee_id = e.id
-                                  WHERE e.status = 'active' ORDER BY e.full_name`);
+    // (a «تم التصفيه» employee stays on the list while he still has a salary to get, even with his sign-in off)
+    const emps = await db.query(`SELECT e.id, e.full_name, e.code, NOT ${notSettled('e')} AS settled FROM employees e JOIN employee_salaries s ON s.employee_id = e.id
+                                  WHERE e.status = 'active' OR NOT ${notSettled('e')} ORDER BY e.full_name`);
     // every employee's payroll in a fixed number of queries; then a few rows at a time (the connection pool is small)
     const pays = await computePayrollMany(db, emps.rows.map((e) => e.id as string), period, t, rules);
+    const cashiers = officePays(a) ? await salaryPayerIds(db) : new Set<string>();
     const salPays = new Map<string, any[]>();
     for (const x of (await db.query(`SELECT employee_id, id, amount_egp, status, created_at, received_at, created_by FROM payouts
                                        WHERE employee_id = ANY($1::uuid[]) AND period = $2 AND kind = 'salary' AND status <> 'cancelled'
@@ -241,7 +263,9 @@ export const payoutsModule: Module = (r, { db, clock }) => {
         const i = next++;
         const e = emps.rows[i];
         const x = await salaryRow(db, e, period, rules, t, pays.get(e.id), salPays.get(e.id) ?? []);
-        out[i] = x ? { ...x, canPay: x.remaining > 0.009 && paysSalaries(a) && e.id !== a.id,
+        const open = salaryOpen(period, t, e.settled === true);
+        out[i] = x ? { ...x, settled: e.settled === true, opensOn: open ? null : `${period.slice(0, 7)}-${SALARY_DAY}`,
+          canPay: open && x.remaining > 0.009 && e.id !== a.id && (paysSalaries(a) || cashiers.has(String(e.id))),
           // the payment waiting for the code this person must enter (he paid it)
           verifyPayoutId: x.payments.find((p) => OPEN.includes(p.status) && p.createdBy === a.id)?.id ?? null } : null;
       }
@@ -250,25 +274,31 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     const sum = (k: 'due' | 'paid' | 'received' | 'awaiting' | 'remaining') =>
       Math.round(rows.reduce((s, x) => s + Math.max(0, x[k]), 0) * 100) / 100;
     // the fixed («راتب ثابت») marketing companies' monthly fee, paid the same way (with the company's code) — once 084 runs
-    const companies = await companySalaryRows(db, a, period);
-    return ok({ currency: 'EGP', month: period.slice(0, 7), salaries: rows, canPay: paysSalaries(a), companies,
+    const companies = await companySalaryRows(db, a, period, t);
+    return ok({ currency: 'EGP', month: period.slice(0, 7), salaries: rows, canPay: paysSalaries(a) || rows.some((x) => x.canPay), companies,
       totals: { due: sum('due'), paid: sum('paid'), received: sum('received'), awaiting: sum('awaiting'), remaining: sum('remaining') } });
   });
 
   /** صرف الراتب: hands the employee what is left of the month's salary; it leaves the HR cashbox once he confirms. */
   r.post('/payouts/salary', async (req) => {
     const a = await authenticate(db, req);
-    if (!paysSalaries(a)) throw forbidden('Only HR pays salaries — the manager and the owner only follow who was paid');
     const b = obj(req.body);
     const employeeId = typeof b.employeeId === 'string' ? b.employeeId : '';
     if (!isUuid(employeeId)) throw invalid('Choose the employee', { field: 'employeeId' });
     if (employeeId === a.id) throw forbidden('You cannot pay yourself');
+    // HR pays salaries; the manager / the owner pay only the salary payer's own salary (he never pays himself)
+    if (!paysSalaries(a) && !(officePays(a) && (await salaryPayerIds(db)).has(employeeId))) {
+      throw forbidden('Only HR pays salaries — the manager and the owner only follow who was paid');
+    }
     const period = monthParam(typeof b.month === 'string' && b.month ? b.month : local(clock()).date.slice(0, 7));
     const rules = await loadRules(db);
     const row = await db.tx(async (q) => {
       await pinTo(q, 'finance');                    // a salary payment: its lock on the employee is taken in finance
-      const emp = await one(q, `SELECT id, full_name, code, status FROM employees WHERE id = $1 FOR UPDATE`, [employeeId]);
-      if (!emp || emp.status !== 'active') throw notFound('Employee not found');
+      const emp = await one(q, `SELECT id, full_name, code, status, NOT ${notSettled()} AS settled FROM employees e WHERE id = $1 FOR UPDATE`, [employeeId]);
+      if (!emp || (emp.status !== 'active' && emp.settled !== true)) throw notFound('Employee not found');
+      if (!salaryOpen(period, local(clock()).date, emp.settled === true)) {
+        throw new AppError('conflict', `صرف مرتب الشهر بيبدأ يوم ${SALARY_DAY}`, { reason: 'salary_not_open', opensOn: `${period.slice(0, 7)}-${SALARY_DAY}` });
+      }
       const x = await salaryRow(q, emp, period, rules, local(clock()).date);
       if (!x) throw invalid('This employee has no salary set', { field: 'employeeId' });
       if (x.remaining <= 0.009) throw new AppError('conflict', 'This salary was already paid', { reason: 'already_paid' });
@@ -323,7 +353,8 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     const res = await db.tx(async (q) => {
       const x = await one(q, `SELECT * FROM payouts WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!x || x.created_by !== a.id) throw notFound(); // the payer of this very payment
-      if (!has(a, x.kind === 'fund' ? 'finance.fund' : 'finance.disburse')) throw forbidden();
+      // (a salary the office side paid — the salary payer's own — is confirmed by the office side that paid it)
+      if (!has(a, x.kind === 'fund' ? 'finance.fund' : 'finance.disburse') && !(x.kind === 'salary' && officePays(a))) throw forbidden();
       if (!OPEN.includes(x.status)) throw new AppError('conflict', 'الصرف ده اتأكد أو اتلغى', { reason: 'not_open' });
       const act = otpAction(x.id);
       const tries = await one(q, `SELECT COALESCE(sum(attempts), 0)::int AS n FROM action_otps WHERE employee_id = $1 AND action = $2 AND created_at > now() - interval '1 hour'`,

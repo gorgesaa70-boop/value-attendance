@@ -13,14 +13,14 @@ import { layoutJson, placement, perDbTarget, PER_DB_COPY, PER_DB_SEQUENCES, SEQU
  *
  *   schema   — each EMPTY target gets a structural clone of the source (pg_dump --schema-only), plus the source's
  *              schema_migrations rows (so every later migration applies to all four the same way)
- *   prepare  — 105 (archive instead of delete), 106 (outbox), split/000 and split/<domain>/001 (the layout)
+ *   prepare  — 107 (archive instead of delete), 108 (outbox), split/000 and split/<domain>/001 (the layout)
  *   copy     — every table a database holds (own, read-only copies, its share of the bookkeeping) is filled from the
  *              source, into EMPTY tables only, in foreign-key order; sequences follow (never backwards)
  *   verify   — row count + digest of every table against the source; every other table empty; sequences; soft
  *              references without a target (orphans) across the four
  *   reverse  — after the switch: what the four databases hold that the single one does not (new or changed rows) is
  *              written back into it, so going back loses nothing. Rows deleted after the switch are only listed,
- *              unless applyDeletes (then they are archived by 105 first, never removed without a copy)
+ *              unless applyDeletes (then they are archived by 107 first, never removed without a copy)
  *
  * Reports are aggregate figures only (tables, counts, digests): never a row, a name or a phone number.
  * Nothing here deletes data in a target; copy and schema refuse any target that already holds rows.
@@ -30,7 +30,7 @@ export type Targets = Record<Domain, Db>;
 const PROPOSED = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'db', 'proposed');
 export const SPLIT_DIR = join(PROPOSED, 'split');
 /** files `prepare` applies in each database, in order (the last one per domain) */
-export const PREPARE_FILES = ['105_archive_instead_of_delete.sql', '106_split_outbox.sql', 'split/000_split_layout.sql'] as const;
+export const PREPARE_FILES = ['107_archive_instead_of_delete.sql', '108_split_outbox.sql', 'split/000_split_layout.sql'] as const;
 export const domainFile = (d: Domain) => `split/${d}/001_layout.sql`;
 /**
  * Applied in production from db/proposed, not (yet) in db/migrations (production's schema_migrations, read 2026-11-30):
@@ -325,7 +325,7 @@ async function applyFile(q: Db, name: string, sql: string): Promise<boolean> {
   });
 }
 
-/** 105, 106, split/000 and the domain's layout, each once (recorded in that database's schema_migrations) */
+/** 107, 108, split/000 and the domain's layout, each once (recorded in that database's schema_migrations) */
 export async function prepare(targets: Targets, log: (s: string) => void = () => {}): Promise<void> {
   // 1. all four checked before anything is installed in any of them
   for (const d of DOMAINS) {
@@ -557,13 +557,13 @@ function reverseTables(d: Domain, names: string[]): { table: string; appendOnly:
 /**
  * Copies back into the single database (`old`) what the four hold and it does not: new rows inserted, changed rows
  * updated (parents first, across all four databases). Rows the old database has and the owner no longer has are
- * counted; with applyDeletes they are deleted in the old database WITH its triggers on, so 105 archives each one
+ * counted; with applyDeletes they are deleted in the old database WITH its triggers on, so 107 archives each one
  * first (refused when the old database has no archive). dryRun: count only, write nothing.
  */
 export async function reverse(old: Db, targets: Targets, opts: { dryRun?: boolean; applyDeletes?: boolean } = {}): Promise<ReverseReport> {
   await requireIdentities(targets);
   if (opts.applyDeletes && !(await old.query(`SELECT to_regclass('public.archived_rows') IS NOT NULL AS ok`)).rows[0].ok)
-    throw new Error('split reverse: deleting needs the archive (105) in the old database — nothing would keep a copy');
+    throw new Error('split reverse: deleting needs the archive (107) in the old database — nothing would keep a copy');
   const oldTables = new Set(await tables(old));
   const work: { d: Domain; table: string; appendOnly: boolean }[] = [];
   for (const d of DOMAINS) for (const w of reverseTables(d, await tables(targets[d]))) if (oldTables.has(w.table)) work.push({ d, ...w });

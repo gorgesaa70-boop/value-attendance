@@ -59,6 +59,14 @@ const EMAIL = ['email', 'mail', 'contact_email'];
 const MSG = ['message', 'notes', 'note', 'details', 'body', 'comment', 'inquiry', 'description'];
 const PROJECT_NAME = ['project_name', 'project_title', 'compound_name', 'project'];
 
+/** a Meta campaign's place in the list: running, then paused / pending, then archived / deleted */
+export function campaignRank(status: string): number {
+  const x = String(status ?? '').toUpperCase();
+  if (x === 'ACTIVE') return 0;
+  if (x === 'ARCHIVED' || x === 'DELETED') return 2;
+  return 1;
+}
+
 export const integrationsModule: Module = (r, { db, clock }) => {
   const admin = async (req: Req, partnerToo = false) => {
     const a = await authenticate(db, req);
@@ -152,20 +160,49 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     // a marketing company sees only Meta campaigns no other company's campaign is linked to (VA-11)
     const taken = a.partner ? await partnerHidden(a.partner) : new Set<string>();
     try {
-      const res = await fetch(`${graphBase()}/me/adaccounts?fields=name,campaigns.limit(200){id,name,effective_status,objective}&limit=50&access_token=${encodeURIComponent(token)}`);
-      const g: any = await res.json();
-      if (!res.ok) throw new Error(g?.error?.message ?? `Meta ${res.status}`);
+      const g = await graph('me/adaccounts?fields=name,campaigns.limit(200){id,name,effective_status,objective}&limit=50', token);
       const out: any[] = [];
       for (const acc of Array.isArray(g.data) ? g.data : []) {
         for (const c of Array.isArray(acc?.campaigns?.data) ? acc.campaigns.data : []) {
           if (/^[0-9]{3,30}$/.test(String(c.id)) && !taken.has(String(c.id))) out.push({ id: String(c.id), name: String(c.name ?? ''), status: String(c.effective_status ?? ''), account: String(acc.name ?? '') });
         }
       }
+      // the running ones first (2026-12-02), then the paused, then the archived / deleted; by name inside each
+      out.sort((x, y) => campaignRank(x.status) - campaignRank(y.status) || x.name.localeCompare(y.name));
       return ok({ campaigns: out });
     } catch (e: any) {
       // a page token cannot list ad campaigns: the ones leads already came from are still offered (metaSeen)
-      return ok({ campaigns: [], error: String(e?.message ?? e).slice(0, 300) });
+      return ok({ campaigns: [], error: safeMetaError(e).slice(0, 300) });
     }
+  });
+
+  /**
+   * Each linked Meta campaign, checked live (2026-12-02): can the connected account read it (its name, its state and its
+   * ads), and how many leads it brought here. A refusal is shown with Meta's own reason instead of a sync that silently
+   * finds nothing. A marketing company sees its own campaigns only. Never a token.
+   */
+  r.get('/integrations/meta/campaigns/health', async (req) => {
+    const a = await admin(req, true);
+    const token = unseal((await row('meta'))?.access_token);
+    const camps = (await db.query(`SELECT meta_campaign_ids FROM lead_campaigns WHERE active AND cardinality(meta_campaign_ids) > 0
+        ${a.partner ? 'AND marketing_company_id = $1' : ''}`, a.partner ? [a.partner] : [])).rows;
+    const ids = [...new Set(camps.flatMap((c) => (c.meta_campaign_ids ?? []).map(String)))].slice(0, 20);
+    if (!ids.length) return ok({ campaigns: [] });
+    const counts = new Map((await db.query(`SELECT meta_campaign_id AS id, count(*)::int AS n, max(created_at) AS last
+        FROM leads WHERE meta_campaign_id = ANY($1::text[]) GROUP BY 1`, [ids])).rows.map((x) => [String(x.id), x]));
+    const out = await Promise.all(ids.map(async (id) => {
+      const n = counts.get(id);
+      const base = { id, leads: n?.n ?? 0, lastLeadAt: iso(n?.last ?? null) };
+      if (!token) return { ...base, ok: null, error: 'مفيش حساب فيسبوك متربط' };
+      try {
+        const c = await graph(`${id}?fields=name,effective_status`, token);
+        await graph(`${id}/ads?fields=id&limit=1`, token);   // its ads (the leads are read through them)
+        return { ...base, ok: true, name: String(c?.name ?? ''), status: String(c?.effective_status ?? '') };
+      } catch (e: any) {
+        return { ...base, ok: false, error: safeMetaError(e).slice(0, 300) };
+      }
+    }));
+    return ok({ campaigns: out });
   });
 
   /**

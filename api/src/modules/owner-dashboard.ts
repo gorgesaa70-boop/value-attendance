@@ -298,9 +298,14 @@ async function employeesPresence(db: Db, t: string, now: Date) {
            at.check_in_at, at.check_out_at,
            EXISTS (SELECT 1 FROM requests r WHERE r.employee_id = e.id AND r.type = 'full_day_absence' AND r.status = 'approved'
                     AND $1 BETWEEN r.start_date AND r.end_date) AS on_leave,
+           -- (an approved extension counts too: its original is «superseded», 2026-12-02)
            (SELECT o.kind FROM outing_requests o WHERE o.employee_id = e.id AND o.work_date = $1 AND o.status = 'approved'
-                AND o.parent_id IS NULL AND o.returned_at IS NULL AND COALESCE(o.starts_at, o.decided_at, o.requested_at) <= $2
+                AND o.returned_at IS NULL AND COALESCE(o.starts_at, o.decided_at, o.requested_at) <= $2
               ORDER BY o.requested_at DESC LIMIT 1) AS outing,
+           -- where his phones put him right now (the follow-up's confirmed place, a reading of the last 20 minutes):
+           -- any phone outside = outside; else any inside = inside; no fresh reading = unknown
+           (SELECT bool_and(t.inside) FROM tracking_state t WHERE t.employee_id = e.id AND t.work_date = $1 AND t.inside IS NOT NULL
+               AND t.last_ping_at > $2::timestamptz - interval '20 minutes') AS tracked_inside,
            (ws.id IS NOT NULL
               AND NOT (EXTRACT(isodow FROM ($2::timestamptz AT TIME ZONE 'Africa/Cairo'))::int = ANY(ws.weekend_days))
               AND ($2::timestamptz AT TIME ZONE 'Africa/Cairo')::time
@@ -314,7 +319,12 @@ async function employeesPresence(db: Db, t: string, now: Date) {
     if (!x.in_hours) return x.online ? { status: 'متصل', tone: 'good' } : { status: 'مش متصل', tone: 'muted' };
     if (x.on_leave) return { status: 'في إجازة', tone: 'info' };
     if (x.outing) return { status: x.outing === 'visit' ? 'خارج المكتب بإذن معاينة' : 'خارج المكتب بإذن ساعات', tone: 'warn' };
-    if (x.check_in_at && !x.check_out_at) return { status: 'داخل المكتب', tone: 'good' };
+    // checked in: «داخل المكتب» only when his phone says so (2026-12-02: a check-in alone kept him «inside» after he left)
+    if (x.check_in_at && !x.check_out_at) {
+      if (x.tracked_inside === false) return { status: 'خارج المكتب بدون إذن', tone: 'bad' };
+      if (x.tracked_inside === true) return { status: 'داخل المكتب', tone: 'good' };
+      return { status: 'حاضر — مكانه مش متحدث', tone: 'info' };
+    }
     if (x.check_out_at) return { status: 'انصرف', tone: 'muted' };
     // no check-in for him (no attendance: the owner, a manager …): only whether he is online
     if (x.attendance_exempt) return x.online ? { status: 'متصل', tone: 'good' } : { status: 'مش متصل', tone: 'muted' };

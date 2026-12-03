@@ -1,4 +1,4 @@
--- 106 — the 4-database split (plan «خطة تقسيم فاليو نيفو على 4 قواعد بيانات», phase 1 step 1): outbox / inbox.
+-- 108 — the 4-database split (plan «خطة تقسيم فاليو نيفو على 4 قواعد بيانات», phase 1 step 1): outbox / inbox.
 --
 -- PROPOSED — not applied anywhere. It runs in EACH of the 4 databases when the split is set up (phase 3), never on the
 -- single production database before the owner's explicit approval. Additive only: three new tables and two functions;

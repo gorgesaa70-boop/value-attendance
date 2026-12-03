@@ -14,6 +14,12 @@ void main() {
     'android.permission.INTERNET',
     'android.permission.ACCESS_FINE_LOCATION',
     'android.permission.ACCESS_COARSE_LOCATION',
+    // «السماح طول الوقت»: the in-shift follow-up keeps reading the location with the app in the background
+    'android.permission.ACCESS_BACKGROUND_LOCATION',
+    // the office Wi-Fi next to the location (the access point the phone is connected to)
+    'android.permission.ACCESS_WIFI_STATE',
+    // + the access points around (connected or not): asking Android for a fresh Wi-Fi scan
+    'android.permission.CHANGE_WIFI_STATE',
     'android.permission.CAMERA',
     // in-shift location follow-up (foreground service with a visible notification)
     'android.permission.FOREGROUND_SERVICE',

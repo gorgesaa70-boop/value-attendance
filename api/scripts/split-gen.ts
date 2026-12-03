@@ -25,7 +25,7 @@ if (!url) {
     await db.query(readFileSync(join(SPLIT_DIR, '..', f), 'utf8'));
     await db.query(`INSERT INTO schema_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING`, [f]);
   }
-  for (const f of ['105_archive_instead_of_delete.sql', '106_split_outbox.sql']) await db.query(readFileSync(join(SPLIT_DIR, '..', f), 'utf8'));
+  for (const f of ['107_archive_instead_of_delete.sql', '108_split_outbox.sql']) await db.query(readFileSync(join(SPLIT_DIR, '..', f), 'utf8'));
   await db.end();
   cleanup = async () => { await a.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await a.end(); };
 }

@@ -15,6 +15,7 @@ import '../../widgets/jph_form_ui.dart';
 import '../../forms/payment_voucher_pdf.dart';
 import 'cash_overview.dart';
 import 'expense_classes.dart';
+import 'payout_tabs.dart' show pickSignedReceipt;
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
@@ -953,8 +954,16 @@ class _ExpensesTabState extends State<_ExpensesTab> {
   }
 
   Future<void> _add() async {
+    // 2026-12-03 (owner): money to a marketing company goes against its signed voucher's photo (no code any more)
+    final toCompany = _mk != null && _category.text.trim() == 'شركة تسويق';
+    String? receipt;
+    if (toCompany) {
+      receipt = await pickSignedReceipt(context);
+      if (receipt == null || !mounted) return;
+    }
     setState(() => _saving = true);
     final r = await _post('/cash/expenses', {
+      if (receipt != null) 'attachment': receipt,
       'cashbox': _box, 'amount': num.tryParse(_amount.text.trim()), 'category': _category.text.trim(), 'reason': _reason.text.trim(),
       'beneficiary': _beneficiary.text.trim(), 'notes': _notes.text.trim(), 'clientRef': _ref, 'paymentMethod': _method,
       if (_mk != null && _category.text.trim() == 'شركة تسويق') 'marketingCompanyId': _mk!['id'],
@@ -1442,6 +1451,17 @@ class _FixedExpensesState extends State<_FixedExpenses> {
               const SizedBox(height: 6),
               Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 6, children: [
                 TextButton.icon(onPressed: () => _edit(f), icon: const Icon(Icons.edit_rounded, size: 18), label: const Text('تعديل')),
+                // 2026-12-03 (owner): the voucher (two copies) is printed BEFORE paying, and signed on handing the money over
+                if (paid == null && active)
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PaymentVoucherPage(expense: {
+                      'refNo': '', 'occurredAt': DateTime.now().toIso8601String(), 'amount': f['amount'], 'beneficiary': f['beneficiary'],
+                      'category': f['category'], 'reason': '${f['name']} — $_monthAr', 'cashbox': _payFrom, 'paymentMethod': f['paymentMethod'],
+                      'notes': f['notes'], 'fileName': 'إيصال صرف ${f['name']} - $_monthAr',
+                    }))),
+                    icon: const Icon(Icons.print_rounded, size: 18),
+                    label: const Text('طباعة الإيصال'),
+                  ),
                 if (paid == null && active)
                   ElevatedButton.icon(
                     onPressed: () => _pay(f),

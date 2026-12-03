@@ -6,7 +6,7 @@ import { createHash, randomInt } from 'node:crypto';
 import { date, isUuid, obj, str } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, has } from '../auth/context.ts';
 import { effectiveSql } from '../auth/permission-admin.ts';
-import { authenticatePartner, type Partner } from '../auth/partner.ts';
+import { authenticatePartner, canFinance, canManageTeam, isCompanyLogin, partnerTeamInstalled, type Partner } from '../auth/partner.ts';
 import { hashPassword, passwordPolicyError } from '../auth/password.ts';
 import { clearAccount } from '../auth/throttle.ts';
 import type { Req } from '../http/router.ts';
@@ -62,7 +62,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
   });
 
   /** e-mail / mobile used by an employee or another company → refused (a sign-in must lead to one account only) */
-  async function loginFree(q: Q, email: string | null, norm: string | null, self: string) {
+  async function loginFree(q: Q, email: string | null, norm: string | null, self: string, selfUser: string | null = null) {
     if (email && await one(q, `SELECT 1 FROM employees WHERE lower(email) = $1`, [email])) throw conflict('الإيميل ده بتاع موظف');
     if (norm && await one(q, `SELECT 1 FROM employees WHERE length(regexp_replace(coalesce(phone, ''), '\D', '', 'g')) >= 10
                                  AND right(regexp_replace(coalesce(phone, ''), '\D', '', 'g'), 10) = right($1, 10)`, [norm])) {
@@ -72,7 +72,24 @@ export const partnersModule: Module = (r, { db, clock }) => {
     if (norm && await one(q, `SELECT 1 FROM marketing_companies WHERE right(login_phone_norm, 10) = right($1, 10) AND id <> $2`, [norm, self])) {
       throw conflict('الموبايل ده مستخدم لشركة تانية');
     }
+    // 105 — a team account (of this company or another) has its own sign-in; a team member's sign-in is never the company's own one
+    if (await partnerTeamInstalled(q)) {
+      {
+        const sid = selfUser ?? '00000000-0000-0000-0000-000000000000';
+        if (email && await one(q, `SELECT 1 FROM marketing_company_users WHERE lower(login_email) = $1 AND id <> $2`, [email, sid])) throw conflict('الإيميل ده مستخدم لحساب تاني');
+        if (norm && await one(q, `SELECT 1 FROM marketing_company_users WHERE right(login_phone_norm, 10) = right($1, 10) AND id <> $2`, [norm, sid])) {
+          throw conflict('الموبايل ده مستخدم لحساب تاني');
+        }
+      }
+      if (selfUser) {
+        if (email && await one(q, `SELECT 1 FROM marketing_companies WHERE lower(login_email) = $1`, [email])) throw conflict('الإيميل ده بتاع دخول شركة');
+        if (norm && await one(q, `SELECT 1 FROM marketing_companies WHERE right(login_phone_norm, 10) = right($1, 10)`, [norm])) throw conflict('الموبايل ده بتاع دخول شركة');
+      }
+    }
   }
+
+  /** 105 — sessions of the company's OWN sign-in (its team members' sessions are theirs) */
+  const MAIN_ONLY = async (q: Q) => ((await partnerTeamInstalled(q)) ? 'AND user_id IS NULL' : '');
 
   /** the company's sign-in: e-mail and / or mobile + a first password (it changes it on the first sign-in); off = no sign-in */
   r.patch('/leads/partners/:id/login', async (req) => {
@@ -106,7 +123,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
                           locked_until = CASE WHEN $5 IS NULL THEN locked_until ELSE NULL END
                          WHERE id = $1 RETURNING *`, [before.id, email, phone, norm, hash ?? null]);
       // turned off or a new password: every device is signed out
-      if (off || hash) await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND revoked_at IS NULL`, [before.id]);
+      if (off || hash) await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND revoked_at IS NULL ${await MAIN_ONLY(q)}`, [before.id]);
       if (hash) await clearAccount(q, `c:${before.id}`);
       await audit(q, a.id, 'marketing_company.login', 'marketing_company', before.id,
         { email: before.login_email, phone: before.login_phone, hasLogin: !!before.password_hash },
@@ -270,8 +287,11 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       const keys = Object.keys(set);
       if (keys.length) await q.query(`UPDATE marketing_companies SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [before.id, ...keys.map((k) => set[k])]);
       // login turned off / its device freed: every device signs out
-      if (set.login_active === false || set.device_id === null && before.device_id) {
+      // (its sign-in turned off closes its team's too; its own device freed signs out its own sign-in only)
+      if (set.login_active === false) {
         await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND revoked_at IS NULL`, [before.id]);
+      } else if (set.device_id === null && before.device_id) {
+        await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE company_id = $1 AND revoked_at IS NULL ${await MAIN_ONLY(q)}`, [before.id]);
       }
       if (campaigns) {
         // its campaigns = exactly these. A campaign runs with ONE company only: one that another company runs is refused
@@ -342,14 +362,20 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
         FROM marketing_companies c LEFT JOIN employees g ON g.id = c.general_manager_id LEFT JOIN employees m ON m.id = c.manager_id
        WHERE c.id = $1`, [p.companyId]);
     const files = await db.query(`SELECT kind, file_name, uploaded_at FROM marketing_company_files WHERE company_id = $1`, [p.companyId]);
+    // 105 — the agreement (its %, its monthly fee, the contract date and documents) is for its owner / manager only
+    // the agreement (%, monthly fee, contract date and documents) is shown on the company's OWN sign-in only — never to a
+    // team account (manager or media buyer); a manager still gets the payments and their codes (canFinance)
+    const fin = isCompanyLogin(p);
+    const me = p.userId ? await one(db, `SELECT name, login_email, login_phone FROM marketing_company_users WHERE id = $1`, [p.userId]) : null;
     return ok({
       profile: {
-        name: c.name, email: c.login_email, phone: c.login_phone ?? c.phone, kind: c.kind,
-        defaultPct: Number(c.default_pct), monthlyFee: Number(c.monthly_fee), status: c.status,
-        contractDate: c.contract_date ? new Date(c.contract_date).toISOString().slice(0, 10) : null,
+        name: c.name, email: me ? me.login_email : c.login_email, phone: me ? me.login_phone : (c.login_phone ?? c.phone), kind: c.kind,
+        defaultPct: fin ? Number(c.default_pct) : null, monthlyFee: fin ? Number(c.monthly_fee) : null, status: c.status,
+        contractDate: fin && c.contract_date ? new Date(c.contract_date).toISOString().slice(0, 10) : null,
         manager: c.manager_name ?? null, generalManager: c.gm_name ?? null,
         campaigns: (await campaignsOf(p)).map((x) => ({ id: x.id, name: x.name, active: x.active })),
-        files: Object.fromEntries(files.rows.map((f) => [f.kind, { fileName: f.file_name, uploadedAt: iso(f.uploaded_at) }])),
+        files: Object.fromEntries(files.rows.filter((f) => fin || f.kind === 'logo').map((f) => [f.kind, { fileName: f.file_name, uploadedAt: iso(f.uploaded_at) }])),
+        me: { name: p.userName ?? c.name, role: p.role, canFinance: canFinance(p), canSeeAgreement: fin, canManageTeam: canManageTeam(p), companyLogin: isCompanyLogin(p) },
       },
     });
   });
@@ -358,6 +384,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
   r.get('/partner/files/:kind', async (req) => {
     const p = await partner(req);
     if (!['contract', 'financial_plan', 'execution_vision', 'logo'].includes(req.params.kind)) throw notFound();
+    if (req.params.kind !== 'logo' && !isCompanyLogin(p)) throw forbidden('ملفات التعاقد بتظهر على حساب الشركة نفسه بس');
     const f = await one(db, `SELECT * FROM marketing_company_files WHERE company_id = $1 AND kind = $2`, [p.companyId, req.params.kind]);
     if (!f) throw notFound('مفيش ملف');
     return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id)).toString('base64') });
@@ -366,20 +393,27 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
   /** «تعديل الحساب» → its photo: the company changes its own logo (the documents stay the office's to upload) */
   r.put('/partner/files/logo', async (req) => {
     const p = await partner(req);
+    if (!canManageTeam(p)) throw forbidden('اللوجو بيغيره المدير العام بتاع الشركة');
     const { name, mime, data } = readCompanyFile(req.body, 'logo');
     const fileId = await storeFile(db, { category: 'marketing_company_file', bytes: data, mime, name, createdBy: null });
     await db.tx(async (q) => {
       await q.query(...withFile(`INSERT INTO marketing_company_files (company_id, kind, file_name, mime, data, uploaded_by) VALUES ($1,'logo',$2,$3,$4,NULL)
                      ON CONFLICT (company_id, kind) DO UPDATE SET file_name = EXCLUDED.file_name, mime = EXCLUDED.mime, data = EXCLUDED.data,
                        uploaded_by = NULL, uploaded_at = now()`, [p.companyId, name, mime, data], 'data', fileId));
-      await audit(q, null, 'partner.logo', 'marketing_company', p.companyId, undefined, { name, bytes: data.length });
+      await audit(q, null, 'partner.logo', 'marketing_company', p.companyId, undefined, { name, bytes: data.length, user: p.userId });
     });
     return ok({ ok: true });
   });
 
   // ------------------------------------------------------------------ «تعديل الحساب»: its name, mobile, e-mail (by a code)
-  r.patch('/partner/account', async (req) => {
+  /** 105 — the company's name and its own sign-in are changed from its own sign-in only (a team member's are kept by its manager) */
+  const ownLogin = async (req: Req) => {
     const p = await partner(req);
+    if (!isCompanyLogin(p)) throw forbidden('بيانات دخول الشركة بتتعدل من حساب الشركة نفسه');
+    return p;
+  };
+  r.patch('/partner/account', async (req) => {
+    const p = await ownLogin(req);
     const b = obj(req.body);
     const name = b.name === undefined ? undefined : (str(b, 'name', { max: 120 }) ?? '').trim();
     if (name !== undefined && name.length < 2) throw invalid('اكتب اسم الشركة', { field: 'name' });
@@ -403,7 +437,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
 
   /** a new e-mail: a 4-digit code goes to it; it is kept only once the code is entered (POST …/email/verify) */
   r.post('/partner/account/email', async (req) => {
-    const p = await partner(req);
+    const p = await ownLogin(req);
     const email = (str(obj(req.body), 'email', { max: 160 }) ?? '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw invalid('الإيميل مش صحيح', { field: 'email' });
     await loginFree(db, email, null, p.companyId);
@@ -421,7 +455,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
   });
 
   r.post('/partner/account/email/verify', async (req) => {
-    const p = await partner(req);
+    const p = await ownLogin(req);
     const code = String(obj(req.body).code ?? '');
     const bad = () => new AppError('validation_failed', 'الكود غلط أو خلص وقته', { reason: 'otp_invalid', field: 'code' });
     if (!/^\d{4}$/.test(code)) throw bad();
@@ -682,6 +716,152 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
   r.post('/partner/leads', async (req) => {
     const p = await partner(req);
     return partnerAddLead(db, p, obj(req.body), clock());
+  });
+
+  // ================================================================== 105 — the company's team accounts
+  // A company has its own sign-in (its general manager, «owner») and may have more accounts, each with its own e-mail /
+  // mobile + password and a role: «manager» (مدير عام — everything the company's own sign-in sees) or «media_buyer»
+  // (campaigns, Meta, leads and their phones, adding a lead / a campaign — never the agreement: %, fee, contract,
+  // payments and their codes, money notifications). Kept by the office (/marketing-companies/:id/users) and by the
+  // company's own sign-in / managers (/partner/team).
+  const ROLES = ['manager', 'media_buyer'] as const;
+  const userShape = (u: any) => ({
+    id: u.id, name: u.name, role: u.role, email: u.login_email, phone: u.login_phone, active: u.active,
+    mustChangePassword: u.must_change_password, deviceLabel: u.device_id ? (u.device_label ?? 'جهاز') : null,
+    createdAt: iso(u.created_at), lastSeenAt: iso(u.last_seen_at),
+  });
+  const needTeam = async () => {
+    if (!(await partnerTeamInstalled(db))) throw new AppError('unprocessable', 'حسابات فريق الشركة لسه متفعّلتش', { reason: 'team_not_installed' });
+  };
+  const listUsers = async (companyId: string) => (await db.query(`
+      SELECT u.*, (SELECT max(s.last_seen_at) FROM partner_sessions s WHERE s.user_id = u.id) AS last_seen_at
+        FROM marketing_company_users u WHERE u.company_id = $1 ORDER BY u.active DESC, u.role, u.name`, [companyId])).rows.map(userShape);
+
+  /** the fields of a new / edited account (a new one needs a name, a role, a sign-in and a first password) */
+  async function readUser(b: Record<string, unknown>, creating: boolean) {
+    const out: { name?: string; role?: string; email?: string | null; phone?: string | null; norm?: string | null; hash?: string; active?: boolean; resetDevice?: boolean } = {};
+    if (creating || b.name !== undefined) {
+      const name = (str(b, 'name', { max: 80 }) ?? '').trim();
+      if (name.length < 2) throw invalid('اكتب اسم صاحب الحساب', { field: 'name' });
+      out.name = name;
+    }
+    if (creating || b.role !== undefined) {
+      if (!ROLES.includes(b.role as any)) throw invalid('اختار نوع الحساب: مدير عام أو ميديا باير', { field: 'role' });
+      out.role = String(b.role);
+    }
+    if (creating || b.email !== undefined) {
+      const email = (str(b, 'email', { optional: true, max: 160 }) ?? '').trim().toLowerCase() || null;
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw invalid('الإيميل مش صحيح', { field: 'email' });
+      out.email = email;
+    }
+    if (creating || b.phone !== undefined) {
+      const phone = (str(b, 'phone', { optional: true, max: 30 }) ?? '').trim() || null;
+      const norm = phone ? phoneNorm(phone) : null;
+      if (phone && norm!.length < 10) throw invalid('رقم الموبايل مش صحيح', { field: 'phone' });
+      out.phone = phone; out.norm = norm;
+    }
+    if (creating && !out.email && !out.phone) throw invalid('اكتب إيميل أو موبايل للدخول', { field: 'email' });
+    if (creating || (b.password !== undefined && b.password !== null && b.password !== '')) {
+      const err = passwordPolicyError(b.password);
+      if (err) throw invalid(err, { field: 'password' });
+      out.hash = await hashPassword(String(b.password));
+    }
+    if (typeof b.active === 'boolean') out.active = b.active;
+    if (b.resetDevice === true) out.resetDevice = true;
+    return out;
+  }
+
+  async function createUser(companyId: string, b: Record<string, unknown>, by: { employee: string | null; user: string | null }) {
+    await needTeam();
+    const f = await readUser(b, true);
+    return db.tx(async (q) => {
+      const c = await one(q, `SELECT id FROM marketing_companies WHERE id = $1 FOR UPDATE`, [companyId]);
+      if (!c) throw notFound();
+      const n = await one(q, `SELECT count(*)::int AS n FROM marketing_company_users WHERE company_id = $1`, [companyId]);
+      if (n.n >= 30) throw conflict('الشركة عندها 30 حساب — وقّف حساب قديم أو عدّله');
+      await loginFree(q, f.email ?? null, f.norm ?? null, companyId, '00000000-0000-0000-0000-000000000000');
+      const u = await one(q, `INSERT INTO marketing_company_users (company_id, name, role, login_email, login_phone, login_phone_norm, password_hash, created_by, created_by_user)
+                              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [companyId, f.name, f.role, f.email ?? null, f.phone ?? null, f.norm ?? null, f.hash, by.employee, by.user]);
+      await audit(q, by.employee, 'marketing_company.user_created', 'marketing_company', companyId, undefined,
+        { user: u.id, name: u.name, role: u.role, email: u.login_email, phone: u.login_phone, byUser: by.user });
+      return userShape(u);
+    });
+  }
+
+  async function updateUser(companyId: string, uid: string, b: Record<string, unknown>, by: { employee: string | null; user: string | null }) {
+    await needTeam();
+    if (!isUuid(uid)) throw notFound();
+    const f = await readUser(b, false);
+    return db.tx(async (q) => {
+      const before = await one(q, `SELECT * FROM marketing_company_users WHERE id = $1 AND company_id = $2 FOR UPDATE`, [uid, companyId]);
+      if (!before) throw notFound();
+      // a manager never locks himself out (nor makes himself a media buyer) — another manager / the company's sign-in does
+      if (by.user === uid && (f.active === false || (f.role && f.role !== before.role))) throw forbidden('مينفعش تقفل أو تغيّر نوع حسابك انت');
+      const email = f.email !== undefined ? f.email : before.login_email;
+      const phone = f.phone !== undefined ? f.phone : before.login_phone;
+      if (!email && !phone) throw invalid('لازم يفضل إيميل أو موبايل للدخول', { field: 'email' });
+      if (f.email !== undefined || f.phone !== undefined) {
+        await loginFree(q, f.email !== undefined ? f.email : null, f.phone !== undefined ? (f.norm ?? null) : null, companyId, uid);
+      }
+      const row = await one(q, `
+        UPDATE marketing_company_users SET name = COALESCE($2, name), role = COALESCE($3, role),
+               login_email = $4, login_phone = $5, login_phone_norm = CASE WHEN $6 THEN $7 ELSE login_phone_norm END,
+               password_hash = COALESCE($8, password_hash), must_change_password = (must_change_password OR $8 IS NOT NULL),
+               failed_logins = CASE WHEN $8 IS NULL THEN failed_logins ELSE 0 END, locked_until = CASE WHEN $8 IS NULL THEN locked_until ELSE NULL END,
+               active = COALESCE($9, active),
+               device_id = CASE WHEN $10 THEN NULL ELSE device_id END, device_label = CASE WHEN $10 THEN NULL ELSE device_label END
+         WHERE id = $1 RETURNING *`,
+        [uid, f.name ?? null, f.role ?? null, email, phone, f.phone !== undefined, f.norm ?? null, f.hash ?? null, f.active ?? null, f.resetDevice === true]);
+      // a new password, a new role, turned off or its phone freed: that account signs in again (everywhere)
+      if (f.hash || f.active === false || f.resetDevice || (f.role && f.role !== before.role)) {
+        await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [uid]);
+      }
+      if (f.hash) await clearAccount(q, `t:${uid}`);
+      await audit(q, by.employee, 'marketing_company.user_updated', 'marketing_company', companyId,
+        { user: uid, name: before.name, role: before.role, email: before.login_email, phone: before.login_phone, active: before.active },
+        { name: row.name, role: row.role, email: row.login_email, phone: row.login_phone, active: row.active,
+          passwordReset: !!f.hash, deviceReset: !!f.resetDevice, byUser: by.user });
+      return userShape(row);
+    });
+  }
+
+  // ------------------------------------------------------------------ the office's side
+  r.get('/marketing-companies/:id/users', async (req) => {
+    await admin(req);
+    if (!isUuid(req.params.id)) throw notFound();
+    if (!(await partnerTeamInstalled(db))) return ok({ users: [] });
+    return ok({ users: await listUsers(req.params.id) });
+  });
+  r.post('/marketing-companies/:id/users', async (req) => {
+    const a = await admin(req);
+    if (!isUuid(req.params.id)) throw notFound();
+    return ok({ user: await createUser(req.params.id, obj(req.body), { employee: a.id, user: null }) });
+  });
+  r.patch('/marketing-companies/:id/users/:uid', async (req) => {
+    const a = await admin(req);
+    if (!isUuid(req.params.id)) throw notFound();
+    return ok({ user: await updateUser(req.params.id, req.params.uid, obj(req.body), { employee: a.id, user: null }) });
+  });
+
+  // ------------------------------------------------------------------ the company's side (its own sign-in / its managers)
+  const teamManager = async (req: Req) => {
+    const p = await partner(req);
+    if (!canManageTeam(p)) throw forbidden('حسابات الفريق للمدير العام بتاع الشركة بس');
+    return p;
+  };
+  r.get('/partner/team', async (req) => {
+    const p = await teamManager(req);
+    if (!(await partnerTeamInstalled(db))) return ok({ users: [] });
+    return ok({ users: await listUsers(p.companyId), me: p.userId });
+  });
+  r.post('/partner/team', async (req) => {
+    const p = await teamManager(req);
+    return ok({ user: await createUser(p.companyId, obj(req.body), { employee: null, user: p.userId }) });
+  });
+  r.patch('/partner/team/:uid', async (req) => {
+    const p = await teamManager(req);
+    return ok({ user: await updateUser(p.companyId, req.params.uid, obj(req.body), { employee: null, user: p.userId }) });
   });
 };
 

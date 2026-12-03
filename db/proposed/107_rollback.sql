@@ -1,4 +1,4 @@
--- 105 rollback — removes the archive triggers and functions. NOTHING ARCHIVED IS DELETED: archived_rows and
+-- 107 rollback — removes the archive triggers and functions. NOTHING ARCHIVED IS DELETED: archived_rows and
 -- archive_restores are kept, renamed with the rollback date, so every row ever archived stays in the database.
 -- PREPARED, NOT APPLIED. Run only with the owner's approval, as the owner / migration role.
 BEGIN;

@@ -3,6 +3,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 import '../../core/location_fix.dart';
+import '../../core/office_wifi.dart';
 import '../pages/settings/gps_diagnostics_page.dart';
 import '../services/api_service.dart';
 import 'glass_ui.dart';
@@ -67,17 +68,37 @@ class _GateDialogState extends State<_GateDialog> {
     if (_ok(r)) {
       await Future.delayed(const Duration(milliseconds: 900));
       if (mounted) Navigator.pop(context, r);
+    } else {
+      _report(r);
     }
+  }
+
+  /// the phone stopped this try: tell the server, so the evidence list shows it with its reading (2026-12-02;
+  /// recording only — best effort, never blocks or shows an error)
+  void _report(FixReport r) {
+    final f = r.fix;
+    ApiService.post({
+      'action': 'attendance_attempt',
+      'step': widget.checkOut ? 'check_out' : 'check_in',
+      'state': r.state.name,
+      if (f != null) ...{'lat': f.lat, 'lng': f.lng, 'accuracyM': double.parse(f.accuracyM.toStringAsFixed(1))},
+      if (f?.mocked == true) 'mocked': true,
+      if (r.distanceM != null) 'distanceM': r.distanceM!.round(),
+      'wifiConnected': OfficeWifi.onOffice(r.wifiBssid, widget.policy.offices),
+      'wifiHeard': r.wifiSeen.isNotEmpty,
+    }).catchError((_) => <String, dynamic>{});
   }
 
   /// a check-out never depends on the office: outside / uncertain is fine there, only the reading's quality counts
   bool _ok(FixReport r) =>
       r.state == FixState.verified ||
       r.state == FixState.noOffice ||
+      r.state == FixState.wifi ||
       (widget.checkOut && (r.state == FixState.outside || r.state == FixState.uncertain));
 
   (IconData, Color) _look(FixState s) => switch (s) {
         FixState.verified || FixState.noOffice => (Icons.verified_rounded, Ar.green),
+        FixState.wifi => (Icons.wifi_rounded, Ar.green),
         FixState.improving => (Icons.gps_not_fixed_rounded, Ar.info),
         FixState.weak || FixState.unstable || FixState.uncertain => (Icons.gps_not_fixed_rounded, Ar.amber),
         FixState.approximate => (Icons.location_searching_rounded, Ar.amber),
@@ -108,7 +129,7 @@ class _GateDialogState extends State<_GateDialog> {
           : Column(mainAxisSize: MainAxisSize.min, children: [
               Icon(_look(r.state).$1, color: _look(r.state).$2, size: 54),
               const SizedBox(height: 10),
-              Text(_ok(r) && r.state != FixState.verified && r.state != FixState.noOffice ? 'تم أخذ الموقع ✅' : r.state.message,
+              Text(_ok(r) && r.state != FixState.verified && r.state != FixState.noOffice && r.state != FixState.wifi ? 'تم أخذ الموقع ✅' : r.state.message,
                   textAlign: TextAlign.center, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
               if (r.fix != null) ...[
                 const SizedBox(height: 8),

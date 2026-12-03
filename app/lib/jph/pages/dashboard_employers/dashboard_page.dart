@@ -132,6 +132,7 @@ class _DashboardPageState extends State<DashboardPage>
   void initState() {
     super.initState();
     AppNav.homeAlive++;
+    AttendanceEvents.tick.addListener(_onAttendanceChanged);
     // web app (iPhone / browsers): notifications even when closed — asks once, after the home has shown
     Future.delayed(const Duration(seconds: 3), WebPush.ensure);
     _pendingTimer = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted) _loadPendingOutings(); });
@@ -196,8 +197,14 @@ class _DashboardPageState extends State<DashboardPage>
     }
   }
 
+  // a return that checked in / an automatic return on the office Wi-Fi: today's card and the permission button
+  void _onAttendanceChanged() {
+    if (mounted) loadToday();
+  }
+
   @override
   void dispose() {
+    AttendanceEvents.tick.removeListener(_onAttendanceChanged);
     AppNav.homeAlive--;
     _pendingTimer?.cancel();
     _updateTimer?.cancel();
@@ -1627,11 +1634,24 @@ class _DashboardPageState extends State<DashboardPage>
   bool _classic = false;
   bool get _ownerHome => ApiService.can('cash.office');
 
+  /// 2026-12-03 (owner): every request waiting for this person — at the TOP of his home, right under the header (the
+  /// attendance home of the admin officer / HR, and the owner's / GM's dashboard): permission / visit requests, leave
+  /// requests, advance / financial requests, deposits waiting for «تم الاستلام», payments waiting for his code. Each card
+  /// shows nothing when there is nothing waiting.
+  Widget _requestsTop(BuildContext context) => Column(children: [
+        _buildPendingOutingsCard(),
+        _buildLeaveRequestsCard(context),
+        _buildLoanRequestsCard(context),
+        const PendingSalesMoneyCard(),
+        PendingPayoutsCard(key: ValueKey('payouts-$_payoutsTick')),
+      ]);
+
   Widget _buildDashboardHome() {
     if (_ownerHome && !_classic) {
       return OwnerOverview(
         isDark: Provider.of<AppController>(context).isDark,
         header: _buildHeader(),
+        requests: _requestsTop(context),
         uid: widget.uid, name: widget.name, role: widget.role,
         onOpenClassic: () => setState(() => _classic = true),
       );
@@ -1663,13 +1683,11 @@ class _DashboardPageState extends State<DashboardPage>
                         ),
 
                       const SizedBox(height: 18),
-                      // «ليدز جديدة»: at the top, right under the header — the same place as on the salesperson's dashboard
+                      // the requests waiting for him: first thing under the header
+                      _requestsTop(context),
+                      // «ليدز جديدة»: right under the requests — the same place as on the salesperson's dashboard
                       // (the newest new lead assigned to him + «عرض المزيد»; nothing when he has none)
                       NewLeadsBox(isDark: Provider.of<AppController>(context).isDark),
-                      // عربون حجز / مقدم تعاقد مستني «تم الاستلام» (المحاسب / المدير العام)
-                      const PendingSalesMoneyCard(),
-                      _buildPendingOutingsCard(),
-                      PendingPayoutsCard(key: ValueKey('payouts-$_payoutsTick')),
                       // the Windows app: no check-in / check-out from the computer — his status only
                       if (PlatformInfo.isWindows)
                         WindowsAttendanceOverview(
@@ -1760,9 +1778,6 @@ class _DashboardPageState extends State<DashboardPage>
                       // attendance, like the general manager's square
                       PresenceBox(isDark: Provider.of<AppController>(context).isDark),
 
-                      // طلبات مستنية قرار (بتظهر بس لو فيه طلبات)
-                      _buildLeaveRequestsCard(context),
-                      _buildLoanRequestsCard(context),
 
 
                       const SizedBox(height: 90),

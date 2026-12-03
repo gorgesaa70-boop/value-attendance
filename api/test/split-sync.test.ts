@@ -10,11 +10,11 @@ import { drain, drainAll, installSplitTriggers, outboxStatus, resyncReplica, ver
 import { notify } from '../src/modules/notify.ts';
 
 /**
- * Phase 1 step 1 on FOUR real databases (each a clone of the migrated template + proposed 106, set up as one domain):
+ * Phase 1 step 1 on FOUR real databases (each a clone of the migrated template + proposed 108, set up as one domain):
  * replica copies follow their owner, copies are read-only, notifications from a finance transaction reach core exactly
  * once and only if the transaction committed, and a broken event never blocks the others.
  */
-const M106 = readFileSync(new URL('../../db/proposed/106_split_outbox.sql', import.meta.url), 'utf8');
+const M106 = readFileSync(new URL('../../db/proposed/108_split_outbox.sql', import.meta.url), 'utf8');
 const hs = {} as Record<Domain, Harness>;
 let dbs: Dbs; let db: Db;
 const deliver = (q: any, n: any) => notify(q, n);

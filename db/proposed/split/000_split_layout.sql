@@ -1,7 +1,7 @@
 -- split/000 — the 4-database split, phase 3 (plan «خطة تقسيم فاليو نيفو على 4 قواعد بيانات»): the layout of ONE database.
 --
 -- PROPOSED — applied only to the four split databases (first on Neon test branches, with the owner's approval), never
--- to today's single production database. It runs after the schema clone, 105 (archive instead of delete) and 106
+-- to today's single production database. It runs after the schema clone, 107 (archive instead of delete) and 108
 -- (outbox), in each of the 4 databases, then db/proposed/split/<domain>/001_layout.sql calls split_apply_layout().
 -- Nothing here deletes data: no DROP TABLE, no DROP COLUMN, no DELETE, no TRUNCATE (test/split-phase3.test.ts checks
 -- every file of db/proposed/split/). The only things removed are foreign-key CONSTRAINTS that would point into
@@ -9,7 +9,7 @@
 --
 -- Every database keeps the whole schema. The layout (api/src/split/layout.ts, as JSON) says where each table lives:
 --   own      — tables of this database's domain
---   replica  — read-only copies of another domain's tables (106 installs their guard and their owner's capture)
+--   replica  — read-only copies of another domain's tables (108 installs their guard and their owner's capture)
 --   per-db   — bookkeeping each database keeps for itself
 --   absent   — tables of the other domains: empty here forever; a row trigger refuses any write
 --
@@ -96,7 +96,7 @@ DECLARE
   r record; c record; n_soft int := 0; n_guard int := 0; n_unguard int := 0; place text; unknown text;
 BEGIN
   IF this_domain NOT IN ('core', 'crm', 'finance', 'realestate') THEN RAISE EXCEPTION 'unknown domain %', this_domain; END IF;
-  -- which database this is: recorded once, a different answer refused (106 split_install_triggers checks it again)
+  -- which database this is: recorded once, a different answer refused (108 split_install_triggers checks it again)
   IF EXISTS (SELECT 1 FROM split_identity WHERE domain <> this_domain) THEN
     RAISE EXCEPTION 'this database is %, not %', (SELECT domain FROM split_identity), this_domain;
   END IF;
@@ -145,7 +145,7 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- 3. replica copies (read-only guard) and the capture of the tables this database owns (106)
+  -- 3. replica copies (read-only guard) and the capture of the tables this database owns (108)
   PERFORM split_install_triggers(this_domain, layout -> 'replicas');
 
   RETURN jsonb_build_object('softened', n_soft, 'guarded', n_guard, 'unguarded', n_unguard);

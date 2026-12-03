@@ -87,7 +87,7 @@ test('schema + prepare: four structural clones, each placed as its domain; no fo
     // the same migrations as the single database, plus the split's own
     const mig = (await targets[d].query(`SELECT name FROM schema_migrations`)).rows.map((r) => r.name);
     for (const m of (await h.db.query(`SELECT name FROM schema_migrations`)).rows.map((r) => r.name)) assert.ok(mig.includes(m), `${d}: ${m}`);
-    for (const f of ['105_archive_instead_of_delete.sql', '106_split_outbox.sql', 'split/000_split_layout.sql', `split/${d}/001_layout.sql`]) assert.ok(mig.includes(f), `${d}: ${f}`);
+    for (const f of ['107_archive_instead_of_delete.sql', '108_split_outbox.sql', 'split/000_split_layout.sql', `split/${d}/001_layout.sql`]) assert.ok(mig.includes(f), `${d}: ${f}`);
     // what SQL softened is exactly what the code computed (two independent implementations agree)
     const desc = await describeLayout(h.db, d);
     // compared as sets in one order (the server's collation must not decide the order)
@@ -195,19 +195,19 @@ test('reverse: what was written after the switch goes back into the single datab
   // a row deleted in the four after the switch is only reported; deleting it needs the archive in the old database
   await router.query(`UPDATE ex_units SET lead_id = $1 WHERE unit_no = 'U1'`, [ref.lead]);
   await router.query(`DELETE FROM leads WHERE id = $1`, [ref.lead2]);
-  assert.equal((await targets.crm.query(`SELECT count(*)::int AS n FROM archived_rows WHERE table_name = 'leads'`)).rows[0].n, 1, 'archived in crm (105)');
+  assert.equal((await targets.crm.query(`SELECT count(*)::int AS n FROM archived_rows WHERE table_name = 'leads'`)).rows[0].n, 1, 'archived in crm (107)');
   const again = await reverse(h.db, targets, { dryRun: true });
   assert.equal(again.tables.find((t) => t.table === 'leads' && t.domain === 'crm')!.deleted, 1);
   await reverse(h.db, targets);
   assert.equal(await count(h.db, 'leads'), before + 1, 'not deleted in the single database unless asked');
   if ((await h.db.query(`SELECT to_regclass('public.archived_rows') IS NOT NULL AS ok`)).rows[0].ok) {
-    // the single database has the archive (105): the delete is applied there too, the row archived first
+    // the single database has the archive (107): the delete is applied there too, the row archived first
     await reverse(h.db, targets, { applyDeletes: true });
     assert.equal(await count(h.db, 'leads'), before);
     // two archived copies: crm's own (copied back with crm's archive) and the one the single database made just now
     assert.equal((await h.db.query(`SELECT count(*)::int AS n FROM archived_rows WHERE table_name = 'leads' AND row_key->>'id' = $1`, [ref.lead2])).rows[0].n, 2);
   } else {
-    await assert.rejects(reverse(h.db, targets, { applyDeletes: true }), /needs the archive \(105\)/);
+    await assert.rejects(reverse(h.db, targets, { applyDeletes: true }), /needs the archive \(107\)/);
     assert.equal(await count(h.db, 'leads'), before + 1);
   }
 });

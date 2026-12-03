@@ -1,0 +1,191 @@
+/**
+ * The office Wi-Fi (103): a phone connected to an access point (BSSID) registered for an office is in that office.
+ * Wi-Fi reaches a few tens of metres, so it is better evidence indoors than a GPS fix bouncing off the walls; it is
+ * used NEXT TO the location (never alone against a fake location: a mocked reading stays refused / an exit).
+ */
+import { one, type Q } from '../db.ts';
+
+const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+/** Android's placeholder when the app may not read the Wi-Fi, and the all-zero / broadcast addresses: never a match */
+const NONE = new Set(['02:00:00:00:00:00', '00:00:00:00:00:00', 'ff:ff:ff:ff:ff:ff']);
+
+export function normBssid(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase().replace(/-/g, ':');
+  return MAC.test(s) && !NONE.has(s) ? s : null;
+}
+
+/** an office access point as stored: + `farSeen` = when it was heard where the office is not (2026-12-03) */
+export interface OfficeAp { bssid: string; ssid: string | null; farSeen?: string[] }
+
+/** validates the list an admin saves: [{ bssid, ssid?, trusted? }], at most 40, no duplicates */
+export function validateWifi(v: unknown): { ok: true; list: (OfficeAp & { trusted?: boolean })[] } | { ok: false; error: string } {
+  if (!Array.isArray(v)) return { ok: false, error: 'wifi must be a list' };
+  if (v.length > 40) return { ok: false, error: 'At most 40 Wi-Fi access points per office' };
+  const out: (OfficeAp & { trusted?: boolean })[] = [];
+  for (const x of v) {
+    const bssid = normBssid((x as any)?.bssid);
+    if (!bssid) return { ok: false, error: `Invalid access point address (BSSID): ${String((x as any)?.bssid ?? '')}` };
+    if (out.some((y) => y.bssid === bssid)) continue;
+    const ssid = typeof (x as any)?.ssid === 'string' ? (x as any).ssid.replace(/^"|"$/g, '').trim().slice(0, 64) || null : null;
+    out.push({ bssid, ssid, ...((x as any)?.trusted === true ? { trusted: true } : {}) });
+  }
+  return { ok: true, list: out };
+}
+
+/**
+ * Saving the office's list keeps what was learnt about each access point («heard far from the office») unless the admin
+ * marks it trusted again; an access point removed and added back keeps it too (it is the same device).
+ */
+export function mergeWifi(before: OfficeAp[] | null | undefined, next: (OfficeAp & { trusted?: boolean })[]): OfficeAp[] {
+  const old = new Map((before ?? []).map((w) => [w.bssid, w]));
+  return next.map(({ trusted, ...w }) => {
+    const far = trusted ? [] : (old.get(w.bssid)?.farSeen ?? []);
+    return far.length ? { ...w, farSeen: far } : { bssid: w.bssid, ssid: w.ssid };
+  });
+}
+
+// ------------------------------------------------------------------------------------------------ 2026-12-03
+// Production (12-02 / 12-03): phones were «inside» by the office Wi-Fi while a precise GPS fix (27–49 m) put them
+// 1.9 km away, on three days and three people — one registered access point (02:66:3b:…, a locally administered
+// address: a phone hotspot / mobile router) travels with someone. A fixed router can not be heard 300 m away.
+
+/** a GPS fix this precise (m) … */
+export const WIFI_CONFLICT_ACC_M = 50;
+/** … this far beyond the office (m, plus its accuracy) contradicts any Wi-Fi «inside»: the Wi-Fi is not believed */
+export const WIFI_CONFLICT_FAR_M = 300;
+export const wifiConflict = (acc: number | null | undefined, distanceM: number | null | undefined) =>
+  acc != null && Number.isFinite(acc) && acc <= WIFI_CONFLICT_ACC_M && distanceM != null && distanceM >= WIFI_CONFLICT_FAR_M + acc;
+
+/** heard far from the office this many times, at least FAR_GAP_MIN apart, within FAR_DAYS = it moves: never office evidence */
+export const FAR_HITS = 2;
+export const FAR_GAP_MIN = 30;
+export const FAR_DAYS = 14;
+
+/** the «heard far away» times that count (within FAR_DAYS, one per FAR_GAP_MIN) */
+function farHits(ap: OfficeAp, now: Date): number {
+  const t = (ap.farSeen ?? []).map((x) => new Date(x).getTime()).filter((x) => Number.isFinite(x) && now.getTime() - x <= FAR_DAYS * 86_400_000).sort();
+  let n = 0, last = -Infinity;
+  for (const x of t) if (x - last >= FAR_GAP_MIN * 60_000) { n++; last = x; }
+  return n;
+}
+/** an access point that travels (a phone hotspot): heard far from the office on separate occasions */
+export const movingAp = (ap: OfficeAp, now: Date = new Date()) => farHits(ap, now) >= FAR_HITS;
+/** a locally administered address (second bit of the first byte): phone hotspots, randomized / virtual APs — a warning only */
+export const localMac = (bssid: string) => (parseInt(bssid.slice(0, 2), 16) & 0x02) === 0x02;
+
+/** the access points of an office that count as evidence (the moving ones dropped) — what the phone is given too */
+export const trustedBssids = (list: OfficeAp[] | null | undefined, now: Date = new Date()) =>
+  (list ?? []).filter((w) => !movingAp(w, now)).map((w) => w.bssid);
+
+/**
+ * Heard where the office is not: remembered on each such access point (last 6 times). Returns the access points that
+ * just became «moving» (for the audit).
+ */
+export async function markFarSeen(q: Q, bssids: string[], now: Date): Promise<string[]> {
+  if (!bssids.length) return [];
+  const rows = (await q.query(`SELECT id, wifi_networks FROM work_locations WHERE wifi_networks IS NOT NULL FOR UPDATE`)).rows;
+  const became: string[] = [];
+  for (const r of rows) {
+    const list: OfficeAp[] = Array.isArray(r.wifi_networks) ? r.wifi_networks : [];
+    let changed = false;
+    const next = list.map((w) => {
+      if (!bssids.includes(w.bssid)) return w;
+      changed = true;
+      const was = movingAp(w, now);
+      const v = { ...w, farSeen: [...(w.farSeen ?? []), now.toISOString()].slice(-6) };
+      if (!was && movingAp(v, now)) became.push(w.bssid);
+      return v;
+    });
+    if (changed) await q.query(`UPDATE work_locations SET wifi_networks = $2::jsonb WHERE id = $1`, [r.id, JSON.stringify(next)]);
+  }
+  return became;
+}
+
+/** the active office whose Wi-Fi this phone is connected to, or null (also null before 103 is installed) */
+export async function officeByWifi(q: Q, bssid: unknown, now: Date = new Date()): Promise<{ id: string; name: string } | null> {
+  const b = normBssid(bssid);
+  if (!b) return null;
+  try {
+    const rows = (await q.query(`SELECT id, name, wifi_networks FROM work_locations
+                          WHERE active AND wifi_networks @> jsonb_build_array(jsonb_build_object('bssid', $1::text))`, [b])).rows;
+    // an access point heard far from the office (it travels) is no evidence of being in it
+    const o = rows.find((r: any) => trustedBssids(r.wifi_networks, now).includes(b));
+    return o ? { id: o.id, name: o.name } : null;
+  } catch (e: any) {
+    if (e?.code === '42703') return null; // 103 not installed yet
+    throw e;
+  }
+}
+
+/** a signal at least this loud (dBm) = the phone is inside, a wall or two from the router (the app uses the same) */
+export const WIFI_STRONG_RSSI = -75;
+/** a scan older than this (seconds) says nothing */
+export const WIFI_MAX_AGE_S = 180;
+
+/** the access points a phone reports hearing (`wifiSeen`): [{ bssid, rssi, ageSec }] — at most 20, bad entries dropped */
+export function parseSeen(v: unknown): { bssid: string; rssi: number; ageS: number }[] {
+  if (!Array.isArray(v)) return [];
+  const out: { bssid: string; rssi: number; ageS: number }[] = [];
+  for (const x of v.slice(0, 20)) {
+    const bssid = normBssid((x as any)?.bssid);
+    const rssi = (x as any)?.rssi, age = (x as any)?.ageSec ?? 0;
+    if (!bssid || typeof rssi !== 'number' || !Number.isFinite(rssi) || rssi > 0 || rssi < -127) continue;
+    if (typeof age !== 'number' || !Number.isFinite(age) || age < 0) continue;
+    out.push({ bssid, rssi, ageS: age });
+  }
+  return out;
+}
+
+/**
+ * What the office Wi-Fi says (next to the GPS): «connected» to an office access point / «strong» = hears one loudly
+ * (in the office) / «weak» = hears one faintly (near it) / null = hears none, or no office Wi-Fi is registered.
+ */
+export async function officeWifiPresence(q: Q, connected: unknown, seen: unknown, now: Date = new Date()):
+  Promise<{ state: 'connected' | 'strong' | 'weak'; aps: string[] } | null> {
+  const c = normBssid(connected);
+  if (c && await officeByWifi(q, c, now)) return { state: 'connected', aps: [c] };
+  // stale readings (an old scan Android hands back with the screen off) say nothing
+  const fresh = parseSeen(seen).filter((s) => s.ageS <= WIFI_MAX_AGE_S);
+  if (!fresh.length) return null;
+  let known: string[];
+  try {
+    const rows = (await q.query(`SELECT wifi_networks FROM work_locations l WHERE l.active AND l.wifi_networks IS NOT NULL`)).rows;
+    known = rows.flatMap((r: any) => trustedBssids(r.wifi_networks, now));
+  } catch (e: any) {
+    if (e?.code === '42703') return null; // 103 not installed yet
+    throw e;
+  }
+  const mine = fresh.filter((s) => known.includes(s.bssid));
+  if (!mine.length) return null;
+  const loud = mine.filter((s) => s.rssi >= WIFI_STRONG_RSSI);
+  return loud.length ? { state: 'strong', aps: loud.map((s) => s.bssid) } : { state: 'weak', aps: mine.map((s) => s.bssid) };
+}
+
+/**
+ * What the Wi-Fi side knew at a reading (for the answer and the review): the office's Wi-Fi (connected / strong / weak),
+ * `absent` = a fresh scan heard access points but none of the office's, `unavailable` = no fresh scan (Wi-Fi off,
+ * scanning throttled or not allowed, an older app) — never evidence of leaving by itself.
+ */
+export function wifiSide(presence: { state: string } | null, scan: unknown): 'connected' | 'strong' | 'weak' | 'absent' | 'unavailable' {
+  if (presence) return presence.state as 'connected' | 'strong' | 'weak';
+  const heard = (scan as any)?.fresh;
+  return typeof heard === 'number' && heard > 0 ? 'absent' : 'unavailable';
+}
+
+/**
+ * The office Wi-Fi at a punch (2026-12-02): connected to an office access point, or hearing one loudly in a fresh scan
+ * (the same rule as the shift follow-up) — the office it belongs to, and how it was known. null = neither.
+ */
+export async function officeByWifiEvidence(q: Q, connected: unknown, seen: unknown, now: Date = new Date()):
+  Promise<{ id: string; name: string; via: 'connected' | 'scan'; bssid: string } | null> {
+  const c = normBssid(connected);
+  const byConnection = c ? await officeByWifi(q, c, now) : null;
+  if (byConnection) return { ...byConnection, via: 'connected', bssid: c! };
+  const loud = parseSeen(seen).filter((s) => s.ageS <= WIFI_MAX_AGE_S && s.rssi >= WIFI_STRONG_RSSI).sort((x, y) => y.rssi - x.rssi);
+  for (const s of loud) {
+    const o = await officeByWifi(q, s.bssid, now);
+    if (o) return { ...o, via: 'scan', bssid: s.bssid };
+  }
+  return null;
+}

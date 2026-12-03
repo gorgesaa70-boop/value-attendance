@@ -1,9 +1,10 @@
-import 'package:flutter/foundation.dart' show visibleForTesting, defaultTargetPlatform, TargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show visibleForTesting, defaultTargetPlatform, TargetPlatform, kIsWeb, ValueNotifier;
 import 'dart:convert' show base64Encode;
 import 'package:geolocator/geolocator.dart';
 import '../../core/api.dart';
 import '../../core/platform_info.dart';
 import '../../core/location_fix.dart';
+import '../../core/office_wifi.dart';
 import 'jph_bridge.dart';
 import 'alert_center.dart';
 
@@ -236,14 +237,21 @@ class JphRouter {
           if (r['queued'] == true) return _ok({'message': 'الطلب اتحفظ على الموبايل 📴 وهيتبعت للموافقة أول ما النت يرجع'});
           return _ok({'outing': r['outing'], 'message': p['parentId'] != null ? 'تم إرسال طلب التمديد للموافقة' : 'تم إرسال الطلب للموافقة'});
         case 'outing_return':
-          // "I'm back" is checked against the office location on the server
+          // "I'm back" is checked against the office location (and the office Wi-Fi) on the server; not checked in yet
+          // today → the return checks him in too (2026-12-01)
+          final Map<String, dynamic> back;
           try {
-            await _api.postOrQueue('/outings/return', await _gps(), label: 'تسجيل الرجوع');
+            final wifi = await OfficeWifi.current();
+            back = await _api.postOrQueue('/outings/return', {...await _gps(), if (wifi != null) 'wifiBssid': wifi.bssid},
+                label: 'تسجيل الرجوع');
           } on ApiException catch (e) {
             if (e.isNetwork) return _fail(noInternetForAttendance);
             rethrow;
           }
-          return _ok({'message': 'تم تسجيل رجوعك'});
+          if (back['checkedIn'] == true) AttendanceEvents.changed();
+          return _ok({...returnReply(back), 'checkedIn': back['checkedIn'] == true});
+        case 'outing_wifi_return':
+          return await _wifiReturn();
         case 'outing_cancel':
           await _api.post('/outings/${p['id']}/cancel', {});
           return _ok({'message': 'تم إلغاء الطلب'});
@@ -308,6 +316,14 @@ class JphRouter {
               await _api.patch('/work-locations/$id', {'polygon': p['polygon']});
             } on ApiException catch (e) {
               return _fail('اتحفظ مكان المكتب والدايرة، لكن حدود المكتب ماتحفظتش: ${_message(e)}');
+            }
+          }
+          // the office Wi-Fi access points (owner / administrative officer only), also on their own
+          if (p['wifi'] is List && id.isNotEmpty) {
+            try {
+              await _api.patch('/work-locations/$id', {'wifi': p['wifi']});
+            } on ApiException catch (e) {
+              return _fail('اتحفظ المكتب، لكن شبكات الواي فاي ماتحفظتش: ${_message(e)}');
             }
           }
           return _ok({'message': p['polygon'] is List ? 'تم حفظ حدود المكتب ✅' : 'تم حفظ موقع المكتب'});
@@ -442,6 +458,9 @@ class JphRouter {
             'earlyTiers': p['tiers'],
             if (p['earlyDeduction'] != null) 'earlyDeduction': p['earlyDeduction'] == true,
             if (p['weekendAbsenceRule'] != null) 'weekendAbsenceRule': p['weekendAbsenceRule'] == true,
+            // 104 — الانصراف التلقائي (null window = to the end of the day: sent as null on purpose)
+            if (p.containsKey('autoCheckoutEnabled')) 'autoCheckoutEnabled': p['autoCheckoutEnabled'] == true,
+            if (p.containsKey('autoCheckoutWindowMinutes')) 'autoCheckoutWindowMinutes': p['autoCheckoutWindowMinutes'],
           });
           return _ok({'message': 'تم حفظ إعدادات خصم التأخير'});
         // «شرائح خروج بدون إذن» + حد الغياب (proposed 094): separate from the late / early tiers above
@@ -468,6 +487,13 @@ class JphRouter {
           return _ok(pl.cast<String, dynamic>());
         // ---------------------------------------------------------------- الخزينة (office / HR cashboxes) — only /cash/* paths
         // تعديل وقت الحضور / الانصراف من التقرير اليومي (المدير / HR / المالك) — the original times and who edited stay on record
+        // a punch the phone stopped before sending (its location check): recorded on the server's evidence list
+        case 'attendance_attempt':
+          await _api.post('/attendance/attempts', {
+            for (final k in const ['step', 'state', 'lat', 'lng', 'accuracyM', 'mocked', 'distanceM', 'wifiConnected', 'wifiHeard'])
+              if (p[k] != null) k: p[k],
+          });
+          return _ok({});
         case 'attendance_correct':
           final emp = await _id(p['uid']);
           final out = '${p['checkOut'] ?? ''}';
@@ -1010,6 +1036,53 @@ class JphRouter {
 
   /// the company's location rules for the phone (offices, accuracy limit, mode), the server clock, and whether the next
   /// punch is a check-out (checked in and not out yet)
+  /// The words after «تم العودة»: the return alone, the return + the check-in it made, or the return with the check-in
+  /// still to do (a selfie is required — the server never checks in without it).
+  @visibleForTesting
+  static Map<String, dynamic> returnReply(Map<String, dynamic> r) {
+    if (r['queued'] == true) return {'message': 'الرجوع اتحفظ على الموبايل 📴 وهيتبعت أول ما النت يرجع'};
+    final wifi = r['via'] == 'wifi';
+    if (r['checkedIn'] == true) {
+      final at = ((r['attendance'] as Map?) ?? const {})['checkIn'];
+      return {'message': '${wifi ? 'اتصلت بواي فاي المكتب — ' : ''}تم العودة وتسجيل الحضور ${_time(at)} ✅'};
+    }
+    if (r['checkIn'] == 'selfie_required') {
+      return {'message': 'تم تسجيل رجوعك — سجّل حضورك بالسيلفي من زرار الحضور', 'needCheckIn': true};
+    }
+    return {'message': wifi ? 'اتصلت بواي فاي المكتب — تم تسجيل رجوعك ✅' : 'تم تسجيل رجوعك'};
+  }
+
+  static List<Map<String, dynamic>>? _wifiOffices;
+  static DateTime? _wifiOfficesAt;
+
+  /// On a permission / visit and the phone is on the office Wi-Fi → «تم العودة» by itself (and the check-in, if not
+  /// yet). Android only (the phone has to see the access point); never asks for a permission; quiet when nothing to do.
+  static Future<Map<String, dynamic>> _wifiReturn() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return _ok({'returned': false});
+    final wifi = await OfficeWifi.current();
+    if (wifi == null) return _ok({'returned': false});
+    if (_wifiOffices == null || DateTime.now().difference(_wifiOfficesAt!).inMinutes >= 10) {
+      final t = await _api.get('/attendance/today');
+      final policy = ((t['locationPolicy'] as Map?) ?? const {}).cast<String, dynamic>();
+      _wifiOffices = [for (final o in (policy['offices'] as List? ?? const [])) if (o is Map) o.cast<String, dynamic>()];
+      _wifiOfficesAt = DateTime.now();
+    }
+    if (!OfficeWifi.onOffice(wifi.bssid, _wifiOffices!)) return _ok({'returned': false});
+    final o = await _api.get('/outings/today');
+    if (o['active'] == null) return _ok({'returned': false});
+    Map<String, dynamic> fix = const {};
+    try {
+      final perm = await Geolocator.checkPermission();
+      if ((perm == LocationPermission.always || perm == LocationPermission.whileInUse) && await Geolocator.isLocationServiceEnabled()) {
+        fix = _fixBody(await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 12))));
+      }
+    } catch (_) {}
+    final r = await _api.postOrQueue('/outings/return', {...fix, 'via': 'wifi', 'wifiBssid': wifi.bssid}, label: 'رجوع تلقائي');
+    AttendanceEvents.changed();
+    return _ok({...returnReply(r), 'returned': true, 'checkedIn': r['checkedIn'] == true});
+  }
+
   static Future<Map<String, dynamic>> _locationPolicy() async {
     final t = await _api.get('/attendance/today');
     final a = t['attendance'] as Map?;
@@ -1800,4 +1873,12 @@ class JphRouter {
     }
     return _ok({'employees': out, 'count': out.length});
   }
+}
+
+/// Something changed today's attendance outside the dashboard (a return that checked in, an automatic return on the
+/// office Wi-Fi): the open dashboards reload.
+class AttendanceEvents {
+  AttendanceEvents._();
+  static final ValueNotifier<int> tick = ValueNotifier<int>(0);
+  static void changed() => tick.value++;
 }

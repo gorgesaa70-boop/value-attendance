@@ -11,6 +11,7 @@ import '../../widgets/glass_ui_widgets.dart';
 import '../../services/api_service.dart';
 import '../../widgets/glass_ui.dart';
 import 'office_map.dart';
+import '../../../core/office_wifi.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// Company information & office location — same glass UI as the original company screen,
@@ -228,6 +229,9 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
                       _row('حدود المكتب', 'مرسومة على الخريطة (${officePolygon(o)!.length} نقط)')
                     else
                       _row('حدود المكتب', 'دايرة نصف قطرها ${o['radius_m']} متر'),
+                    _row('واي فاي المكتب', ((o['wifi_networks'] as List?) ?? const []).isEmpty
+                        ? 'مش متسجل'
+                        : ((o['wifi_networks'] as List).map((w) => '${(w as Map)['ssid'] ?? w['bssid']}').toSet().join('، '))),
                   ]),
                 ),
               )),
@@ -290,6 +294,15 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
     // the circle stays as the fallback for an office without an outline
     bool outline = saved != null || o == null;
     final corners = <LatLng>[...?saved];
+    // the office Wi-Fi access points (103): connected to one of them = in the office, next to the location
+    final wifi = <Map<String, dynamic>>[
+      for (final w in ((o?['wifi_networks'] as List?) ?? const [])) if (w is Map)
+        {'bssid': '${w['bssid']}', 'ssid': w['ssid'], 'far': ((w['farSeen'] as List?) ?? const []).length},
+    ];
+    final wifiBefore = wifi.map((w) => '${w['bssid']}${w['trusted'] == true ? '+' : ''}').join(',');
+    // 2026-12-03: an access point heard far from the office (it travels — a phone hotspot) stops counting by itself; a
+    // locally administered address (02:…, 06:…) is often a phone hotspot — a warning before relying on it
+    bool localMac(String b) => (int.tryParse(b.substring(0, 2), radix: 16) ?? 0) & 0x02 == 0x02;
     await showAppSheet(
       context: context,
       isScrollControlled: true,
@@ -388,6 +401,116 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
               onChanged: (_) => set(() {}),
             ),
           ],
+          const SizedBox(height: 14),
+          const Text('واي فاي المكتب', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+          Text('الموبايل اللي متصل بشبكة من دول، أو سامعها بإشارة قوية حتى لو مش متصل، يتحسب جوه المكتب جنب الـ GPS '
+              '(مفيد جوه المبنى لما الـ GPS يضعف). وانت جوه المكتب دوس «ضيف شبكات المكتب اللي حواليا» واختار شبكات المكتب كلها '
+              '(كل راوتر بيظهر أكتر من مرة: 2.4 و5 جيجا).',
+              style: TextStyle(color: AppColors.onSurfaceVariantLight, height: 1.4)),
+          for (final w in wifi)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.wifi_rounded, color: (w['far'] as int? ?? 0) >= 2 && w['trusted'] != true ? Colors.red : null),
+              title: Text('${w['ssid'] ?? 'شبكة'}'),
+              subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${w['bssid']}', textDirection: TextDirection.ltr),
+                if ((w['far'] as int? ?? 0) >= 2 && w['trusted'] != true)
+                  const Text('اتسمعت بعيد عن المكتب أكتر من مرة (غالباً هوتسبوت موبايل) — مش بتتحسب حضور. امسحها، أو «ثق فيها» لو متأكد إنها راوتر المكتب.',
+                      style: TextStyle(color: Colors.red, fontSize: 12))
+                else if ((w['far'] as int? ?? 0) == 1 && w['trusted'] != true)
+                  const Text('اتسمعت مرة بعيد عن المكتب — تحت المراقبة', style: TextStyle(color: Colors.orange, fontSize: 12))
+                else if (localMac('${w['bssid']}'))
+                  const Text('عنوانها شكله هوتسبوت موبايل — اتأكد إنها راوتر المكتب الثابت', style: TextStyle(color: Colors.orange, fontSize: 12)),
+              ]),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                if ((w['far'] as int? ?? 0) > 0 && w['trusted'] != true)
+                  TextButton(onPressed: () => set(() => w['trusted'] = true), child: const Text('ثق فيها')),
+                IconButton(icon: const Icon(Icons.delete_outline_rounded), onPressed: () => set(() => wifi.remove(w))),
+              ]),
+            ),
+          TextButton.icon(
+            icon: const Icon(Icons.add_rounded),
+            label: const Text('ضيف الشبكة اللي أنا متصل بيها'),
+            onPressed: () async {
+              final c = await OfficeWifi.current();
+              if (!ctx.mounted) return;
+              if (c == null) {
+                ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(
+                    content: Text('مش قادرين نقرا الواي فاي — اتأكد إنك متصل بواي فاي المكتب، والموقع (GPS) شغال ومسموح للتطبيق (من موبايل أندرويد)'),
+                    backgroundColor: Ar.red));
+                return;
+              }
+              if (wifi.any((w) => w['bssid'] == c.bssid)) {
+                ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('الشبكة دي متضافة قبل كده')));
+                return;
+              }
+              set(() => wifi.add({'bssid': c.bssid, 'ssid': c.ssid}));
+            },
+          ),
+          // the access points the phone hears here (connected or not): a router has one address per band (2.4 / 5 GHz)
+          // and an office often has several — all of them make the follow-up surer indoors
+          TextButton.icon(
+            icon: const Icon(Icons.wifi_find_rounded),
+            label: const Text('ضيف شبكات المكتب اللي حواليا'),
+            onPressed: () async {
+              final seen = (await OfficeWifi.nearby()).where((s) => s.ageSec <= maxScanAgeSec).toList();
+              if (!ctx.mounted) return;
+              if (seen.isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(
+                    content: Text('مش لاقيين شبكات — اتأكد إن الواي فاي والموقع (GPS) شغالين ومسموحين للتطبيق (من موبايل أندرويد)، وجرّب تاني بعد دقيقة'),
+                    backgroundColor: Ar.red));
+                return;
+              }
+              final connected = await OfficeWifi.current();
+              if (!ctx.mounted) return;
+              final have = {for (final w in wifi) '${w['bssid']}'};
+              // pre-selected: the network the phone is connected to, and the loud ones with the same name
+              final picked = <String>{
+                for (final s in seen)
+                  if (!have.contains(s.bssid) &&
+                      (s.bssid == connected?.bssid || (connected?.ssid != null && s.ssid == connected!.ssid && s.rssi >= strongRssi)))
+                    s.bssid,
+              };
+              final chosen = await showDialog<Set<String>>(
+                context: ctx,
+                builder: (dctx) => StatefulBuilder(
+                  builder: (dctx, setD) => AlertDialog(
+                    title: const Text('شبكات حواليك'),
+                    content: SizedBox(
+                      width: double.maxFinite,
+                      child: ListView(shrinkWrap: true, children: [
+                        const Text('اختار شبكات المكتب بس (مش شبكات الجيران). الإشارة الأقوى = الأقرب.',
+                            style: TextStyle(fontSize: 12.5)),
+                        for (final s in seen.take(25))
+                          CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            value: have.contains(s.bssid) || picked.contains(s.bssid),
+                            onChanged: have.contains(s.bssid)
+                                ? null
+                                : (v) => setD(() => v == true ? picked.add(s.bssid) : picked.remove(s.bssid)),
+                            title: Text(s.ssid ?? 'شبكة مخفية'),
+                            subtitle: Text('${s.bssid}  •  ${s.rssi} dBm${have.contains(s.bssid) ? '  •  متضافة' : ''}',
+                                textDirection: TextDirection.ltr),
+                          ),
+                      ]),
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('إلغاء')),
+                      FilledButton(onPressed: () => Navigator.pop(dctx, picked), child: const Text('ضيف')),
+                    ],
+                  ),
+                ),
+              );
+              if (chosen == null || chosen.isEmpty) return;
+              set(() {
+                for (final s in seen) {
+                  if (chosen.contains(s.bssid) && !wifi.any((w) => w['bssid'] == s.bssid)) wifi.add({'bssid': s.bssid, 'ssid': s.ssid});
+                }
+              });
+            },
+          ),
           if (o != null) SwitchListTile(contentPadding: EdgeInsets.zero, value: active, title: const Text('المكتب شغال'), onChanged: (v) => set(() => active = v)),
           const SizedBox(height: 12),
           _saveButton(ctx, () async {
@@ -413,6 +536,8 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
             final res = await ApiService.post({
               'action': 'save_office', if (o != null) 'id': o['id'], 'name': name.text.trim(),
               'lat': center!.latitude, 'lng': center.longitude, 'radiusM': rm, if (o != null) 'active': active,
+              if (wifi.map((w) => '${w['bssid']}${w['trusted'] == true ? '+' : ''}').join(',') != wifiBefore)
+                'wifi': [for (final w in wifi) {'bssid': w['bssid'], 'ssid': w['ssid'], if (w['trusted'] == true) 'trusted': true}],
               if (outline) 'polygon': [for (final c in corners) {'lat': c.latitude, 'lng': c.longitude}]
               else if (saved != null) 'polygon': null,
             });

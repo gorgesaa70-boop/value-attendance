@@ -2,9 +2,10 @@ import { createHash, randomInt } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
-import { isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
+import { imageAttachment, isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
+import { storeAttachment, fileSchemaInstalled } from '../lib/files.ts';
 import { audit, authenticate, type Actor } from '../auth/context.ts';
-import { authenticatePartner } from '../auth/partner.ts';
+import { authenticatePartner, canFinance } from '../auth/partner.ts';
 import { local } from '../lib/time.ts';
 import { canOffice, hrDesk } from './cash.ts';
 import { PAYOUT_OTP_TTL_MIN } from './payouts.ts';
@@ -43,6 +44,24 @@ export async function companyForPayment(q: Q, id: string) {
     throw new AppError('unprocessable', 'شركة التسويق دي ملهاش دخول على التطبيق — فعّل حسابها الأول عشان يوصلها كود الصرف', { reason: 'company_no_app' });
   }
   return c;
+}
+
+/**
+ * 2026-12-03 (owner): a marketing company is paid against its SIGNED voucher — printed (two copies), signed by whoever
+ * receives the money, photographed and uploaded with «صرف». No code any more: the payment is out of the cashbox at once
+ * (or after the manager's approval above the threshold). Payments still waiting for a code from before stay confirmable.
+ */
+export function signedReceipt(b: Record<string, unknown>): Buffer {
+  const v = b.attachment;
+  if (typeof v !== 'string' || !v) throw invalid('ارفع صورة إيصال الصرف بعد توقيع المستلم', { field: 'attachment', reason: 'receipt_required' });
+  return imageAttachment(v, 'attachment', 600_000, 'صورة الإيصال لازم تكون صورة أقل من 600 KB');
+}
+/** the company is told it was paid (the signed voucher is with the office) */
+export async function tellCompanyPaid(q: Q, x: { id: string; marketing_company_id: string; amount_egp: unknown }, what: string) {
+  // a crm row from a finance transaction: through the partners.notify command (split: applied in crm after the commit)
+  await partnerNotify(q, { companyId: x.marketing_company_id, key: `paid:${x.id}`, type: 'payment_received',
+    title: `${what}: ${r2(N(x.amount_egp))} جنيه — اتصرف`, body: 'اتصرف المبلغ واستلمه مندوبكم بإيصال موقّع',
+    entity: 'cash_expense', entityId: x.id });
 }
 
 /** the company is told a payment waits for its code — the code itself is never in a notification */
@@ -91,11 +110,21 @@ export function nextPaymentDate(today: string, day: number | null): string | nul
   return `${ny}-${pad(nm)}-${pad(day)}`;
 }
 
+/**
+ * 2026-12-03 (owner): a «راتب ثابت» company is paid a month's fee once the month is over — from its LAST day on
+ * (December from 31/12, November from 30/11 …); never during the month or ahead of it.
+ */
+export const monthLastDay = (period: string) => {
+  const [y, m] = period.slice(0, 7).split('-').map(Number);
+  return `${period.slice(0, 7)}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+};
+export const companyFeeOpen = (period: string, today: string) => today >= monthLastDay(period);
+
 const canBox = (a: Actor, box: string) => (box === 'office' ? canOffice(a) : hrDesk(a));
 const OPEN = ['awaiting_otp'];
 
 /** the companies' rows of the salaries page (fixed fee) and the commissions page (commission), for this person */
-export async function companySalaryRows(q: Q, a: Actor, period: string) {
+export async function companySalaryRows(q: Q, a: Actor, period: string, today: string) {
   // only for whoever works a cashbox (the companies' money is not an employee's business)
   if (!(canOffice(a) || hrDesk(a)) || !(await companyOtpInstalled(q))) return null;
   const cs = await q.query(`SELECT * FROM marketing_companies WHERE kind = 'fixed' AND status = 'active' ORDER BY name`);
@@ -106,7 +135,8 @@ export async function companySalaryRows(q: Q, a: Actor, period: string) {
                              ORDER BY created_at DESC LIMIT 1`, [c.id, period, a.id]);
     out.push({ companyId: c.id, name: c.name, kind: 'fixed', month: period.slice(0, 7), ...f, hasApp: !!c.password_hash && c.login_active !== false,
       status: f.left > 0.009 ? (f.paid + f.waiting > 0 ? 'partly_paid' : 'unpaid') : f.waiting > 0 ? 'awaiting_receipt' : f.paid > 0 ? 'received' : 'nothing_due',
-      canPay: f.left > 0.009 && (canOffice(a) || hrDesk(a)), verifyExpenseId: w?.id ?? null });
+      opensOn: companyFeeOpen(period, today) ? null : monthLastDay(period),
+      canPay: f.left > 0.009 && companyFeeOpen(period, today) && (canOffice(a) || hrDesk(a)), verifyExpenseId: w?.id ?? null });
   }
   return out;
 }
@@ -143,16 +173,24 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
     if (!canBox(a, box)) throw forbidden('محتاج صلاحية الصرف من الخزنة دي');
     const method = oneOf(b, 'paymentMethod', ['cash', 'bank'] as const, true) ?? 'cash';
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
+    // the signed voucher's photo (stored first: R2 when installed, else in the row)
+    const att = signedReceipt(b);
+    const attFile = await storeAttachment(db, 'expense_attachment', att, 'receipt', a.id);
     const out = await db.tx(async (q) => {
       await pinTo(q, 'finance');
       await need(q);
-      const c = await companyForPayment(q, req.params.id);
+      const c = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!c) throw notFound();
       if (c.status !== 'active') throw conflict('الشركة دي مش نشطة');
       let amount: number, period: string | null = null, what: string;
       if (c.kind === 'fixed') {
         period = monthParam(typeof b.month === 'string' && b.month ? b.month : local(clock()).date.slice(0, 7));
         const f = await feeOf(q, c, period);
         if (f.left <= 0.009) throw new AppError('conflict', 'راتب الشهر ده اتصرف (أو مستني الكود)', { reason: 'already_paid' });
+        if (!companyFeeOpen(period, local(clock()).date)) {
+          throw new AppError('conflict', `راتب شركة التسويق بيتصرف بعد انتهاء الشهر — من يوم ${monthLastDay(period)}`,
+            { reason: 'company_fee_not_open', opensOn: monthLastDay(period) });
+        }
         amount = num(b, 'amount', { optional: true, min: 0.01, max: 100_000_000 }) ?? f.left;
         if (amount > f.left + 0.001) throw new AppError('unprocessable', `الباقي من راتب الشهر ${f.left} جنيه بس`, { reason: 'over_pay', remaining: f.left });
         what = `راتب ${period.slice(0, 7)}`;
@@ -170,14 +208,18 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
       amount = r2(amount);
       const s = await one(q, `SELECT expense_approval_threshold FROM company_settings LIMIT 1`);
       const needsApproval = box === 'hr' && !canOffice(a) && amount > Number(s?.expense_approval_threshold ?? 1000);
+      const status = needsApproval ? 'pending_approval' : 'posted';
+      const fileCol = attFile && (await fileSchemaInstalled(q));
       const x = await one(q, `
-        INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, occurred_at, recorded_by, status, payment_method, marketing_company_id, mk_period)
-        VALUES ($1,$2,'شركة تسويق',$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, ref_no, marketing_company_id, amount_egp`,
-        [box, amount, `${what} — ${c.name}`, c.name, note, clock(), a.id, needsApproval ? 'pending_approval' : 'awaiting_otp', method, c.id, period]);
+        INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, occurred_at, recorded_by, status, payment_method, marketing_company_id, mk_period,
+               approved_by, approved_at, ${fileCol ? 'attachment_file_id' : 'attachment'})
+        VALUES ($1,$2,'شركة تسويق',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id, ref_no, marketing_company_id, amount_egp`,
+        [box, amount, `${what} — ${c.name}`, c.name, note, clock(), a.id, status, method, c.id, period,
+          status === 'posted' ? a.id : null, status === 'posted' ? clock() : null, fileCol ? attFile : att]);
       await audit(q, a.id, 'cash.company_payment', 'cash_expense', x.id, undefined,
-        { company: c.id, kind: c.kind, amount, period, cashbox: box, status: needsApproval ? 'pending_approval' : 'awaiting_otp' });
-      if (!needsApproval) await tellCompany(q, x, a.fullName, what);
-      return { id: x.id, refNo: Number(x.ref_no), amount, status: needsApproval ? 'pending_approval' : 'awaiting_otp' };
+        { company: c.id, kind: c.kind, amount, period, cashbox: box, status, by: 'signed_receipt' });
+      if (status === 'posted') await tellCompanyPaid(q, x, what);
+      return { id: x.id, refNo: Number(x.ref_no), amount, status };
     });
     return ok({ payment: out }, 201);
   });
@@ -185,7 +227,8 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
   /** the company's own payments waiting for its code */
   r.get('/partner/payments', async (req) => {
     const p = await authenticatePartner(db, req);
-    if (!(await companyOtpInstalled(db))) return ok({ payments: [] });
+    // 105 — the company's money is its owner's / manager's: a media buyer has none to see
+    if (!canFinance(p) || !(await companyOtpInstalled(db))) return ok({ payments: [] });
     const rows = await db.query(`SELECT x.id, x.ref_no, x.amount_egp, x.reason, x.mk_period, x.created_at, e.full_name AS payer
                                    FROM cash_expenses x JOIN employees e ON e.id = x.recorded_by
                                   WHERE x.marketing_company_id = $1 AND x.status = 'awaiting_otp' ORDER BY x.created_at`, [p.companyId]);
@@ -196,6 +239,7 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
   /** the company's code for one of its payments (a new one each time; the previous one ends) — only the company gets it */
   r.post('/partner/payments/:id/code', async (req) => {
     const p = await authenticatePartner(db, req);
+    if (!canFinance(p)) throw forbidden('كود الصرف للمدير العام بتاع الشركة بس');
     if (!isUuid(req.params.id)) throw notFound();
     const out = await db.tx(async (q) => {
       await need(q);
@@ -219,7 +263,30 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
   r.post('/cash/expenses/:id/verify', async (req) => {
     const a = await authenticate(db, req);
     if (!isUuid(req.params.id)) throw notFound();
-    const code = obj(req.body).code;
+    const body = obj(req.body);
+    // 2026-12-03 (owner): a payment still waiting for the company's code (from before the signed voucher) is confirmed
+    // WITHOUT the code — against its signed voucher's photo, like every company payment now
+    if (body.code === undefined || body.code === null || body.code === '') {
+      const att = signedReceipt(body);
+      const attFile = await storeAttachment(db, 'expense_attachment', att, 'receipt', a.id);
+      await db.tx(async (q) => {
+        await need(q);
+        const x = await one(q, `SELECT * FROM cash_expenses WHERE id = $1 FOR UPDATE`, [req.params.id]);
+        if (!x || !x.marketing_company_id) throw notFound();
+        if (!canBox(a, x.cashbox)) throw forbidden();
+        if (!OPEN.includes(x.status)) throw new AppError('conflict', 'الصرف ده اتأكد أو اتلغى', { reason: 'not_open' });
+        const fileCol = attFile && (await fileSchemaInstalled(q));
+        await q.query(`UPDATE cash_expenses SET status = 'posted', approved_by = COALESCE(approved_by, $2), approved_at = $3,
+                         ${fileCol ? 'attachment = NULL, attachment_file_id = $4' : 'attachment = $4'} WHERE id = $1`,
+          [x.id, a.id, clock(), fileCol ? attFile : att]);
+        // its code (if one was asked for) is no longer of use
+        await q.query(`UPDATE action_otps SET used_at = now() WHERE company_id = $1 AND action = $2 AND used_at IS NULL`, [x.marketing_company_id, act(x.id)]);
+        await audit(q, a.id, 'cash.company_payment.verified', 'cash_expense', x.id, { status: x.status }, { status: 'posted', by: 'signed_receipt', company: x.marketing_company_id });
+        await tellCompanyPaid(q, x, x.category === 'شركة تسويق' ? String(x.reason ?? '').split(' — ')[0] || 'صرف' : x.category);
+      });
+      return ok({ ok: true, status: 'posted' });
+    }
+    const code = body.code;
     const bad = (reason = 'otp_invalid') => new AppError('validation_failed',
       reason === 'otp_locked' ? 'اتكتب كود غلط كتير — استنى ساعة' : 'الكود غلط أو خلص وقته — اطلب من الشركة الكود اللي ظاهر عندها دلوقتي', { reason, field: 'code' });
     if (typeof code !== 'string' || !/^\d{4}$/.test(code)) throw bad();
