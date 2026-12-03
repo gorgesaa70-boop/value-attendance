@@ -31,6 +31,13 @@ const paysSalaries = (a: Actor) => has(a, 'finance.disburse') && !has(a, 'cash.o
  * the office side (المدير / المالك: cash.office + finance.fund), the same way (his 4-digit code, out of خزنة المحاسب).
  * The office side pays no one else's salary.
  */
+/**
+ * 2026-12-03 (owner): «صرف الراتب» opens on the month's 20th (a past month: any time). A «تم التصفيه» employee is paid
+ * what he has any time (he is leaving — his salary is not held to the 20th).
+ */
+export const SALARY_DAY = 20;
+export const salaryOpen = (period: string, today: string, settled: boolean) =>
+  settled || period.slice(0, 7) < today.slice(0, 7) || (period.slice(0, 7) === today.slice(0, 7) && Number(today.slice(8, 10)) >= SALARY_DAY);
 const officePays = (a: Actor) => has(a, 'cash.office') && has(a, 'finance.fund');
 /** the employees whose salary the office side pays: the salary payers (finance.disburse without the office cashbox) */
 async function salaryPayerIds(q: Q): Promise<Set<string>> {
@@ -235,8 +242,9 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     const period = monthParam(req.query.get('month') ?? local(clock()).date.slice(0, 7));
     const rules = await loadRules(db);
     const t = local(clock()).date;
-    const emps = await db.query(`SELECT e.id, e.full_name, e.code FROM employees e JOIN employee_salaries s ON s.employee_id = e.id
-                                  WHERE e.status = 'active' ORDER BY e.full_name`);
+    // (a «تم التصفيه» employee stays on the list while he still has a salary to get, even with his sign-in off)
+    const emps = await db.query(`SELECT e.id, e.full_name, e.code, NOT ${notSettled('e')} AS settled FROM employees e JOIN employee_salaries s ON s.employee_id = e.id
+                                  WHERE e.status = 'active' OR NOT ${notSettled('e')} ORDER BY e.full_name`);
     // every employee's payroll in a fixed number of queries; then a few rows at a time (the connection pool is small)
     const pays = await computePayrollMany(db, emps.rows.map((e) => e.id as string), period, t, rules);
     const cashiers = officePays(a) ? await salaryPayerIds(db) : new Set<string>();
@@ -253,7 +261,9 @@ export const payoutsModule: Module = (r, { db, clock }) => {
         const i = next++;
         const e = emps.rows[i];
         const x = await salaryRow(db, e, period, rules, t, pays.get(e.id), salPays.get(e.id) ?? []);
-        out[i] = x ? { ...x, canPay: x.remaining > 0.009 && e.id !== a.id && (paysSalaries(a) || cashiers.has(String(e.id))),
+        const open = salaryOpen(period, t, e.settled === true);
+        out[i] = x ? { ...x, settled: e.settled === true, opensOn: open ? null : `${period.slice(0, 7)}-${SALARY_DAY}`,
+          canPay: open && x.remaining > 0.009 && e.id !== a.id && (paysSalaries(a) || cashiers.has(String(e.id))),
           // the payment waiting for the code this person must enter (he paid it)
           verifyPayoutId: x.payments.find((p) => OPEN.includes(p.status) && p.createdBy === a.id)?.id ?? null } : null;
       }
@@ -281,8 +291,11 @@ export const payoutsModule: Module = (r, { db, clock }) => {
     const period = monthParam(typeof b.month === 'string' && b.month ? b.month : local(clock()).date.slice(0, 7));
     const rules = await loadRules(db);
     const row = await db.tx(async (q) => {
-      const emp = await one(q, `SELECT id, full_name, code, status FROM employees WHERE id = $1 FOR UPDATE`, [employeeId]);
-      if (!emp || emp.status !== 'active') throw notFound('Employee not found');
+      const emp = await one(q, `SELECT id, full_name, code, status, NOT ${notSettled()} AS settled FROM employees e WHERE id = $1 FOR UPDATE`, [employeeId]);
+      if (!emp || (emp.status !== 'active' && emp.settled !== true)) throw notFound('Employee not found');
+      if (!salaryOpen(period, local(clock()).date, emp.settled === true)) {
+        throw new AppError('conflict', `صرف مرتب الشهر بيبدأ يوم ${SALARY_DAY}`, { reason: 'salary_not_open', opensOn: `${period.slice(0, 7)}-${SALARY_DAY}` });
+      }
       const x = await salaryRow(q, emp, period, rules, local(clock()).date);
       if (!x) throw invalid('This employee has no salary set', { field: 'employeeId' });
       if (x.remaining <= 0.009) throw new AppError('conflict', 'This salary was already paid', { reason: 'already_paid' });

@@ -60,6 +60,12 @@ test('cash: the manager hands cash to HR; HR confirms; HR payments come out of t
 });
 
 test('salaries list: one month, due = net without commissions / work expenses; صرف الراتب pays what is left once', async () => {
+  // 2026-12-03 (owner): a month's salary is paid from its 20th
+  const early = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.salaries.find((x: any) => x.employeeId === c.ids.e1);
+  assert.equal(early.canPay, false); assert.equal(early.opensOn, '2026-03-20');
+  const notYet = await h.call(c.t.hr, 'POST', '/payouts/salary', { employeeId: c.ids.e1, month: '2026-03' });
+  assert.equal(notYet.status, 409); assert.equal(notYet.body.error.details.reason, 'salary_not_open');
+  h.now.value = new Date('2026-03-20T08:00:00Z');
   const l = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body;
   const row = l.salaries.find((x: any) => x.employeeId === c.ids.e1);
   assert.ok(row, 'employee with a salary is listed');
@@ -77,6 +83,7 @@ test('salaries list: one month, due = net without commissions / work expenses; �
   const after = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.salaries.find((x: any) => x.employeeId === c.ids.e1);
   assert.ok(['awaiting_receipt', 'received'].includes(after.status));
   assert.equal((await h.call(c.t.e1, 'POST', '/payouts/salary', { employeeId: c.ids.e2, month: '2026-03' })).status, 403);
+  h.now.value = new Date('2026-03-10T08:00:00Z');
 });
 
 test('payroll: a month with no attendance at all earns nothing; arrears are only from earlier months', async () => {

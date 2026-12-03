@@ -106,6 +106,7 @@ test('every kind goes through the code: cash to HR, salary, advance, commission;
   // salary
   await h.db.query(`INSERT INTO employee_salaries (employee_id, base_salary, updated_by) VALUES ($1, 9000, $2)`, [c.ids.e3, c.ids.owner]);
   await h.db.query(`UPDATE employees SET attendance_exempt = true WHERE id = $1`, [c.ids.e3]);
+  h.now.value = new Date('2026-03-20T08:00:00Z'); // (a month's salary is paid from its 20th)
   const s = await h.call(c.t.hr, 'POST', '/payouts/salary', { employeeId: c.ids.e3, month: '2026-03' });
   assert.equal(s.status, 201, JSON.stringify(s.body));
   const row = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.salaries.find((x: any) => x.employeeId === c.ids.e3);
@@ -114,6 +115,7 @@ test('every kind goes through the code: cash to HR, salary, advance, commission;
   const sc = (await code(c.t.e3, s.body.payout.id)).body.code;
   assert.equal((await verify(c.t.hr, s.body.payout.id, sc)).status, 200);
   assert.equal((await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.salaries.find((x: any) => x.employeeId === c.ids.e3).status, 'received');
+  h.now.value = new Date('2026-03-10T08:00:00Z');
   // an approved advance
   const adv = (await h.db.query(`INSERT INTO advance_requests (employee_id, kind, period, amount_egp, status, created_by, decided_by, decided_at)
                                   VALUES ($1,'advance','2026-03-01',700,'confirmed',$1,$2,now()) RETURNING id`, [c.ids.solo, c.ids.owner])).rows[0].id;
