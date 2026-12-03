@@ -56,6 +56,12 @@ test('before 084: nothing changes (an expense to a company is posted as today; t
 });
 
 test('a fixed company\'s fee: in the salaries page; paid with the company\'s code; out of the cashbox only then; never twice', async () => {
+  // 2026-12-03 (owner): a month's fee is paid once the month is over — from its last day
+  const early = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.companies.find((x: any) => x.companyId === fixed);
+  assert.deepEqual([early.canPay, early.opensOn], [false, '2026-03-31']);
+  const no = await h.call(c.t.hr, 'POST', `/marketing-companies/${fixed}/pay`, { month: '2026-03' });
+  assert.equal(no.status, 409); assert.equal(no.body.error.details.reason, 'company_fee_not_open');
+  h.now.value = new Date('2026-03-31T09:00:00Z');
   const rows = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.companies;
   const row = rows.find((x: any) => x.companyId === fixed);
   assert.deepEqual([row.due, row.left, row.status, row.canPay], [800, 800, 'unpaid', true]);
@@ -93,6 +99,7 @@ test('a fixed company\'s fee: in the salaries page; paid with the company\'s cod
   const after = (await h.call(c.t.hr, 'GET', '/payouts/salaries?month=2026-03')).body.companies.find((x: any) => x.companyId === fixed);
   assert.deepEqual([after.paid, after.left, after.status], [800, 0, 'received']);
   assert.ok(!JSON.stringify((await h.db.query(`SELECT * FROM action_otps`)).rows).includes(`"${k.body.code}"`), 'only a hash stored');
+  h.now.value = new Date('2026-03-10T08:00:00Z');
 });
 
 test('a commission company: in the commissions page; paid on its payment day only; with its code', async () => {
@@ -136,6 +143,16 @@ test('the general expense form to a company follows the same code; a payment wai
   const k = (await h.call(tFixed, 'POST', `/partner/payments/${big.body.expense.id}/code`, {})).body.code;
   assert.equal((await h.call(c.t.hr, 'POST', `/cash/expenses/${big.body.expense.id}/verify`, { code: k })).status, 200);
   assert.equal(await hrBox(), before - 5000);
+});
+
+test('a fixed company\'s fee opens on the month\'s last day', async () => {
+  const { companyFeeOpen, monthLastDay } = await import('../src/modules/company-payouts.ts');
+  assert.deepEqual([monthLastDay('2026-12-01'), monthLastDay('2026-11-01'), monthLastDay('2026-02-01'), monthLastDay('2028-02-01')],
+    ['2026-12-31', '2026-11-30', '2026-02-28', '2028-02-29']);
+  assert.equal(companyFeeOpen('2026-12-01', '2026-12-30'), false);
+  assert.equal(companyFeeOpen('2026-12-01', '2026-12-31'), true);
+  assert.equal(companyFeeOpen('2026-11-01', '2026-12-03'), true, 'a past month');
+  assert.equal(companyFeeOpen('2027-01-01', '2026-12-31'), false, 'a month ahead');
 });
 
 test('payment day helper', () => {

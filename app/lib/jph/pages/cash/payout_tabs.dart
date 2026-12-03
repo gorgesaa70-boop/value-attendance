@@ -534,6 +534,11 @@ Widget companyPayCard(BuildContext context, bool isDark, Map<String, dynamic> c,
         CountUpText(JphUi.money(fixed ? c['due'] : c['left']),
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.primary(isDark))),
       ]),
+      // 2026-12-03 (owner): a fixed company's fee is paid once the month is over (from its last day)
+      if (c['canPay'] != true && (c['left'] as num? ?? 0) > 0 && (c['opensOn'] ?? '').toString().isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text('راتب الشركة بيتصرف بعد انتهاء الشهر — من يوم ${c['opensOn']}', style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
+      ],
       if (c['canPay'] == true && c['hasApp'] == true) ...[
         const SizedBox(height: 10),
         // 2026-12-03 (owner): the voucher is printed (two copies) BEFORE paying, and signed on handing the money over

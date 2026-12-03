@@ -79,11 +79,21 @@ export function nextPaymentDate(today: string, day: number | null): string | nul
   return `${ny}-${pad(nm)}-${pad(day)}`;
 }
 
+/**
+ * 2026-12-03 (owner): a «راتب ثابت» company is paid a month's fee once the month is over — from its LAST day on
+ * (December from 31/12, November from 30/11 …); never during the month or ahead of it.
+ */
+export const monthLastDay = (period: string) => {
+  const [y, m] = period.slice(0, 7).split('-').map(Number);
+  return `${period.slice(0, 7)}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+};
+export const companyFeeOpen = (period: string, today: string) => today >= monthLastDay(period);
+
 const canBox = (a: Actor, box: string) => (box === 'office' ? canOffice(a) : hrDesk(a));
 const OPEN = ['awaiting_otp'];
 
 /** the companies' rows of the salaries page (fixed fee) and the commissions page (commission), for this person */
-export async function companySalaryRows(q: Q, a: Actor, period: string) {
+export async function companySalaryRows(q: Q, a: Actor, period: string, today: string) {
   // only for whoever works a cashbox (the companies' money is not an employee's business)
   if (!(canOffice(a) || hrDesk(a)) || !(await companyOtpInstalled(q))) return null;
   const cs = await q.query(`SELECT * FROM marketing_companies WHERE kind = 'fixed' AND status = 'active' ORDER BY name`);
@@ -94,7 +104,8 @@ export async function companySalaryRows(q: Q, a: Actor, period: string) {
                              ORDER BY created_at DESC LIMIT 1`, [c.id, period, a.id]);
     out.push({ companyId: c.id, name: c.name, kind: 'fixed', month: period.slice(0, 7), ...f, hasApp: !!c.password_hash && c.login_active !== false,
       status: f.left > 0.009 ? (f.paid + f.waiting > 0 ? 'partly_paid' : 'unpaid') : f.waiting > 0 ? 'awaiting_receipt' : f.paid > 0 ? 'received' : 'nothing_due',
-      canPay: f.left > 0.009 && (canOffice(a) || hrDesk(a)), verifyExpenseId: w?.id ?? null });
+      opensOn: companyFeeOpen(period, today) ? null : monthLastDay(period),
+      canPay: f.left > 0.009 && companyFeeOpen(period, today) && (canOffice(a) || hrDesk(a)), verifyExpenseId: w?.id ?? null });
   }
   return out;
 }
@@ -140,6 +151,10 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
         period = monthParam(typeof b.month === 'string' && b.month ? b.month : local(clock()).date.slice(0, 7));
         const f = await feeOf(q, c, period);
         if (f.left <= 0.009) throw new AppError('conflict', 'راتب الشهر ده اتصرف (أو مستني الكود)', { reason: 'already_paid' });
+        if (!companyFeeOpen(period, local(clock()).date)) {
+          throw new AppError('conflict', `راتب شركة التسويق بيتصرف بعد انتهاء الشهر — من يوم ${monthLastDay(period)}`,
+            { reason: 'company_fee_not_open', opensOn: monthLastDay(period) });
+        }
         amount = num(b, 'amount', { optional: true, min: 0.01, max: 100_000_000 }) ?? f.left;
         if (amount > f.left + 0.001) throw new AppError('unprocessable', `الباقي من راتب الشهر ${f.left} جنيه بس`, { reason: 'over_pay', remaining: f.left });
         what = `راتب ${period.slice(0, 7)}`;
