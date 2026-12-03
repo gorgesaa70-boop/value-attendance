@@ -313,6 +313,15 @@ class _SalariesPayTabState extends _MonthTabState<SalariesPayTab> {
                 Text('اتصرف ${JphUi.money(x['paid'])} — الباقي ${JphUi.money(x['remaining'])}',
                     style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
               ],
+              // 2026-12-03 (owner): a month's salary is paid from its 20th (a «تم التصفيه» employee any time)
+              if (x['canPay'] != true && (x['remaining'] as num? ?? 0) > 0 && (x['opensOn'] ?? '').toString().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Row(children: [
+                  Icon(Icons.event_rounded, size: 16, color: JphUi.sub(isDark)),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('صرف الراتب بيبدأ يوم ${x['opensOn']}', style: TextStyle(fontSize: 12, color: JphUi.sub(isDark)))),
+                ]),
+              ],
               if (x['canPay'] == true) ...[
                 const SizedBox(height: 10),
                 _actionButton('صرف الراتب', Icons.payments_rounded, JphUi.primary(isDark), busy ? null : () => _pay(x)),

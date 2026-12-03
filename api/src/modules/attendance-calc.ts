@@ -106,6 +106,8 @@ export interface MonthSummary {
 /** Everything computeMonth reads for one employee and month (fetched one employee at a time, or for many at once). */
 export interface MonthData {
   emp: { joining_date: string; status: string; weekend_days: number[] | null; settled_from: string | null;
+         /** 2026-12-03 — the days his sign-in was turned off («تعطيل تسجيل الدخول»): [from, to] Cairo dates, to null = still off */
+         disabled?: [string, string | null][] | null;
          /** the employee's shift start 'HH:MM' and late grace (his own hours, else his / the default schedule) */
          start_time?: string | null; late_grace?: number | null } | null;
   att: (AttendanceRow & { has_selfie: boolean })[];
@@ -129,9 +131,28 @@ function cfgOf(rows: any[]): { weekendRule: boolean; absencePolicy: AbsencePolic
     absencePolicy: mode ? { mode, hours: j.absence_threshold_hours === null || j.absence_threshold_hours === undefined ? null : Number(j.absence_threshold_hours) } : null };
 }
 
+/**
+ * 2026-12-03 (owner): while his sign-in is off he has no check-in / check-out, no absence and no salary for those days.
+ * The periods come from the deactivate / activate audit entries (Cairo dates; the day it was turned off and the day it was
+ * turned back on both count as off unless he has attendance that day). Turned off before this was audited: from the day
+ * after his last attendance (no attendance at all — nothing is assumed).
+ */
+const DISABLED_SQL = (e: string) => `(
+    SELECT COALESCE(jsonb_agg(jsonb_build_array(x.f, x.t) ORDER BY x.f), '[]'::jsonb) FROM (
+      SELECT to_char((l.at AT TIME ZONE 'Africa/Cairo')::date, 'YYYY-MM-DD') AS f,
+             to_char(((SELECT min(n.at) FROM audit_log n WHERE n.entity = 'employee' AND n.entity_id = l.entity_id
+                         AND n.action = 'employee.activate' AND n.at > l.at) AT TIME ZONE 'Africa/Cairo')::date, 'YYYY-MM-DD') AS t
+        FROM audit_log l WHERE l.entity = 'employee' AND l.entity_id = ${e}.id::text AND l.action = 'employee.deactivate'
+      UNION ALL
+      SELECT to_char((SELECT max(x2.work_date) + 1 FROM attendance x2 WHERE x2.employee_id = ${e}.id), 'YYYY-MM-DD'), NULL
+       WHERE ${e}.status = 'inactive' AND EXISTS (SELECT 1 FROM attendance x3 WHERE x3.employee_id = ${e}.id) AND NOT EXISTS (SELECT 1 FROM audit_log l2 WHERE l2.entity = 'employee' AND l2.entity_id = ${e}.id::text
+                                                      AND l2.action = 'employee.deactivate')
+    ) x)`;
+
 const EMP_MONTH_SQL = (where: string) => `
     SELECT e.id, e.joining_date, e.status, COALESCE(ws.weekend_days, dws.weekend_days) AS weekend_days,
            to_char(${settledFromSql('e')}, 'YYYY-MM-DD') AS settled_from,
+           ${DISABLED_SQL('e')} AS disabled,
            to_char(COALESCE(e.work_start, ws.start_time, dws.start_time), 'HH24:MI') AS start_time,
            COALESCE(ws.late_grace_minutes, dws.late_grace_minutes, 0) AS late_grace
       FROM employees e
@@ -283,6 +304,8 @@ export function buildMonth(data: MonthData, period: string, now: string): { days
     else if (emp && d < emp.joining_date) entry.status = 'before_joining';
     // «تم التصفيه»: from the day he was settled, a day without attendance is neither an absence nor a working day
     else if (emp?.settled_from && d >= emp.settled_from && !a) entry.status = 'inactive';
+    // his sign-in turned off that day: neither an absence nor a working (paid) day
+    else if (!a && (emp?.disabled ?? []).some(([f, t]) => d >= f && (t === null || d <= t))) entry.status = 'inactive';
     else if (holBy.has(d) && !a) { entry.status = 'holiday'; entry.holidayName = holBy.get(d); }
     else if (weekend.includes(isoDow(d)) && !a) entry.status = 'weekend';
     else if (!a && absence) {
