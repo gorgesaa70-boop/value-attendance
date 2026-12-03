@@ -55,4 +55,19 @@ void main() {
       expect(c.confirmed, isFalse);
     }
   });
+
+  test('2026-12-03: a precise GPS fix far from the office contradicts the Wi-Fi (an access point that travels)', () {
+    // 1.9 km away at 30 m: the Wi-Fi does not count; at 150 m accuracy or 100 m away it still does
+    expect(gpsContradictsWifi(30.0457, 31.4085, 30, offices), true);
+    expect(gpsContradictsWifi(30.0457, 31.4085, 150, offices), false, reason: 'not precise enough to contradict anything');
+    expect(gpsContradictsWifi(30.0300, 31.4085, 20, offices), false, reason: '~55 m past the edge: indoors bounce, the Wi-Fi wins');
+    expect(OfficeWifi.withWifi(Evidence.outside, WifiPresence.strong, mocked: false, strongGpsOutside: true, gpsConflict: true), Evidence.outside);
+    expect(OfficeWifi.withWifi(Evidence.outside, WifiPresence.strong, mocked: false, strongGpsOutside: true), Evidence.inside);
+  });
+
+  test('the scan summary sends a count only (fresh readings), never the neighbours\' networks', () {
+    final s = scanSummary(const [WifiSighting('11:22:33:44:55:66', 'Cafe', -40, 5), WifiSighting(ap, 'Office', -70, maxScanAgeSec + 5)]);
+    expect(s, {'fresh': 1, 'ageSec': 5});
+    expect(scanSummary(const []), {'fresh': 0}, reason: 'no scan: no age');
+  });
 }

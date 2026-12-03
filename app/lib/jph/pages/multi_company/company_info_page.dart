@@ -296,9 +296,13 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
     final corners = <LatLng>[...?saved];
     // the office Wi-Fi access points (103): connected to one of them = in the office, next to the location
     final wifi = <Map<String, dynamic>>[
-      for (final w in ((o?['wifi_networks'] as List?) ?? const [])) if (w is Map) {'bssid': '${w['bssid']}', 'ssid': w['ssid']},
+      for (final w in ((o?['wifi_networks'] as List?) ?? const [])) if (w is Map)
+        {'bssid': '${w['bssid']}', 'ssid': w['ssid'], 'far': ((w['farSeen'] as List?) ?? const []).length},
     ];
-    final wifiBefore = wifi.map((w) => w['bssid']).join(',');
+    final wifiBefore = wifi.map((w) => '${w['bssid']}${w['trusted'] == true ? '+' : ''}').join(',');
+    // 2026-12-03: an access point heard far from the office (it travels — a phone hotspot) stops counting by itself; a
+    // locally administered address (02:…, 06:…) is often a phone hotspot — a warning before relying on it
+    bool localMac(String b) => (int.tryParse(b.substring(0, 2), radix: 16) ?? 0) & 0x02 == 0x02;
     await showAppSheet(
       context: context,
       isScrollControlled: true,
@@ -407,10 +411,23 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
             ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.wifi_rounded),
+              leading: Icon(Icons.wifi_rounded, color: (w['far'] as int? ?? 0) >= 2 && w['trusted'] != true ? Colors.red : null),
               title: Text('${w['ssid'] ?? 'شبكة'}'),
-              subtitle: Text('${w['bssid']}', textDirection: TextDirection.ltr),
-              trailing: IconButton(icon: const Icon(Icons.delete_outline_rounded), onPressed: () => set(() => wifi.remove(w))),
+              subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${w['bssid']}', textDirection: TextDirection.ltr),
+                if ((w['far'] as int? ?? 0) >= 2 && w['trusted'] != true)
+                  const Text('اتسمعت بعيد عن المكتب أكتر من مرة (غالباً هوتسبوت موبايل) — مش بتتحسب حضور. امسحها، أو «ثق فيها» لو متأكد إنها راوتر المكتب.',
+                      style: TextStyle(color: Colors.red, fontSize: 12))
+                else if ((w['far'] as int? ?? 0) == 1 && w['trusted'] != true)
+                  const Text('اتسمعت مرة بعيد عن المكتب — تحت المراقبة', style: TextStyle(color: Colors.orange, fontSize: 12))
+                else if (localMac('${w['bssid']}'))
+                  const Text('عنوانها شكله هوتسبوت موبايل — اتأكد إنها راوتر المكتب الثابت', style: TextStyle(color: Colors.orange, fontSize: 12)),
+              ]),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                if ((w['far'] as int? ?? 0) > 0 && w['trusted'] != true)
+                  TextButton(onPressed: () => set(() => w['trusted'] = true), child: const Text('ثق فيها')),
+                IconButton(icon: const Icon(Icons.delete_outline_rounded), onPressed: () => set(() => wifi.remove(w))),
+              ]),
             ),
           TextButton.icon(
             icon: const Icon(Icons.add_rounded),
@@ -519,7 +536,8 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
             final res = await ApiService.post({
               'action': 'save_office', if (o != null) 'id': o['id'], 'name': name.text.trim(),
               'lat': center!.latitude, 'lng': center.longitude, 'radiusM': rm, if (o != null) 'active': active,
-              if (wifi.map((w) => w['bssid']).join(',') != wifiBefore) 'wifi': wifi,
+              if (wifi.map((w) => '${w['bssid']}${w['trusted'] == true ? '+' : ''}').join(',') != wifiBefore)
+                'wifi': [for (final w in wifi) {'bssid': w['bssid'], 'ssid': w['ssid'], if (w['trusted'] == true) 'trusted': true}],
               if (outline) 'polygon': [for (final c in corners) {'lat': c.latitude, 'lng': c.longitude}]
               else if (saved != null) 'polygon': null,
             });

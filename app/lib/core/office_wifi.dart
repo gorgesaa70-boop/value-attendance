@@ -27,6 +27,25 @@ const int strongRssi = -75;
 /// a scan older than this says nothing (Android's results can be minutes old with the screen off)
 const int maxScanAgeSec = 180;
 
+/// 2026-12-03 (the server's rule, lib/office-wifi.ts): a GPS fix this precise (m) and this far from every office (m,
+/// beyond its accuracy) contradicts the Wi-Fi — an office access point that travels (a phone hotspot) was heard 1.9 km
+/// away in production. The Wi-Fi does not count for that reading.
+const double wifiConflictAccM = 50, wifiConflictFarM = 300;
+bool gpsContradictsWifi(double lat, double lng, double? accuracyM, List<Map<String, dynamic>> offices) {
+  if (accuracyM == null || !accuracyM.isFinite || accuracyM > wifiConflictAccM || offices.isEmpty) return false;
+  final d = offices.map((o) => officeSignedDistanceM(lat, lng, o)).reduce((a, b) => a < b ? a : b);
+  return d >= wifiConflictFarM + accuracyM;
+}
+
+/// How many access points a fresh scan heard (any network — only the count is sent, never the neighbours' names /
+/// addresses): lets the server tell «the office is not heard» from «no scan» (Wi-Fi off / throttled).
+Map<String, dynamic> scanSummary(List<WifiSighting> seen) {
+  final fresh = seen.where((s) => s.ageSec <= maxScanAgeSec).toList();
+  // + the age of the newest reading the phone had at all (how fresh the scan was) — a number, never a network
+  final newest = seen.isEmpty ? null : seen.map((s) => s.ageSec).reduce((a, b) => a < b ? a : b);
+  return {'fresh': fresh.length, if (newest != null) 'ageSec': newest};
+}
+
 /// The Wi-Fi this phone is connected to / hears (Android): the access point's address (BSSID) and the network name.
 /// Null / empty on web / desktop / iPhone, without the location permission, or with the location turned off. Used
 /// NEXT TO the GPS: an access point registered for an office (company page → office → «واي فاي المكتب») = in that office.
@@ -109,8 +128,8 @@ class OfficeWifi {
   ///  - the office Wi-Fi heard loudly / connected: inside, whatever the GPS says indoors;
   ///  - heard faintly: an outside reading counts only when it is a strong one (precise and clearly far);
   ///  - not heard: the GPS decides.
-  static Evidence withWifi(Evidence gps, WifiPresence wifi, {required bool mocked, required bool strongGpsOutside}) {
-    if (mocked) return gps;
+  static Evidence withWifi(Evidence gps, WifiPresence wifi, {required bool mocked, required bool strongGpsOutside, bool gpsConflict = false}) {
+    if (mocked || gpsConflict) return gps;
     if (wifi == WifiPresence.strong) return Evidence.inside;
     if (wifi == WifiPresence.weak && gps == Evidence.outside && !strongGpsOutside) return Evidence.none;
     return gps;

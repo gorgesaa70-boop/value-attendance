@@ -6,6 +6,7 @@ import { date, imageType, monthParam, num, obj, reqStr, time, uuid, isUuid } fro
 import { assertCanRead, audit, authenticate, can, has, notSettled, readableIds, requirePerm, type Actor } from '../auth/context.ts';
 import { cairoInstant, local, nowKey } from '../lib/time.ts';
 import { activeOffices, checkPunchLocation, locationPolicy, officePolygon } from './attendance-location.ts';
+import { trustedBssids } from '../lib/office-wifi.ts';
 import { computeMonth, fetchOuts, metricsWithOutings, type OutingSpan } from './attendance-calc.ts';
 import { classifyDay } from './attendance-day.ts';
 import { notify } from './notify.ts';
@@ -94,7 +95,7 @@ async function phoneLocationPolicy(q: Q, gpsRequired: boolean) {
   return { mode: pol.mode, maxAccuracyM: pol.installed ? pol.maxAccuracyM : 50, boundaryToleranceM: pol.boundaryToleranceM,
     maxAgeSeconds: pol.maxAgeSeconds, gpsRequired,
     offices: offices.map((l) => ({ id: l.id, name: l.name, lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),
-      wifi: (l.wifi_networks ?? []).map((w) => w.bssid) })) };
+      wifi: trustedBssids(l.wifi_networks) })) };
 }
 
 export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean; step?: string; now?: Date; employeeId?: string } = {}) {

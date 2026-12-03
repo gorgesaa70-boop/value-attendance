@@ -15,7 +15,7 @@
  * Before 099 is installed every column read here is missing: the policy falls back to today's values and the punch
  * works exactly as before (the evidence row simply has no location_check).
  */
-import { officeByWifiEvidence } from '../lib/office-wifi.ts';
+import { markFarSeen, officeByWifiEvidence, wifiConflict } from '../lib/office-wifi.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, invalid, type ErrorCode } from '../http/errors.ts';
 import { num } from '../http/validate.ts';
@@ -272,7 +272,14 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   // the office Wi-Fi — connected (103), or heard loudly in the phone's fresh scan (2026-12-02, the shift follow-up's
   // rule): recorded on the evidence; at a punch it stands in for a GPS fix that is too weak / on the edge / bounced
   // outside indoors — never for a fake, stale, approximate or suspicious one
-  const wifiOffice = await officeByWifiEvidence(q, body.wifiBssid, body.wifiSeen);
+  const heard = await officeByWifiEvidence(q, body.wifiBssid, body.wifiSeen, opts.now);
+  // 2026-12-03: a precise GPS fix hundreds of metres from every office contradicts the Wi-Fi (an office access point that
+  // travels — a phone hotspot): the Wi-Fi covers nothing then, and the access point is remembered as heard far away
+  const far = heard && reading && offices.length
+    ? Math.min(...offices.map((o) => haversineM(reading.lat, reading.lng, o.lat, o.lng) - o.radius_m)) : null;
+  const conflict = !!heard && wifiConflict(acc, far);
+  if (conflict) await markFarSeen(q, [heard!.bssid], opts.now);
+  const wifiOffice = conflict ? null : heard;
   const withWifi = (c: LocationCheck | null) => (c && wifiOffice ? { ...c, wifiOffice: wifiOffice.name, wifiVia: wifiOffice.via } : c);
   if (!opts.enforce && offices.length && policy.installed && policy.mode === 'enforce') {
     // check-out under «enforce»: a valid, fresh GPS reading is required (never the office itself)

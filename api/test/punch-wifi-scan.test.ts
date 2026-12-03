@@ -55,6 +55,13 @@ test('check-in: the office Wi-Fi heard loudly covers a bounced indoor fix; faint
   assert.deepEqual([ev.location_check.wifiOffice, ev.location_check.wifiVia], ['المكتب', 'scan']);
 });
 
+test('2026-12-03: the office Wi-Fi never covers a precise fix far away (an access point that travels — a phone hotspot)', async () => {
+  at('2026-03-11T08:05:30Z');
+  const FAR = { lat: OFFICE.lat + 0.0171, lng: OFFICE.lng }; // ~1.9 km
+  const r = await h.call(c.t.e3, 'POST', '/attendance/check-in', fix(FAR, 20, heard(-45)));
+  assert.equal(r.status, 422, JSON.stringify(r.body));
+});
+
 test('a try the phone stopped itself is on the evidence list (recording only)', async () => {
   at('2026-03-11T08:06:00Z');
   const r = await h.call(c.t.e3, 'POST', '/attendance/attempts', { step: 'check_in', state: 'outside', ...NET, accuracyM: 60, distanceM: 120, wifiHeard: true });
