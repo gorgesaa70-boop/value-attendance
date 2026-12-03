@@ -40,16 +40,20 @@ class PaymentVoucher {
 
   /// a payout out of خزنة المحاسب: سلفة / قبض / عمولة / مصاريف عمل
   static Map<String, dynamic> payout(Map<String, dynamic> e) {
-    const kinds = {'advance': 'سلفة', 'salary': 'قبض مرتب', 'commission': 'عمولة', 'work_expense': 'مصاريف عمل'};
+    const kinds = {'advance': 'سلفة', 'salary': 'مرتب', 'commission': 'عمولة', 'work_expense': 'مصاريف عمل'};
     final kind = kinds['${e['payoutKind'] ?? ''}'] ?? 'صرف';
     final amount = e['amount'] is num ? e['amount'] as num : num.tryParse('${e['amount']}') ?? 0;
     final period = '${e['period'] ?? ''}';
+    final month = period.length >= 7 ? period.substring(0, 7) : '';
+    // the payout's own note, unless it only repeats the kind and the month («مرتب 2026-12»)
+    final note = '${e['label'] ?? ''}'.trim();
+    final extra = note.isEmpty || note == '$kind $month' || (month.isNotEmpty && note.contains(month) && note.contains(kind)) ? '' : ' — $note';
     return {
       'voucherTitle': 'إيصال صرف $kind', 'refNo': e['refNo'], 'occurredAt': e['at'], 'amount': amount.abs(),
       'rows': [
         ['صرفنا للسيد / ة', '${e['toName'] ?? ''}'],
         ['__amount', ''],
-        ['وذلك عن', '$kind${period.length >= 7 ? ' — شهر ${period.substring(0, 7)}' : ''}${'${e['label'] ?? ''}'.trim().isEmpty ? '' : ' — ${e['label']}'}'],
+        ['وذلك عن', '$kind${month.isNotEmpty ? ' — شهر $month' : ''}$extra'],
         ['طريقة الصرف', 'نقداً — من خزنة المحاسب'],
       ],
       'signers': ['المستلم', 'المحاسب', 'المدير'],
@@ -109,7 +113,7 @@ class PaymentVoucher {
             pw.Text('الاسم / التوقيع', textDirection: pw.TextDirection.rtl, style: pw.TextStyle(font: regular, fontSize: 10, color: PdfColors.grey700)),
           ]),
         );
-    pw.Widget voucher() => pw.Container(
+    pw.Widget voucher(String copy) => pw.Container(
           padding: const pw.EdgeInsets.all(18),
           decoration: pw.BoxDecoration(border: pw.Border.all(width: 1.2)),
           child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: [
@@ -128,6 +132,7 @@ class PaymentVoucher {
             pw.SizedBox(height: 10),
             pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [
               pw.Text('رقم: ${x['refNo'] ?? ''}', textDirection: pw.TextDirection.rtl, style: t),
+              pw.Text(copy, textDirection: pw.TextDirection.rtl, style: pw.TextStyle(font: bold, fontSize: 11, color: PdfColors.grey700)),
               pw.Text('التاريخ: $day', textDirection: pw.TextDirection.rtl, style: t),
             ]),
             pw.SizedBox(height: 8),
@@ -150,13 +155,24 @@ class PaymentVoucher {
         );
 
     final doc = pw.Document(title: '$title ${x['refNo'] ?? ''}', author: companyName);
+    const page = PdfPageFormat.a4;
+    const margin = pw.EdgeInsets.fromLTRB(30, 24, 30, 24);
+    // each copy takes half of the A4 page and is shrunk to fit it when its text is long (notes, long names): the two
+    // copies ALWAYS stay on one page
+    pw.Widget half(String copy) => pw.Expanded(
+          child: pw.FittedBox(
+            fit: pw.BoxFit.scaleDown,
+            alignment: pw.Alignment.topCenter,
+            child: pw.SizedBox(width: page.width - margin.horizontal, child: voucher(copy)),
+          ),
+        );
     doc.addPage(pw.Page(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.fromLTRB(36, 30, 36, 30),
+      pageFormat: page,
+      margin: margin,
       textDirection: pw.TextDirection.rtl,
       // two copies on one page: one for the beneficiary, one for the company
       build: (_) => pw.Column(children: [
-        voucher(),
+        half('نسخة المستلم'),
         pw.Padding(
           padding: const pw.EdgeInsets.symmetric(vertical: 14),
           child: pw.Row(children: [
@@ -166,7 +182,7 @@ class PaymentVoucher {
             pw.Expanded(child: pw.Divider(borderStyle: pw.BorderStyle.dashed)),
           ]),
         ),
-        voucher(),
+        half('نسخة الشركة'),
       ]),
     ));
     return doc.save();
