@@ -11,7 +11,7 @@ import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { officeWifiPresence } from '../lib/office-wifi.ts';
+import { markFarSeen, officeWifiPresence, trustedBssids, wifiConflict, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -334,6 +334,20 @@ export async function autoCheckOut(q: Q, x: { employeeId: string; attendanceId: 
   return at;
 }
 
+/**
+ * The state of one phone as the follow-up sees it now (2026-12-03), for the app and the review:
+ * inside_confirmed (the office Wi-Fi, or a precise reading, says in) · inside_probable (confirmed in before, this reading
+ * says nothing) · exit_suspected (an outside reading not confirmed yet) · outside_confirmed · location_uncertain (no
+ * confirmed place). A missing / stale Wi-Fi scan is never an exit by itself.
+ */
+export function presenceOf(state: boolean | null, evidence: Evidence, pendingOut: boolean, wifi: string):
+  'inside_confirmed' | 'inside_probable' | 'exit_suspected' | 'outside_confirmed' | 'location_uncertain' {
+  if (state === false) return 'outside_confirmed';
+  if (pendingOut) return 'exit_suspected';
+  if (state === true) return evidence === 'inside' || wifi === 'connected' || wifi === 'strong' ? 'inside_confirmed' : 'inside_probable';
+  return 'location_uncertain';
+}
+
 export const trackingModule: Module = (r, { db, clock }) => {
   /** The app reports its position while the employee is checked in (Android keeps doing it in the background). */
   r.post('/tracking/ping', async (req) => {
@@ -399,6 +413,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const onPhone = (dv?.phones ?? 0) > 1 && deviceLabel ? ` (من جهاز: ${deviceLabel})` : '';
     let departure = false; // this ping opened a new «left the office» event (its record already says localAlarm)
     let inside: boolean | null = null, evidence: Evidence = null, evidenceWhy: string | null = null, recheckSeconds: number | null = null;
+    let wifiNow: string = 'unavailable', pendingOut = false;
     // 104: after the shift (automatic check-out on) the follow-up only waits for him to leave: that records his check-out
     const afterShift = elig.afterShift === true;
     let autoOut: Date | null = null;
@@ -432,11 +447,24 @@ export const trackingModule: Module = (r, { db, clock }) => {
       // the office Wi-Fi (connected, or heard in the phone's scan): loud = in the office whatever the GPS says indoors;
       // faint = near it, so only a strong GPS reading counts as outside; not heard = the GPS decides (a fake location
       // still is an exit)
-      const wifi = mocked ? null : await officeWifiPresence(q, b.wifiBssid, b.wifiSeen);
+      const wp = mocked ? null : await officeWifiPresence(q, b.wifiBssid, b.wifiSeen, now);
+      let wifi = wp?.state ?? null;
+      // 2026-12-03: the Wi-Fi and a precise GPS disagree by hundreds of metres — a fixed office router is not heard that
+      // far: the Wi-Fi is not believed for this reading (the GPS decides) and the access point is remembered as heard far
+      // away; twice on separate occasions = it travels (a phone hotspot) and stops counting as the office
+      let conflict = false;
+      if (wp && wifiConflict(acc, distAll)) {
+        conflict = true;
+        const became = await markFarSeen(q, wp.aps, now);
+        if (became.length) await audit(q, null, 'office_wifi.moving', 'employee', a.id, undefined, { bssids: became, acc, distanceM: Math.round(distAll!) });
+        wifi = null;
+      }
+      wifiNow = conflict ? 'conflict' : wifiSide(wp, b.wifiScan);
       const viaWifi = wifi === 'connected' || wifi === 'strong';
       let ev = mocked ? { evidence: 'outside' as Evidence, why: 'mocked' as string | null }
         : viaWifi ? { evidence: 'inside' as Evidence, why: wifi === 'connected' ? 'office_wifi' : 'office_wifi_scan' }
         : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
+      if (conflict) ev = { evidence: ev.evidence, why: ev.why ? `wifi_conflict:${ev.why}` : 'wifi_conflict' };
       if (wifi === 'weak' && ev.evidence === 'outside' && !strongOutside(reading, distAll!, marginM)) ev = { evidence: null, why: 'office_wifi_near' };
       const dec = mocked
         ? { state: false, exitAt: wasInside === false ? null : now, returned: false, recheckSeconds: null }
@@ -444,6 +472,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
             pendingSince: hist?.pending_since ? new Date(hist.pending_since) : null,
             prevEvidence: hist?.prev_evidence === true ? 'inside' : hist?.prev_evidence === false ? 'outside' : null });
       recheckSeconds = dec.recheckSeconds;
+      pendingOut = ev.evidence === 'outside' && dec.state !== false && !dec.exitAt;
       inside = dec.state;
       evidence = ev.evidence;
       // the reading itself, for the review: what it was evidence of, and why not when it was not
@@ -544,6 +573,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
     if (autoOut) return ok({ tracking: false, reason: 'auto_checked_out', checkedOutAt: (autoOut as Date).toISOString(), inside: false, state: false, evidenceWhy });
     // `inside`: what this reading says (null = it proves nothing); `state`: the confirmed place of this phone
     return ok({ tracking: true, inside: evidence === null ? null : evidence === 'inside', state: inside, evidenceWhy,
+      // 2026-12-03: the follow-up's reading of this phone (Wi-Fi first, the GPS second) and what the Wi-Fi side knew
+      presence: presenceOf(inside, evidence, pendingOut, wifiNow), wifi: wifiNow,
       intervalMinutes: cfg.tracking_interval_minutes,
       // an outside reading not confirmed yet: send the next one soon (the exit is confirmed or dropped quickly)
       ...(recheckSeconds ? { recheckSeconds } : {}) });
@@ -564,7 +595,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
       awayMarginM: s.away_margin_m ?? 0, weakFixM: WEAK_GPS_M,
       // + the office Wi-Fi access points: connected to one of them = in the office (103)
       offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),
-        wifi: (l.wifi_networks ?? []).map((w) => w.bssid) })) });
+        wifi: trustedBssids(l.wifi_networks, clock()) })) });
   });
 
   /** In-shift follow-up board for HR / owner / sales managers (their team only). */

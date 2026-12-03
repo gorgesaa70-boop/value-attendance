@@ -260,7 +260,9 @@ class LocationFix {
           if (DateTime.now().toUtc().difference(s0.at).inSeconds <= 60) {
             final fix = fuse([s0])!;
             final j = judgeFix(fix, policy, stable: true);
-            final bad = j.state == FixState.mocked || j.state == FixState.suspicious;
+            // (a precise fix far from every office contradicts the Wi-Fi: it decides nothing then — the normal check below)
+            final bad = j.state == FixState.mocked || j.state == FixState.suspicious ||
+                gpsContradictsWifi(fix.lat, fix.lng, fix.accuracyM, policy.offices);
             final r = FixReport(state: bad ? j.state : FixState.wifi, fix: fix, samples: [s0], distanceM: j.distanceM,
                 confidence: bad ? j.confidence : 1, stable: true, precise: precise, took: DateTime.now().difference(started),
                 rounds: 1, policy: policy, wifiBssid: wifi0?.bssid, wifiSsid: wifi0?.ssid, wifiSeen: seen0,
@@ -334,7 +336,7 @@ class LocationFix {
     final wifi = await OfficeWifi.current();
     final seen = OfficeWifi.officeSightings(await OfficeWifi.nearby(), policy.offices);
     final presence = OfficeWifi.presence(wifi?.bssid, seen, policy.offices);
-    if (presence == WifiPresence.strong &&
+    if (presence == WifiPresence.strong && !gpsContradictsWifi(fix.lat, fix.lng, fix.accuracyM, policy.offices) &&
         const [FixState.weak, FixState.unstable, FixState.uncertain, FixState.outside].contains(j.state)) {
       j = (state: FixState.wifi, distanceM: j.distanceM, confidence: 1);
     }

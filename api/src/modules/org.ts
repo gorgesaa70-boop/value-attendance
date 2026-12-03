@@ -8,7 +8,7 @@ import { assertDelegable, assertNoLockout, assertNotOwnProfile } from '../auth/p
 import { isRegistered } from '../lib/permission-registry.ts';
 import { validateExitTiers } from '../lib/attendance-policy.ts';
 import { validatePolygon } from '../lib/geo.ts';
-import { validateWifi } from '../lib/office-wifi.ts';
+import { mergeWifi, type OfficeAp, validateWifi } from '../lib/office-wifi.ts';
 
 function dayDivisor(b: Record<string, unknown>) {
   if (b.dayDivisor === undefined) return undefined;
@@ -224,13 +224,14 @@ export const orgModule: Module = (r, { db }) => {
       }
     }
     // the office Wi-Fi (103): the access points that put a connected phone in this office — the same two roles
-    let wifi: { bssid: string; ssid: string | null }[] | null = null;
+    let wifi: OfficeAp[] | null = null;
     if (b.wifi !== undefined) {
       if (!('wifi_networks' in before)) throw new AppError('unprocessable', 'The office Wi-Fi needs migration 103', { reason: 'not_installed' });
       await requireOwnerOrAdminOfficer(db, a);
       const v = validateWifi(b.wifi);
       if (!v.ok) throw invalid(v.error, { field: 'wifi' });
-      wifi = v.list;
+      // what was learnt about each access point (heard far from the office) stays, unless the admin trusts it again
+      wifi = mergeWifi(before.wifi_networks, v.list);
     }
     let l = await one(db, `UPDATE work_locations SET name=$2, lat=$3, lng=$4, radius_m=$5, active=$6 WHERE id = $1 RETURNING *`, [
       before.id, str(b, 'name', { optional: true, min: 2, max: 80 }) ?? before.name,

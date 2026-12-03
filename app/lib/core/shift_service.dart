@@ -192,7 +192,8 @@ class _Worker {
       'platform': 'android', if (ver != null) 'app': ver,
       if (_wifi != null) 'wifiBssid': _wifi!.bssid,
       if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
-        'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()]};
+        'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()],
+      'wifiScan': scanSummary(_seen)};
     try {
       final r = await api.post('/tracking/ping', body);
       if (r['recheckSeconds'] is num) _recheckAt = DateTime.now().add(Duration(seconds: (r['recheckSeconds'] as num).toInt()));
@@ -271,7 +272,8 @@ class _Worker {
     final ev = OfficeWifi.withWifi(
         exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now),
         OfficeWifi.presence(_wifi?.bssid, _seen, offices),
-        mocked: pos.isMocked, strongGpsOutside: strong);
+        mocked: pos.isMocked, strongGpsOutside: strong,
+        gpsConflict: gpsContradictsWifi(pos.latitude, pos.longitude, pos.accuracy, offices));
     if (ev != Evidence.none) {
       await p.setDouble('bg_trusted_lat', pos.latitude);
       await p.setDouble('bg_trusted_lng', pos.longitude);

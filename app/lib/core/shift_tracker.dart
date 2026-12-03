@@ -73,7 +73,8 @@ class ShiftTracker {
     final ev = OfficeWifi.withWifi(
         exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now),
         OfficeWifi.presence(_wifi?.bssid, _seen, _offices),
-        mocked: pos.isMocked, strongGpsOutside: strong);
+        mocked: pos.isMocked, strongGpsOutside: strong,
+        gpsConflict: gpsContradictsWifi(pos.latitude, pos.longitude, pos.accuracy, _offices));
     if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
     final c = confirmExit(ev, now, _pendingOut, strong: strong);
     _pendingOut = c.pendingSince;
@@ -223,7 +224,8 @@ class ShiftTracker {
             'platform': 'android', if (ver != null) 'app': ver,
             if (_wifi != null) 'wifiBssid': _wifi!.bssid,
             if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
-              'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()]}, label: 'موقع');
+              'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()],
+            'wifiScan': scanSummary(_seen)}, label: 'موقع');
       // following was turned off for this employee (or the company): stop
       if (r != null && r['tracking'] == false) {
         final p = await SharedPreferences.getInstance();
