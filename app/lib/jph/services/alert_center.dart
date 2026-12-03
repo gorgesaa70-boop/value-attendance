@@ -255,6 +255,7 @@ class AlertCenter with WidgetsBindingObserver {
     // «Valunivo Call»: rung while the app is open → its call screen now; rung before (opened the app / screen locked) → on start
     RingAlert.onCall = (kind) => IncomingCall.show(nav, kind);
     Future.delayed(const Duration(milliseconds: 600), () => IncomingCall.check(nav));
+    RingAlert.silence(); // opened the app: nothing keeps ringing in the background
     Future.delayed(const Duration(seconds: 3), poll);
     // a payment waiting for my disbursement code (opened from its push, or waiting since before): its code now
     Future.delayed(const Duration(seconds: 2), () => PaymentCode.check(nav));
@@ -264,6 +265,9 @@ class AlertCenter with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground) {
+      // opened: the alerts ringing in the background stop now (2026-12-03 — they kept ringing after the request was answered)
+      RingAlert.silence();
+      stopRinging();
       // brought up by a ringing «Valunivo Call» (over the lock screen): its call screen
       final nav = _nav;
       if (nav != null) IncomingCall.check(nav);

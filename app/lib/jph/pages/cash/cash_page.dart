@@ -15,6 +15,7 @@ import '../../widgets/jph_form_ui.dart';
 import '../../forms/payment_voucher_pdf.dart';
 import 'cash_overview.dart';
 import 'expense_classes.dart';
+import 'payout_tabs.dart' show pickSignedReceipt;
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
@@ -953,8 +954,16 @@ class _ExpensesTabState extends State<_ExpensesTab> {
   }
 
   Future<void> _add() async {
+    // 2026-12-03 (owner): money to a marketing company goes against its signed voucher's photo (no code any more)
+    final toCompany = _mk != null && _category.text.trim() == 'شركة تسويق';
+    String? receipt;
+    if (toCompany) {
+      receipt = await pickSignedReceipt(context);
+      if (receipt == null || !mounted) return;
+    }
     setState(() => _saving = true);
     final r = await _post('/cash/expenses', {
+      if (receipt != null) 'attachment': receipt,
       'cashbox': _box, 'amount': num.tryParse(_amount.text.trim()), 'category': _category.text.trim(), 'reason': _reason.text.trim(),
       'beneficiary': _beneficiary.text.trim(), 'notes': _notes.text.trim(), 'clientRef': _ref, 'paymentMethod': _method,
       if (_mk != null && _category.text.trim() == 'شركة تسويق') 'marketingCompanyId': _mk!['id'],

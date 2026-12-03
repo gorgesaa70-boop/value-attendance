@@ -75,7 +75,8 @@ test('a marketing project: reservation → contract, a marketing company takes i
 
   // the fixed company's monthly fee is an office expense paid from the bank
   const fee = await h.call(c.t.owner, 'POST', '/cash/expenses', { cashbox: 'office', amount: 15000, category: 'شركة تسويق', reason: 'رسوم نوفمبر',
-    beneficiary: 'شركة الراتب', paymentMethod: 'bank', marketingCompanyId: fixed.body.company.id });
+    beneficiary: 'شركة الراتب', paymentMethod: 'bank', marketingCompanyId: fixed.body.company.id,
+    attachment: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(400, 3)]).toString('base64') });
   assert.equal(fee.status, 201, JSON.stringify(fee.body));
   assert.equal(fee.body.expense.paymentMethod, 'bank');
 
