@@ -39,7 +39,12 @@ bool gpsContradictsWifi(double lat, double lng, double? accuracyM, List<Map<Stri
 
 /// How many access points a fresh scan heard (any network — only the count is sent, never the neighbours' names /
 /// addresses): lets the server tell «the office is not heard» from «no scan» (Wi-Fi off / throttled).
-Map<String, dynamic> scanSummary(List<WifiSighting> seen) => {'fresh': seen.where((s) => s.ageSec <= maxScanAgeSec).length};
+Map<String, dynamic> scanSummary(List<WifiSighting> seen) {
+  final fresh = seen.where((s) => s.ageSec <= maxScanAgeSec).toList();
+  // + the age of the newest reading the phone had at all (how fresh the scan was) — a number, never a network
+  final newest = seen.isEmpty ? null : seen.map((s) => s.ageSec).reduce((a, b) => a < b ? a : b);
+  return {'fresh': fresh.length, if (newest != null) 'ageSec': newest};
+}
 
 /// The Wi-Fi this phone is connected to / hears (Android): the access point's address (BSSID) and the network name.
 /// Null / empty on web / desktop / iPhone, without the location permission, or with the location turned off. Used

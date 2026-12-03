@@ -66,7 +66,7 @@ test('the rules on their own', () => {
 
 test('in the office: the router heard loudly → inside_confirmed; nothing heard and no scan → still inside, never an exit', async () => {
   at('2026-03-10T08:10:00Z');
-  const r = await ping({ lat: OFFICE.lat + 0.0025, lng: OFFICE.lng, accuracyM: 150, wifiSeen: loud(ROUTER), wifiScan: { fresh: 9 } });
+  const r = await ping({ lat: OFFICE.lat + 0.0025, lng: OFFICE.lng, accuracyM: 150, wifiSeen: loud(ROUTER), wifiScan: { fresh: 9, ageSec: 6 } });
   assert.deepEqual([r.inside, r.state, r.presence, r.wifi], [true, true, 'inside_confirmed', 'strong']);
   at('2026-03-10T08:15:00Z');
   const n = await ping({ lat: OFFICE.lat + 0.0025, lng: OFFICE.lng, accuracyM: 150 });
@@ -101,6 +101,21 @@ test('the hotspot heard 1.9 km away with a precise fix: the Wi-Fi is not believe
   at('2026-03-10T10:50:00Z');
   const back = await ping({ lat: OFFICE.lat + 0.0025, lng: OFFICE.lng, accuracyM: 150, wifiSeen: loud(ROUTER), wifiScan: { fresh: 9 } });
   assert.deepEqual([back.inside, back.evidenceWhy], [true, 'office_wifi_scan']);
+});
+
+test('106: each reading keeps its diagnosis — source, reason, Wi-Fi side, office signal, scan age and size; never a neighbour', async () => {
+  const rows = (await h.db.query(`SELECT to_jsonb(t) AS r FROM tracking_pings t WHERE employee_id = $1 ORDER BY at`, [c.ids.e1])).rows.map((x) => x.r);
+  const first = rows[0];
+  assert.deepEqual([first.evidence_source, first.wifi_side, first.wifi_best_rssi, first.wifi_scan_age_s, first.wifi_heard, first.presence],
+    ['wifi_scan', 'strong', -55, 6, 9, 'inside_confirmed']);
+  const conflict = rows.find((r) => r.wifi_side === 'conflict');
+  assert.ok(conflict, 'the conflict is on the record');
+  assert.equal(conflict.evidence_source, 'gps');
+  assert.match(conflict.evidence_why, /^wifi_conflict/);
+  const noScan = rows.find((r) => r.wifi_side === 'unavailable');
+  assert.deepEqual([noScan.wifi_heard, noScan.wifi_best_rssi, noScan.presence], [null, null, 'inside_probable']);
+  assert.ok(!JSON.stringify(rows).includes('11:22:33'), 'no neighbour network');
+  for (const r of rows) for (const v of Object.values(r)) if (typeof v === 'string') assert.ok(!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(v), 'no BSSID stored on a reading');
 });
 
 test('saving the office keeps the hotspot flagged; «trust it» clears it', async () => {

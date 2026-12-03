@@ -67,6 +67,7 @@ void main() {
 
   test('the scan summary sends a count only (fresh readings), never the neighbours\' networks', () {
     final s = scanSummary(const [WifiSighting('11:22:33:44:55:66', 'Cafe', -40, 5), WifiSighting(ap, 'Office', -70, maxScanAgeSec + 5)]);
-    expect(s, {'fresh': 1});
+    expect(s, {'fresh': 1, 'ageSec': 5});
+    expect(scanSummary(const []), {'fresh': 0}, reason: 'no scan: no age');
   });
 }

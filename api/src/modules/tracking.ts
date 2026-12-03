@@ -11,7 +11,7 @@ import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { markFarSeen, officeWifiPresence, trustedBssids, wifiConflict, wifiSide } from '../lib/office-wifi.ts';
+import { markFarSeen, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiConflict, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -334,6 +334,15 @@ export async function autoCheckOut(q: Q, x: { employeeId: string; attendanceId: 
   return at;
 }
 
+/** 106 installed (the reading's diagnosis columns) — checked once per process, then cached */
+let diagCache: boolean | null = null;
+async function pingDiagnosisInstalled(q: Q): Promise<boolean> {
+  if (diagCache === true) return true;
+  const r = await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tracking_pings' AND column_name = 'presence'`);
+  diagCache = !!r;
+  return diagCache;
+}
+
 /**
  * The state of one phone as the follow-up sees it now (2026-12-03), for the app and the review:
  * inside_confirmed (the office Wi-Fi, or a precise reading, says in) · inside_probable (confirmed in before, this reading
@@ -413,10 +422,11 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const onPhone = (dv?.phones ?? 0) > 1 && deviceLabel ? ` (من جهاز: ${deviceLabel})` : '';
     let departure = false; // this ping opened a new «left the office» event (its record already says localAlarm)
     let inside: boolean | null = null, evidence: Evidence = null, evidenceWhy: string | null = null, recheckSeconds: number | null = null;
-    let wifiNow: string = 'unavailable', pendingOut = false;
+    let wifiNow: string = 'unavailable', pendingOut = false, source: string = 'none';
     // 104: after the shift (automatic check-out on) the follow-up only waits for him to leave: that records his check-out
     const afterShift = elig.afterShift === true;
     let autoOut: Date | null = null;
+    const diag = await pingDiagnosisInstalled(db);
     await db.tx(async (q) => {
       const prev = await one(q, `SELECT * FROM tracking_state WHERE employee_id = $1 AND device_key = $2 FOR UPDATE`, [a.id, deviceKey]);
       if (offline && prev && new Date(prev.last_ping_at) > now) {
@@ -465,6 +475,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
         : viaWifi ? { evidence: 'inside' as Evidence, why: wifi === 'connected' ? 'office_wifi' : 'office_wifi_scan' }
         : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
       if (conflict) ev = { evidence: ev.evidence, why: ev.why ? `wifi_conflict:${ev.why}` : 'wifi_conflict' };
+      // 106 — what decided this reading
+      source = mocked ? 'mocked' : viaWifi ? (wifi === 'connected' ? 'wifi_connected' : 'wifi_scan') : ev.evidence ? 'gps' : 'none';
       if (wifi === 'weak' && ev.evidence === 'outside' && !strongOutside(reading, distAll!, marginM)) ev = { evidence: null, why: 'office_wifi_near' };
       const dec = mocked
         ? { state: false, exitAt: wasInside === false ? null : now, returned: false, recheckSeconds: null }
@@ -563,7 +575,16 @@ export const trackingModule: Module = (r, { db, clock }) => {
           inside = COALESCE(EXCLUDED.inside, tracking_state.inside), distance_m = EXCLUDED.distance_m,
           away_since = EXCLUDED.away_since, away_minutes = EXCLUDED.away_minutes`,
         [a.id, l.date, now, lat, lng, acc, inside ?? (sameDay ? prev.inside : null), outside === null ? null : Math.max(0, Math.round(outside)), awaySince, awayMinutes, deviceKey, deviceLabel]);
-      await q.query(`INSERT INTO tracking_pings (employee_id, at, lat, lng, accuracy_m, inside, offline, device_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [a.id, now, lat, lng, acc, evidence === null ? null : evidence === 'inside', offline, deviceKey]);
+      // 106 — the reading's diagnosis (office access points' signal and the scan's age / size only: no neighbour network)
+      const officeSeen = parseSeen(b.wifiSeen).filter((x) => x.ageS <= WIFI_MAX_AGE_S);
+      const scan = (b.wifiScan ?? {}) as Record<string, unknown>;
+      const heardN = typeof scan.fresh === 'number' && Number.isFinite(scan.fresh) ? Math.max(0, Math.min(32767, Math.round(scan.fresh))) : null;
+      const ages = [...officeSeen.map((x) => x.ageS), ...(typeof scan.ageSec === 'number' && Number.isFinite(scan.ageSec) && scan.ageSec >= 0 ? [scan.ageSec] : [])];
+      await q.query(`INSERT INTO tracking_pings (employee_id, at, lat, lng, accuracy_m, inside, offline, device_key${diag ? ', evidence_source, evidence_why, wifi_side, wifi_best_rssi, wifi_scan_age_s, wifi_heard, presence' : ''})
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8${diag ? ',$9,$10,$11,$12,$13,$14,$15' : ''})`,
+        [a.id, now, lat, lng, acc, evidence === null ? null : evidence === 'inside', offline, deviceKey,
+          ...(diag ? [source, evidenceWhy, wifiNow, officeSeen.length ? Math.max(...officeSeen.map((x) => x.rssi)) : null,
+            ages.length ? Math.round(Math.min(...ages)) : null, heardN, presenceOf(inside, evidence, pendingOut, wifiNow)] : [])]);
       await q.query(`DELETE FROM tracking_pings WHERE at < $1::timestamptz - interval '14 days'`, [now]);
     });
     // a ring the phone did by itself that did not open a new event here (e.g. the server already knew him outside)
