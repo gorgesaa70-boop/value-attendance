@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jph_real_estate_hr/core/location_fix.dart';
+import 'package:jph_real_estate_hr/core/office_wifi.dart';
 
 void main() {
   final t0 = DateTime.utc(2026, 11, 30, 8);
@@ -72,5 +73,33 @@ void main() {
     expect(b['fixStable'], isTrue);
     expect(b['approximate'], isTrue);
     expect(b['fixAt'], f.fixAt.toIso8601String());
+  });
+
+  test('2026-12-05: a report reused after a long selfie step sends its scan / GPS-provider fix ages grown with it', () {
+    final f = fuse([s(30, 31, 9, 0), s(30.00001, 31, 8, 1), s(30.00002, 31, 7, 2)])!;
+    final r = FixReport(state: FixState.wifi, fix: f, samples: const [], distanceM: 1800, confidence: 1, stable: true,
+        precise: true, took: Duration.zero, rounds: 1, policy: const FixPolicy(),
+        wifiSeen: const [WifiSighting('a4:2b:b0:11:22:33', 'OFFICE NET', -60, 5)],
+        wifiScan: {'status': 'ok', 'fresh': 6, 'ageSec': 5}, gnss: const GnssFix(30, 31, 8, 3));
+    final now = r.finishedAt;
+    // sent at once: unchanged; the network name is never sent
+    expect(r.body(now: now)['wifiSeen'], [{'bssid': 'a4:2b:b0:11:22:33', 'rssi': -60, 'ageSec': 5}]);
+    expect(r.body(now: now)['gnss']['ageSec'], 3);
+    // 50 s later: everything 50 s older, the scan still usable
+    final b50 = r.body(now: now.add(const Duration(seconds: 50)));
+    expect(b50['wifiSeen'][0]['ageSec'], 55);
+    expect(b50['wifiScan'], {'status': 'ok', 'fresh': 6, 'ageSec': 55});
+    expect(b50['gnss']['ageSec'], 53);
+    // 200 s later: the scan went stale (never sent as fresh); the server then ignores the fix (> 60 s) too
+    final b200 = r.body(now: now.add(const Duration(seconds: 200)));
+    expect(b200['wifiScan'], {'status': 'stale', 'fresh': 0, 'ageSec': 205});
+    expect(b200['wifiSeen'][0]['ageSec'], 205);
+    expect(b200['gnss']['ageSec'], 203);
+  });
+
+  test('reagedScan: a failed / off scan stays what it was', () {
+    expect(reagedScan({'status': 'wifi_off', 'fresh': 0}, 300), {'status': 'wifi_off', 'fresh': 0});
+    expect(reagedScan({'status': 'failed', 'fresh': 0, 'ageSec': 10}, 300), {'status': 'failed', 'fresh': 0, 'ageSec': 310});
+    expect(reagedScan({'status': 'ok', 'fresh': 2, 'ageSec': 10}, 0), {'status': 'ok', 'fresh': 2, 'ageSec': 10});
   });
 }

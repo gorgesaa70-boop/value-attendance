@@ -21,7 +21,7 @@ before(async () => {
   h = await harness('2026-03-11T07:00:00Z'); c = await cast(h);
   office = (await h.db.query(`INSERT INTO work_locations (name, lat, lng, radius_m) VALUES ('المكتب', $1, $2, 30) RETURNING id`, [OFFICE.lat, OFFICE.lng])).rows[0].id;
   await h.call(c.t.owner, 'PATCH', '/settings', { trackingEnabled: true, trackingStaleMinutes: 0, awayMarginM: 50, checkinReminderMinutes: 0 });
-  assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP, ssid: 'VALUE GROUP' }] })).status, 200);
+  assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP, ssid: 'OFFICE NET' }] })).status, 200);
   await h.db.query(`UPDATE company_settings SET gps_required = true`);
   await h.db.query(readFileSync(new URL('../../db/proposed/099_gps_location_policy.sql', import.meta.url), 'utf8'));
   await regrantAppRole(h);

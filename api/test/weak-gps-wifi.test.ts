@@ -17,7 +17,7 @@ before(async () => {
   h = await harness('2026-03-11T07:30:00Z'); c = await cast(h);
   office = (await h.db.query(`INSERT INTO work_locations (name, lat, lng, radius_m) VALUES ('المكتب', $1, $2, 30) RETURNING id`, [OFFICE.lat, OFFICE.lng])).rows[0].id;
   await h.call(c.t.owner, 'PATCH', '/settings', { trackingEnabled: true, trackingStaleMinutes: 20, awayMarginM: 50, checkinReminderMinutes: 0 });
-  assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP, ssid: 'VALUE GROUP' }] })).status, 200);
+  assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP, ssid: 'OFFICE NET' }] })).status, 200);
   at('2026-03-11T08:05:00Z');
   for (const t of [c.t.e1, c.t.e2]) assert.equal((await h.call(t, 'POST', '/attendance/check-in', {})).status, 201);
 });

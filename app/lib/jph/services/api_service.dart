@@ -1107,7 +1107,7 @@ class JphRouter {
   }
 
   /// the office Wi-Fi evidence for a punch: connected access point, the office access points heard in a fresh scan
-  /// (never the neighbours'), what happened to the scan, and the latest satellite fix
+  /// (never the neighbours'), what happened to the scan, and the latest GPS-provider fix
   static Future<Map<String, dynamic>> _wifiEvidence(List<Map<String, dynamic>> offices) async {
     try {
       final wifi = await OfficeWifi.current();

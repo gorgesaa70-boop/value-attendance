@@ -15,7 +15,7 @@
  * Before 099 is installed every column read here is missing: the policy falls back to today's values and the punch
  * works exactly as before (the evidence row simply has no location_check).
  */
-import { gnssFixOf, markFarSeen, officeByWifiEvidence, officeWifiPresence, parseSeen, scanReportOf, WIFI_MAX_AGE_S, wifiDisagreement } from '../lib/office-wifi.ts';
+import { attendanceState, type AttendanceState, gnssFixOf, markFarSeen, officeByWifiEvidence, officeWifiPresence, parseSeen, scanReportOf, WIFI_MAX_AGE_S, wifiDisagreement } from '../lib/office-wifi.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, invalid, type ErrorCode } from '../http/errors.ts';
 import { num } from '../http/validate.ts';
@@ -156,7 +156,9 @@ export interface LocationCheck {
   /** 2026-12-05 — what the Wi-Fi side knew at this attempt (office access points' signal and counts only: never a
    *  neighbour network) and which evidence decided */
   wifi?: PunchWifiDiagnosis;
-  decision?: { source: 'wifi_connected' | 'wifi_scan' | 'gps' | 'not_checked'; reason: string };
+  decision?: { source: 'wifi_connected' | 'wifi_scan' | 'gps' | 'not_checked'; reason: string;
+    /** 2026-12-05 — the Wi-Fi-first reading of the evidence (attendanceState): a label for review, it decides nothing */
+    state?: AttendanceState; qualifiers?: AttendanceState[] };
   policy: { maxAccuracyM: number; boundaryToleranceM: number; maxAgeSeconds: number; maxClockSkewSeconds: number; maxNetworkDelaySeconds: number; requireFixTime: boolean };
 }
 
@@ -166,9 +168,11 @@ export interface PunchWifiDiagnosis {
   scan: string; scanAgeS: number | null; heard: number | null;
   /** a registered (trusted) office access point heard in a fresh scan, its loudest signal, connected to one */
   officeDetected: boolean; bestRssi: number | null; connected: boolean;
+  /** how many registered office access points the fresh scan heard (mesh nodes / bands count separately) */
+  officeAps: number;
   /** what counted at this punch: connected / scan (loud) / null */
   via: 'connected' | 'scan' | null;
-  /** 'gnss' = a fresh satellite fix far away contradicted the Wi-Fi; 'fused_unverified' = only the phone's fused
+  /** 'gnss' = a fresh GPS-provider fix far away contradicted the Wi-Fi; 'fused_unverified' = only the phone's fused
    *  (Wi-Fi-derived indoors) location disagreed — recorded, the Wi-Fi decided; 'none' */
   conflict: 'gnss' | 'fused_unverified' | 'none';
   gnss: { accuracyM: number; distanceM: number | null; ageS: number } | null;
@@ -293,7 +297,7 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   // rule): recorded on the evidence; at a punch it stands in for a GPS fix that is too weak / on the edge / bounced
   // outside indoors — never for a fake, stale, approximate or suspicious one
   const heard = await officeByWifiEvidence(q, body.wifiBssid, body.wifiSeen, opts.now);
-  // 2026-12-03 / 12-05: only an independent satellite fix far from every office contradicts the Wi-Fi (an office access
+  // 2026-12-03 / 12-05: only an independent GPS-provider fix far from every office contradicts the Wi-Fi (an office access
   // point that travels): the Wi-Fi covers nothing then, and the access point is remembered as heard far away. The fused
   // location the phone reports indoors is computed FROM the Wi-Fi (production 12-05: the office routers are placed 1.9 km
   // away by the network location) — its disagreement is recorded for review, never a reason to drop the Wi-Fi.
@@ -304,7 +308,8 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   const disagreement = heard ? wifiDisagreement(gnss ? { acc: gnss.acc, distanceM: gnssFar } : null,
     { acc, distanceM: reading && Number.isFinite(reading.lat) && Number.isFinite(reading.lng) ? farFrom(reading.lat, reading.lng) : null }) : 'none';
   const conflict = disagreement === 'gnss';
-  if (conflict) await markFarSeen(q, [heard!.bssid], opts.now);
+  // remembered with WHO heard it (hashed): one employee alone never untrusts an office access point (FAR_OBSERVERS)
+  if (conflict) await markFarSeen(q, [heard!.bssid], opts.now, opts.employeeId ?? 'unknown');
   const wifiOffice = conflict ? null : heard;
   // the diagnosis of the Wi-Fi side (office access points only)
   const scan = scanReportOf(body.wifiScan);
@@ -312,14 +317,29 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
   const officeRssi = presence ? parseSeen(body.wifiSeen).filter((x) => x.ageS <= WIFI_MAX_AGE_S && presence.aps.includes(x.bssid)).map((x) => x.rssi) : [];
   const wifiDiag: PunchWifiDiagnosis = {
     scan: scan.status, scanAgeS: scan.ageS, heard: scan.heard,
-    officeDetected: officeRssi.length > 0,
+    officeDetected: officeRssi.length > 0, officeAps: presence?.heard ?? officeRssi.length,
     bestRssi: officeRssi.length ? Math.max(...officeRssi) : null, connected: presence?.state === 'connected',
     via: wifiOffice?.via ?? null, conflict: disagreement,
     gnss: gnss ? { accuracyM: Math.round(gnss.acc * 10) / 10, distanceM: gnssFar === null ? null : Math.round(gnssFar), ageS: Math.round(gnss.ageS) } : null,
   };
   // which evidence decided: the office Wi-Fi first (connected / heard loudly, not contradicted), else the GPS
+  const stateOf = (c: LocationCheck) => attendanceState({
+    mocked: c.mock === 'mocked', conflict: disagreement,
+    wifi: conflict ? null : presence?.state ?? null, scan: scan.status,
+    gnss: gnss ? { acc: gnss.acc, distanceM: gnssFar } : null,
+    gps: c.strict === 'inside' || c.strict === 'outside' ? c.strict : c.decidedBy === 'not_checked' && !reading ? null : 'uncertain',
+  });
   const decision = (c: LocationCheck, refused: AppError | null, wifiCovered: boolean): LocationCheck['decision'] => {
+    const d = decisionSource(c, refused, wifiCovered);
+    const st = stateOf(c);
+    return d && { ...d, state: st.state, qualifiers: st.qualifiers };
+  };
+  const decisionSource = (c: LocationCheck, refused: AppError | null, wifiCovered: boolean): LocationCheck['decision'] => {
     if (refused) return { source: 'gps', reason: String((refused as AppError & { details?: { reason?: string } }).details?.reason ?? 'refused') };
+    // a check-out is never decided by the office (any place is accepted): the Wi-Fi is credited only where it stood in
+    // for a GPS too weak indoors (review 2026-12-05: it was labelled «wifi_scan» on every check-out in the office's Wi-Fi)
+    if (!opts.enforce && !wifiCovered) return c.decidedBy === 'not_checked' ? { source: 'not_checked', reason: 'not_checked' }
+      : { source: 'gps', reason: 'location_recorded' };
     if (wifiOffice) return { source: wifiOffice.via === 'connected' ? 'wifi_connected' : 'wifi_scan',
       reason: disagreement === 'fused_unverified' ? 'office_wifi_fused_location_disagrees' : wifiCovered ? 'office_wifi_gps_insufficient' : 'office_wifi_gps_agrees' };
     if (c.decidedBy === 'not_checked') return { source: 'not_checked', reason: 'not_checked' };

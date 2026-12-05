@@ -180,7 +180,7 @@ class FixReport {
   final WifiPresence wifiPresence;
 
   /// 2026-12-05: what happened to the scan (status, how many fresh readings, the newest age — no network), and the
-  /// phone's latest satellite-only fix (the only location that can contradict the office Wi-Fi)
+  /// phone's latest GPS-provider fix (the only location that can contradict the office Wi-Fi)
   final Map<String, dynamic>? wifiScan;
   final GnssFix? gnss;
   FixReport({this.wifiBssid, this.wifiSsid, this.wifiSeen = const [], this.wifiPresence = WifiPresence.absent, this.wifiScan, this.gnss, required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
@@ -189,9 +189,12 @@ class FixReport {
 
   /// the fields the server reads (api/src/modules/attendance-location.ts readingOf); locationSchema 3 = with the
   /// stability evidence
-  Map<String, dynamic> body() {
+  Map<String, dynamic> body({DateTime? now}) {
     final f = fix;
     if (f == null) return {};
+    // 2026-12-05: a report reused for the punch (after the selfie step) is older than when it was taken — the scan's
+    // and the GPS-provider fix's ages grow with it, so a reading that went stale is never sent as fresh
+    final late = math.max(0, (now ?? DateTime.now().toUtc()).difference(finishedAt).inSeconds);
     return {
       'lat': f.lat, 'lng': f.lng, 'accuracyM': double.parse(f.accuracyM.toStringAsFixed(1)),
       if (f.mocked) 'mocked': true,
@@ -202,9 +205,9 @@ class FixReport {
       if (!precise) 'approximate': true,
       if (f.frozen) 'fixFrozen': true,
       if (wifiBssid != null) 'wifiBssid': wifiBssid,
-      if (wifiSeen.isNotEmpty) 'wifiSeen': [for (final s in wifiSeen) s.toJson()],
-      if (wifiScan != null) 'wifiScan': wifiScan,
-      if (gnss != null) 'gnss': gnss!.toJson(),
+      if (wifiSeen.isNotEmpty) 'wifiSeen': [for (final s in wifiSeen) {...s.toJson(), 'ageSec': s.ageSec + late}],
+      if (wifiScan != null) 'wifiScan': reagedScan(wifiScan!, late),
+      if (gnss != null) 'gnss': {...gnss!.toJson(), 'ageSec': gnss!.ageSec + late},
     };
   }
 
@@ -268,7 +271,7 @@ class LocationFix {
           if (DateTime.now().toUtc().difference(s0.at).inSeconds <= 60) {
             final fix = fuse([s0])!;
             final j = judgeFix(fix, policy, stable: true);
-            // (a precise SATELLITE fix far from every office contradicts the Wi-Fi: it decides nothing then — the normal
+            // (a precise GPS-provider fix far from every office contradicts the Wi-Fi: it decides nothing then — the normal
             // check below. 2026-12-05: never the fused fix, which indoors is computed from this very Wi-Fi)
             final gnss0 = await OfficeWifi.gnss();
             final bad = j.state == FixState.mocked || j.state == FixState.suspicious || gnssContradictsWifi(gnss0, policy.offices);

@@ -38,9 +38,12 @@ bool gpsContradictsWifi(double lat, double lng, double? accuracyM, List<Map<Stri
   return d >= wifiConflictFarM + accuracyM;
 }
 
-/// 2026-12-05: the phone's latest SATELLITE-only fix (Android GPS_PROVIDER), next to the fused location it sends. Indoors
-/// the fused location is computed from the Wi-Fi around (production 12-05: the office routers are placed 1.9 km away by
-/// it), so it can never contradict the office Wi-Fi — only this can (the server applies the same rule).
+/// 2026-12-05: the phone's latest GPS-provider fix (Android GPS_PROVIDER, mock fixes excluded), next to the fused location
+/// it sends. Indoors the fused location is computed from the Wi-Fi around (production 12-05: the office routers are
+/// placed 1.9 km away by it), so it can never contradict the office Wi-Fi — only a fresh, precise GPS-provider fix can
+/// (the server applies the same rule). NOTE: GPS_PROVIDER does not prove a satellite origin (no satellite count is
+/// read; some devices / assisted modes feed it): it is secondary evidence — enough to send a punch to review, never to
+/// confirm one on its own.
 class GnssFix {
   final double lat, lng, accuracyM;
   final int ageSec;
@@ -48,10 +51,10 @@ class GnssFix {
   Map<String, dynamic> toJson() => {'lat': lat, 'lng': lng, 'accuracyM': accuracyM, 'ageSec': ageSec};
 }
 
-/// a satellite fix older than this says nothing about where the phone is now (the server uses the same value)
+/// a GPS-provider fix older than this says nothing about where the phone is now (the server uses the same value)
 const int gnssMaxAgeSec = 60;
 
-/// the office Wi-Fi is contradicted only by a fresh, precise satellite fix far from every office (pure — unit tested)
+/// the office Wi-Fi is contradicted only by a fresh, precise GPS-provider fix far from every office (pure — unit tested)
 bool gnssContradictsWifi(GnssFix? g, List<Map<String, dynamic>> offices) =>
     g != null && g.ageSec <= gnssMaxAgeSec && gpsContradictsWifi(g.lat, g.lng, g.accuracyM, offices);
 
@@ -87,6 +90,19 @@ Map<String, dynamic> scanSummary(List<WifiSighting> seen, {ScanStatus? status}) 
   // + the age of the newest reading the phone had at all (how fresh the scan was) — a number, never a network
   final newest = seen.isEmpty ? null : seen.map((s) => s.ageSec).reduce((a, b) => a < b ? a : b);
   return {if (status != null) 'status': status.wire, 'fresh': fresh.length, if (newest != null) 'ageSec': newest};
+}
+
+/// [scanSummary] [late] seconds later (a report reused after the selfie): its newest reading aged with it — once that is
+/// past [maxScanAgeSec] nothing in it is fresh any more, so a usable scan becomes «stale» (pure — unit tested)
+Map<String, dynamic> reagedScan(Map<String, dynamic> scan, int late) {
+  final age = scan['ageSec'];
+  if (late <= 0 || age is! int) return scan;
+  final aged = age + late;
+  return {
+    ...scan, 'ageSec': aged,
+    if (aged > maxScanAgeSec) 'fresh': 0,
+    if (aged > maxScanAgeSec && scan['status'] == ScanStatus.ok.wire) 'status': ScanStatus.stale.wire,
+  };
 }
 
 /// The Wi-Fi this phone is connected to / hears (Android): the access point's address (BSSID) and the network name.
@@ -162,7 +178,7 @@ class OfficeWifi {
     return (status: status, seen: out ?? const <WifiSighting>[]);
   }
 
-  /// The phone's latest satellite-only fix while it is fresh enough to judge with, else null (Android only).
+  /// The phone's latest GPS-provider fix (not proven satellite) while it is fresh enough to judge with, else null (Android only).
   static Future<GnssFix?> gnss() async {
     if (!_android) return null;
     try {

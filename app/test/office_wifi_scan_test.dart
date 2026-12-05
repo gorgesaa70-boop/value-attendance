@@ -80,7 +80,7 @@ void main() {
     expect(gnssContradictsWifi(const GnssFix(30.0457, 31.4085, 120, 3), offices), false, reason: 'imprecise');
     expect(gnssContradictsWifi(const GnssFix(30.0287, 31.4085, 8, 3), offices), false, reason: 'the satellite puts him in the office');
     // the check-in decision the phone makes: loud office router + no satellite contradiction = inside (Wi-Fi first)
-    final presence = OfficeWifi.presence(null, const [WifiSighting(ap, 'VALUE GROUP', -59, 0)], offices);
+    final presence = OfficeWifi.presence(null, const [WifiSighting(ap, 'OFFICE NET', -59, 0)], offices);
     expect(presence, WifiPresence.strong);
     final gps = exitEvidence(phantom.lat, phantom.lng, 20, offices, marginM: 50);
     expect(gps, Evidence.outside, reason: 'the fused location alone says outside');

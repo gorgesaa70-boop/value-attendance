@@ -177,7 +177,7 @@ class _Worker {
     final scan = await OfficeWifi.scan();
     _seen = scan.seen;
     _scanStatus = scan.status;
-    // 2026-12-05: only a satellite fix can contradict the office Wi-Fi (the fused one indoors comes from the Wi-Fi)
+    // 2026-12-05: only a GPS-provider fix can contradict the office Wi-Fi (the fused one indoors comes from the Wi-Fi)
     _gnss = await OfficeWifi.gnss();
     final outside = await _checkOffice(p, pos);
     if (_done) return; // switched off for this employee: stopped, nothing sent

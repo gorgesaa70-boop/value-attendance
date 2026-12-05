@@ -77,7 +77,7 @@ test('[1] production replay: not connected, router heard loudly, fused location 
   const ev = await lastEvent(c.ids.e1);
   assert.equal(ev.state, 'accepted');
   const lc = ev.location_check;
-  assert.deepEqual(lc.decision, { source: 'wifi_scan', reason: 'office_wifi_fused_location_disagrees' });
+  assert.deepEqual(lc.decision, { source: 'wifi_scan', reason: 'office_wifi_fused_location_disagrees', state: 'INSIDE_PROBABLE', qualifiers: ['GNSS_UNAVAILABLE'] });
   assert.equal(lc.wifiVia, 'scan');
   assert.deepEqual([lc.wifi.scan, lc.wifi.scanAgeS, lc.wifi.heard, lc.wifi.officeDetected, lc.wifi.bestRssi, lc.wifi.connected, lc.wifi.conflict, lc.wifi.gnss],
     ['ok', 0, 7, true, -59, false, 'fused_unverified', null]);
@@ -100,7 +100,7 @@ test('[3] a fresh scan that does NOT hear the office + the phantom location → 
   assert.equal(reason(r), 'outside_office');
   const ev = await lastEvent(c.ids.e3);
   assert.deepEqual([ev.state, ev.refusal], ['refused', 'outside_office']);
-  assert.deepEqual(ev.location_check.decision, { source: 'gps', reason: 'outside_office' });
+  assert.deepEqual(ev.location_check.decision, { source: 'gps', reason: 'outside_office', state: 'OUTSIDE_CONFIRMED', qualifiers: ['GNSS_UNAVAILABLE'] });
   assert.deepEqual([ev.location_check.wifi.scan, ev.location_check.wifi.heard, ev.location_check.wifi.officeDetected], ['ok', 7, false]);
 });
 
@@ -108,14 +108,14 @@ test('[4] inaccurate GPS indoors (150 m) + the router heard loudly → checked i
   nextDay();
   const r = await h.call(c.t.e1, 'POST', '/attendance/check-in', body({ lat: OFFICE.lat + 0.0009, lng: OFFICE.lng }, 150, { ...seen(-66), ...scan('ok', 8, 1) }));
   assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.deepEqual((await lastEvent(c.ids.e1)).location_check.decision, { source: 'wifi_scan', reason: 'office_wifi_gps_insufficient' });
+  assert.deepEqual((await lastEvent(c.ids.e1)).location_check.decision, { source: 'wifi_scan', reason: 'office_wifi_gps_insufficient', state: 'INSIDE_CONFIRMED', qualifiers: ['GNSS_UNAVAILABLE'] });
 });
 
 test('[5] accurate GPS inside the office, no Wi-Fi evidence → checked in by the GPS', async () => {
   const r = await h.call(c.t.e2, 'POST', '/attendance/check-in', body(OFFICE, 6, scan('wifi_off', null, null)));
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const lc = (await lastEvent(c.ids.e2)).location_check;
-  assert.deepEqual(lc.decision, { source: 'gps', reason: 'gps_inside' });
+  assert.deepEqual(lc.decision, { source: 'gps', reason: 'gps_inside', state: 'INSIDE_PROBABLE', qualifiers: ['WIFI_UNAVAILABLE', 'GNSS_UNAVAILABLE'] });
   assert.equal(lc.wifi.scan, 'wifi_off');
 });
 
