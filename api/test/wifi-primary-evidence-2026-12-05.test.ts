@@ -194,7 +194,9 @@ test('[14] a cloned / travelling AP: one employee, many sightings → still trus
   assert.equal(audit.filter((x) => x.action === 'office_wifi.far_seen').length, 5);
   assert.deepEqual(audit.filter((x) => x.action === 'office_wifi.moving').map((x) => x.after.bssids), [[MESH]]);
   const seen = (await h.db.query(`SELECT w FROM work_locations, jsonb_array_elements(wifi_networks) w WHERE id = $1 AND w->>'bssid' = $2`, [office, MESH])).rows[0].w.farSeen;
-  assert.deepEqual(new Set(seen.map((x: any) => x.by)), new Set([observerTag(c.ids.e1), observerTag(c.ids.e2)]));
+  const key = String((await h.db.query(`SELECT media_secret FROM company_settings`)).rows[0].media_secret);
+  assert.deepEqual(new Set(seen.map((x: any) => x.by)), new Set([observerTag(c.ids.e1, key), observerTag(c.ids.e2, key)]));
+  assert.notEqual(observerTag(c.ids.e1, key), observerTag(c.ids.e1, 'another-key'), 'keyed: not recomputable from the id alone');
   assert.ok(!JSON.stringify(seen).includes(c.ids.e1), 'never the employee id itself');
   // the admin re-trusts it (audit trail kept)
   assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP1, ssid: 'OFFICE NET' }, { bssid: AP2, ssid: 'OFFICE NET' },

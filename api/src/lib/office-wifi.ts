@@ -4,7 +4,7 @@
  * used NEXT TO the location (never alone against a fake location: a mocked reading stays refused / an exit).
  */
 import { one, type Q } from '../db.ts';
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 /** Android's placeholder when the app may not read the Wi-Fi, and the all-zero / broadcast addresses: never a match */
@@ -139,8 +139,12 @@ export const movingAp = (ap: OfficeAp, now: Date = new Date()) => {
   const f = farHits(ap, now);
   return f.hits >= FAR_HITS && f.observers >= FAR_OBSERVERS;
 };
-/** the one-way tag of an observer kept in `farSeen` (not reversible to the employee without the id list) */
-export const observerTag = (employeeId: string) => createHash('sha256').update(`far-seen:${employeeId}`).digest('hex').slice(0, 12);
+/**
+ * The tag of an observer kept in `farSeen`: an HMAC keyed by the database's own secret (company_settings.media_secret,
+ * never sent to the app) — the office row is readable by every employee, and a plain hash of an id could be matched
+ * against the ids they know. Only distinctness matters: the tag is never turned back into a person.
+ */
+export const observerTag = (employeeId: string, key: string) => createHmac('sha256', `far-seen:${key}`).update(employeeId).digest('hex').slice(0, 12);
 /** a locally administered address (second bit of the first byte): phone hotspots, randomized / virtual APs — a warning only */
 export const localMac = (bssid: string) => (parseInt(bssid.slice(0, 2), 16) & 0x02) === 0x02;
 
@@ -154,6 +158,7 @@ export const trustedBssids = (list: OfficeAp[] | null | undefined, now: Date = n
  */
 export async function markFarSeen(q: Q, bssids: string[], now: Date, employeeId: string): Promise<string[]> {
   if (!bssids.length) return [];
+  const key = String((await one(q, `SELECT media_secret FROM company_settings`))?.media_secret ?? '');
   const rows = (await q.query(`SELECT id, wifi_networks FROM work_locations WHERE wifi_networks IS NOT NULL FOR UPDATE`)).rows;
   const became: string[] = [];
   for (const r of rows) {
@@ -164,7 +169,7 @@ export async function markFarSeen(q: Q, bssids: string[], now: Date, employeeId:
       changed = true;
       const was = movingAp(w, now);
       // the last 12 occasions (more than before: several people's sightings must fit in the window)
-      const v = { ...w, farSeen: [...(w.farSeen ?? []), { at: now.toISOString(), by: observerTag(employeeId) }].slice(-12) };
+      const v = { ...w, farSeen: [...(w.farSeen ?? []), { at: now.toISOString(), by: observerTag(employeeId, key) }].slice(-12) };
       if (!was && movingAp(v, now)) became.push(w.bssid);
       return v;
     });
