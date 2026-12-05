@@ -11,7 +11,7 @@ import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { markFarSeen, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiConflict, wifiSide } from '../lib/office-wifi.ts';
+import { gnssFixOf, markFarSeen, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -411,6 +411,9 @@ export const trackingModule: Module = (r, { db, clock }) => {
     // an impossible jump, a weak or edge reading is evidence of nothing; a confirmed exit needs a strong reading or two
     const distAll = trackingPlace({ lat, lng, accuracyM: 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, Infinity).distanceM;
     const reading = { lat, lng, acc, at: now };
+    // 2026-12-05: the phone's fresh satellite-only fix (if any) — the only location that can contradict the office Wi-Fi
+    const gnss = gnssFixOf(b.gnss);
+    const gnssDist = gnss ? trackingPlace({ lat: gnss.lat, lng: gnss.lng, accuracyM: 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, Infinity).distanceM : null;
     // every phone of the account is followed on its own: any phone that leaves the office raises the alert
     const dv = await one(db, `
       SELECT COALESCE(s.device_id, '') AS key, d.label,
@@ -462,11 +465,14 @@ export const trackingModule: Module = (r, { db, clock }) => {
       // 2026-12-03: the Wi-Fi and a precise GPS disagree by hundreds of metres — a fixed office router is not heard that
       // far: the Wi-Fi is not believed for this reading (the GPS decides) and the access point is remembered as heard far
       // away; twice on separate occasions = it travels (a phone hotspot) and stops counting as the office
+      // 2026-12-05: … but only a fresh satellite fix can say so — the fused location indoors is computed from the Wi-Fi
+      // itself (production: the office routers placed 1.9 km away); its disagreement is kept on the reading, the Wi-Fi decides
       let conflict = false;
-      if (wp && wifiConflict(acc, distAll)) {
+      const disagreement = wp ? wifiDisagreement(gnss ? { acc: gnss.acc, distanceM: gnssDist } : null, { acc, distanceM: distAll }) : 'none';
+      if (disagreement === 'gnss') {
         conflict = true;
-        const became = await markFarSeen(q, wp.aps, now);
-        if (became.length) await audit(q, null, 'office_wifi.moving', 'employee', a.id, undefined, { bssids: became, acc, distanceM: Math.round(distAll!) });
+        const became = await markFarSeen(q, wp!.aps, now);
+        if (became.length) await audit(q, null, 'office_wifi.moving', 'employee', a.id, undefined, { bssids: became, gnssAcc: gnss!.acc, distanceM: Math.round(gnssDist!) });
         wifi = null;
       }
       wifiNow = conflict ? 'conflict' : wifiSide(wp, b.wifiScan);
@@ -475,6 +481,7 @@ export const trackingModule: Module = (r, { db, clock }) => {
         : viaWifi ? { evidence: 'inside' as Evidence, why: wifi === 'connected' ? 'office_wifi' : 'office_wifi_scan' }
         : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
       if (conflict) ev = { evidence: ev.evidence, why: ev.why ? `wifi_conflict:${ev.why}` : 'wifi_conflict' };
+      else if (disagreement === 'fused_unverified' && viaWifi) ev = { evidence: ev.evidence, why: `${ev.why}:fused_far` };
       // 106 — what decided this reading
       source = mocked ? 'mocked' : viaWifi ? (wifi === 'connected' ? 'wifi_connected' : 'wifi_scan') : ev.evidence ? 'gps' : 'none';
       if (wifi === 'weak' && ev.evidence === 'outside' && !strongOutside(reading, distAll!, marginM)) ev = { evidence: null, why: 'office_wifi_near' };

@@ -58,6 +58,8 @@ class ShiftTracker {
   bool _urgent = false;
   ({String bssid, String? ssid})? _wifi;
   List<WifiSighting> _seen = const [];
+  ScanStatus? _scanStatus;
+  GnssFix? _gnss;
 
   Future<bool> _checkOffice(Position pos) async {
     // the server's rule (office_geofence.dart): the saved outline when there is one, else the circle; a weak reading
@@ -74,7 +76,7 @@ class ShiftTracker {
         exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now),
         OfficeWifi.presence(_wifi?.bssid, _seen, _offices),
         mocked: pos.isMocked, strongGpsOutside: strong,
-        gpsConflict: gpsContradictsWifi(pos.latitude, pos.longitude, pos.accuracy, _offices));
+        gpsConflict: gnssContradictsWifi(_gnss, _offices));
     if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
     final c = confirmExit(ev, now, _pendingOut, strong: strong);
     _pendingOut = c.pendingSince;
@@ -205,7 +207,11 @@ class ShiftTracker {
 
   Future<void> _send(Position pos) async {
     _wifi = await OfficeWifi.current();
-    _seen = await OfficeWifi.nearby();
+    final scan = await OfficeWifi.scan();
+    _seen = scan.seen;
+    _scanStatus = scan.status;
+    // 2026-12-05: only a satellite fix can contradict the office Wi-Fi (the fused one indoors comes from the Wi-Fi)
+    _gnss = await OfficeWifi.gnss();
     final rang = await _checkOffice(pos);
     if (!running) return; // switched off for this employee: stopped, nothing sent
     final now = DateTime.now();
@@ -225,7 +231,7 @@ class ShiftTracker {
             if (_wifi != null) 'wifiBssid': _wifi!.bssid,
             if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
               'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()],
-            'wifiScan': scanSummary(_seen)}, label: 'موقع');
+            'wifiScan': scanSummary(_seen, status: _scanStatus), if (_gnss != null) 'gnss': _gnss!.toJson()}, label: 'موقع');
       // following was turned off for this employee (or the company): stop
       if (r != null && r['tracking'] == false) {
         final p = await SharedPreferences.getInstance();

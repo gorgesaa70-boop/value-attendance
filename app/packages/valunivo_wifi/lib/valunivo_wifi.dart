@@ -18,6 +18,18 @@ class ValunivoWifi {
     return r?.whereType<Map<Object?, Object?>>().map((m) => m.map((k, v) => MapEntry('$k', v))).toList();
   }
 
+  /// The Wi-Fi radio: {enabled, scanAlways} (scanning allowed with Wi-Fi off), or null without Wi-Fi hardware.
+  static Future<Map<String, dynamic>?> wifiState() async {
+    final r = await _channel.invokeMethod<Map<Object?, Object?>>('wifiState');
+    return r?.map((k, v) => MapEntry('$k', v));
+  }
+
+  /// The latest SATELLITE-only fix {lat, lng, accuracyM, ageSec} (never the fused / network location), or null.
+  static Future<Map<String, dynamic>?> gnss() async {
+    final r = await _channel.invokeMethod<Map<Object?, Object?>>('gnss');
+    return r?.map((k, v) => MapEntry('$k', v));
+  }
+
   /// The phone maker, lower case (e.g. «xiaomi», «samsung»).
   static Future<String> manufacturer() async => (await _channel.invokeMethod<String>('manufacturer')) ?? '';
 

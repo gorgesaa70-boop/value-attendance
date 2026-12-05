@@ -178,7 +178,12 @@ class FixReport {
   /// neighbours' networks) and what the office Wi-Fi says (2026-12-02)
   final List<WifiSighting> wifiSeen;
   final WifiPresence wifiPresence;
-  FixReport({this.wifiBssid, this.wifiSsid, this.wifiSeen = const [], this.wifiPresence = WifiPresence.absent, required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
+
+  /// 2026-12-05: what happened to the scan (status, how many fresh readings, the newest age — no network), and the
+  /// phone's latest satellite-only fix (the only location that can contradict the office Wi-Fi)
+  final Map<String, dynamic>? wifiScan;
+  final GnssFix? gnss;
+  FixReport({this.wifiBssid, this.wifiSsid, this.wifiSeen = const [], this.wifiPresence = WifiPresence.absent, this.wifiScan, this.gnss, required this.state, required this.fix, required this.samples, required this.distanceM, required this.confidence,
       required this.stable, required this.precise, required this.took, required this.rounds, required this.policy})
       : finishedAt = DateTime.now().toUtc();
 
@@ -198,6 +203,8 @@ class FixReport {
       if (f.frozen) 'fixFrozen': true,
       if (wifiBssid != null) 'wifiBssid': wifiBssid,
       if (wifiSeen.isNotEmpty) 'wifiSeen': [for (final s in wifiSeen) s.toJson()],
+      if (wifiScan != null) 'wifiScan': wifiScan,
+      if (gnss != null) 'gnss': gnss!.toJson(),
     };
   }
 
@@ -243,7 +250,8 @@ class LocationFix {
     // location, and a fake or approximate one is never covered by the Wi-Fi (the server applies the same rule).
     if (precise) {
       final wifi0 = await OfficeWifi.current();
-      final seen0 = OfficeWifi.officeSightings(await OfficeWifi.nearby(), policy.offices);
+      final scan0 = await OfficeWifi.scan();
+      final seen0 = OfficeWifi.officeSightings(scan0.seen, policy.offices);
       if (OfficeWifi.presence(wifi0?.bssid, seen0, policy.offices) == WifiPresence.strong) {
         progress.value = (state: FixState.improving, samples: 0, bestM: null);
         Position? p;
@@ -260,13 +268,14 @@ class LocationFix {
           if (DateTime.now().toUtc().difference(s0.at).inSeconds <= 60) {
             final fix = fuse([s0])!;
             final j = judgeFix(fix, policy, stable: true);
-            // (a precise fix far from every office contradicts the Wi-Fi: it decides nothing then — the normal check below)
-            final bad = j.state == FixState.mocked || j.state == FixState.suspicious ||
-                gpsContradictsWifi(fix.lat, fix.lng, fix.accuracyM, policy.offices);
+            // (a precise SATELLITE fix far from every office contradicts the Wi-Fi: it decides nothing then — the normal
+            // check below. 2026-12-05: never the fused fix, which indoors is computed from this very Wi-Fi)
+            final gnss0 = await OfficeWifi.gnss();
+            final bad = j.state == FixState.mocked || j.state == FixState.suspicious || gnssContradictsWifi(gnss0, policy.offices);
             final r = FixReport(state: bad ? j.state : FixState.wifi, fix: fix, samples: [s0], distanceM: j.distanceM,
                 confidence: bad ? j.confidence : 1, stable: true, precise: precise, took: DateTime.now().difference(started),
                 rounds: 1, policy: policy, wifiBssid: wifi0?.bssid, wifiSsid: wifi0?.ssid, wifiSeen: seen0,
-                wifiPresence: WifiPresence.strong);
+                wifiPresence: WifiPresence.strong, wifiScan: scanSummary(scan0.seen, status: scan0.status), gnss: gnss0);
             progress.value = null;
             return last = r;
           }
@@ -334,9 +343,11 @@ class LocationFix {
     // for a GPS fix that is weak / unsettled / on the edge / bounced outside indoors (the server applies the same rule)
     // — never for a fake or approximate location
     final wifi = await OfficeWifi.current();
-    final seen = OfficeWifi.officeSightings(await OfficeWifi.nearby(), policy.offices);
+    final scan = await OfficeWifi.scan();
+    final seen = OfficeWifi.officeSightings(scan.seen, policy.offices);
     final presence = OfficeWifi.presence(wifi?.bssid, seen, policy.offices);
-    if (presence == WifiPresence.strong && !gpsContradictsWifi(fix.lat, fix.lng, fix.accuracyM, policy.offices) &&
+    final gnss = await OfficeWifi.gnss();
+    if (presence == WifiPresence.strong && !gnssContradictsWifi(gnss, policy.offices) &&
         const [FixState.weak, FixState.unstable, FixState.uncertain, FixState.outside].contains(j.state)) {
       j = (state: FixState.wifi, distanceM: j.distanceM, confidence: 1);
     }
@@ -344,7 +355,8 @@ class LocationFix {
     if (!precise && j.state != FixState.mocked) j = (state: FixState.approximate, distanceM: j.distanceM, confidence: j.confidence);
     final r = FixReport(state: j.state, fix: fix, samples: samples, distanceM: j.distanceM, confidence: j.confidence,
         stable: stable, precise: precise, took: DateTime.now().difference(started), rounds: rounds, policy: policy,
-        wifiBssid: wifi?.bssid, wifiSsid: wifi?.ssid, wifiSeen: seen, wifiPresence: presence);
+        wifiBssid: wifi?.bssid, wifiSsid: wifi?.ssid, wifiSeen: seen, wifiPresence: presence,
+        wifiScan: scanSummary(scan.seen, status: scan.status), gnss: gnss);
     progress.value = null;
     return last = r;
   }

@@ -19,6 +19,8 @@ const ROUTER = 'c0:a9:38:af:5e:3c', HOTSPOT = '02:66:3b:32:b6:95';
 const at = (iso: string) => { h.now.value = new Date(iso); };
 let k = 0;
 const far = (acc: number) => ({ lat: FAR.lat + 0.00001 * ++k, lng: FAR.lng, accuracyM: acc });
+// 2026-12-05: a contradiction needs the phone's own fresh satellite fix (the fused location indoors comes from the Wi-Fi)
+const farGnss = (acc: number) => { const p = far(acc); return { ...p, gnss: { lat: p.lat, lng: p.lng, accuracyM: acc, ageSec: 3 } }; };
 const ping = async (body: Record<string, unknown>) => {
   const r = await h.call(c.t.e1, 'POST', '/tracking/ping', body);
   assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -73,9 +75,9 @@ test('in the office: the router heard loudly → inside_confirmed; nothing heard
   assert.deepEqual([n.state, n.presence, n.wifi], [true, 'inside_probable', 'unavailable']);
 });
 
-test('the hotspot heard 1.9 km away with a precise fix: the Wi-Fi is not believed; twice = it travels and stops counting', async () => {
+test('the hotspot heard 1.9 km away with a precise satellite fix: the Wi-Fi is not believed; twice = it travels and stops counting', async () => {
   at('2026-03-10T10:00:00Z');
-  const a = await ping({ ...far(30), wifiSeen: loud(HOTSPOT), wifiScan: { fresh: 4 } });
+  const a = await ping({ ...farGnss(30), wifiSeen: loud(HOTSPOT), wifiScan: { fresh: 4 } });
   assert.equal(a.inside, false, 'the GPS decides: outside');
   assert.equal(a.wifi, 'conflict');
   assert.match(a.evidenceWhy ?? 'wifi_conflict', /^wifi_conflict/);
@@ -86,7 +88,7 @@ test('the hotspot heard 1.9 km away with a precise fix: the Wi-Fi is not believe
   assert.deepEqual(cfg.offices[0].wifi.sort(), [HOTSPOT, ROUTER].sort());
   // … heard far away again 40 minutes later: it moves
   at('2026-03-10T10:40:00Z');
-  await ping({ ...far(28), wifiSeen: loud(HOTSPOT), wifiScan: { fresh: 4 } });
+  await ping({ ...farGnss(28), wifiSeen: loud(HOTSPOT), wifiScan: { fresh: 4 } });
   cfg = (await h.call(c.t.e1, 'GET', '/tracking/config')).body;
   assert.deepEqual(cfg.offices[0].wifi, [ROUTER], 'the phone is no longer given it');
   const audit = await h.db.query(`SELECT after FROM audit_log WHERE action = 'office_wifi.moving'`);

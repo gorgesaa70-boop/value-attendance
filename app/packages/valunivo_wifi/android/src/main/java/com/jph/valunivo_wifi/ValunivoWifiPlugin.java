@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.location.Location;
+import android.location.LocationManager;
 import android.net.Uri;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
@@ -30,6 +32,11 @@ import io.flutter.plugin.common.MethodChannel;
  *  - scan: the access points the phone can hear around it (connected or not), with their signal and how old the
  *    reading is. Android throttles new scans (4 per 2 minutes in the foreground, fewer in the background), so the
  *    system's latest results are read every time and a new scan is only asked for — never waited on;
+ *  - wifiState: whether the Wi-Fi radio is on and whether Android may scan with it off («scanning always available»),
+ *    so a failed scan, Wi-Fi off and «nothing heard» are told apart (2026-12-05);
+ *  - gnss: the phone's latest SATELLITE-only fix (LocationManager GPS_PROVIDER) and its age — never the fused / network
+ *    location, which indoors is computed from the very Wi-Fi it would be checked against (2026-12-05: production phones
+ *    in the office were placed 1.9 km away by it). Null when there is none, no permission, or it comes from a mock app;
  *  - openBackgroundSettings: the phone maker's own «autostart / background» settings page (Xiaomi, Huawei, Oppo,
  *    Vivo, Realme, Samsung…), which kill a background follow-up that the standard battery setting does not cover.
  */
@@ -58,6 +65,12 @@ public class ValunivoWifiPlugin implements FlutterPlugin, MethodChannel.MethodCa
         return;
       case "scan":
         result.success(scan(Boolean.TRUE.equals(call.argument("request"))));
+        return;
+      case "wifiState":
+        result.success(wifiState());
+        return;
+      case "gnss":
+        result.success(gnss());
         return;
       case "manufacturer":
         result.success(Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT));
@@ -118,6 +131,49 @@ public class ValunivoWifiPlugin implements FlutterPlugin, MethodChannel.MethodCa
         out.add(m);
       }
       return out;
+    } catch (SecurityException e) {
+      return null;
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  /** {enabled, scanAlways}: the Wi-Fi radio is on / Android may scan with it off; null = no Wi-Fi hardware */
+  private Map<String, Object> wifiState() {
+    try {
+      WifiManager wm = wifi();
+      if (wm == null) return null;
+      Map<String, Object> m = new HashMap<>();
+      m.put("enabled", wm.isWifiEnabled());
+      boolean always = false;
+      try {
+        always = wm.isScanAlwaysAvailable();
+      } catch (Exception ignored) {
+      }
+      m.put("scanAlways", always);
+      return m;
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  /** {lat, lng, accuracyM, ageSec}: the latest satellite-only fix, or null */
+  @SuppressWarnings("deprecation")
+  private Map<String, Object> gnss() {
+    try {
+      LocationManager lm = (LocationManager) context.getApplicationContext().getSystemService(Context.LOCATION_SERVICE);
+      if (lm == null) return null;
+      Location l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+      if (l == null || !l.hasAccuracy()) return null;
+      if (Build.VERSION.SDK_INT >= 31 ? l.isMock() : l.isFromMockProvider()) return null;
+      long ageMs = (SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1000000L;
+      if (ageMs < 0) return null;
+      Map<String, Object> m = new HashMap<>();
+      m.put("lat", l.getLatitude());
+      m.put("lng", l.getLongitude());
+      m.put("accuracyM", (double) l.getAccuracy());
+      m.put("ageSec", (int) Math.min(ageMs / 1000L, Integer.MAX_VALUE));
+      return m;
     } catch (SecurityException e) {
       return null;
     } catch (Exception e) {
