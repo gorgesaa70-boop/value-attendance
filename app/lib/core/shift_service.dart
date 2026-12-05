@@ -121,6 +121,8 @@ class _Worker {
   DateTime? _recheckAt;
   ({String bssid, String? ssid})? _wifi;
   List<WifiSighting> _seen = const [];
+  ScanStatus? _scanStatus;
+  GnssFix? _gnss;
   List<Map<String, dynamic>> _offices = const [];
 
   static const _queueKey = 'bg_ping_queue';
@@ -172,7 +174,11 @@ class _Worker {
     api.token = token;
     final rangBefore = p.getBool('bg_ringed_outside') == true;
     _wifi = await OfficeWifi.current();
-    _seen = await OfficeWifi.nearby();
+    final scan = await OfficeWifi.scan();
+    _seen = scan.seen;
+    _scanStatus = scan.status;
+    // 2026-12-05: only a GPS-provider fix can contradict the office Wi-Fi (the fused one indoors comes from the Wi-Fi)
+    _gnss = await OfficeWifi.gnss();
     final outside = await _checkOffice(p, pos);
     if (_done) return; // switched off for this employee: stopped, nothing sent
     // the phone rang just now: tell the server at once (it alerts the managers), not at the next interval
@@ -193,7 +199,7 @@ class _Worker {
       if (_wifi != null) 'wifiBssid': _wifi!.bssid,
       if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
         'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()],
-      'wifiScan': scanSummary(_seen)};
+      'wifiScan': scanSummary(_seen, status: _scanStatus), if (_gnss != null) 'gnss': _gnss!.toJson()};
     try {
       final r = await api.post('/tracking/ping', body);
       if (r['recheckSeconds'] is num) _recheckAt = DateTime.now().add(Duration(seconds: (r['recheckSeconds'] as num).toInt()));
@@ -273,7 +279,7 @@ class _Worker {
         exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now),
         OfficeWifi.presence(_wifi?.bssid, _seen, offices),
         mocked: pos.isMocked, strongGpsOutside: strong,
-        gpsConflict: gpsContradictsWifi(pos.latitude, pos.longitude, pos.accuracy, offices));
+        gpsConflict: gnssContradictsWifi(_gnss, offices));
     if (ev != Evidence.none) {
       await p.setDouble('bg_trusted_lat', pos.latitude);
       await p.setDouble('bg_trusted_lng', pos.longitude);

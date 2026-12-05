@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:valunivo_wifi/valunivo_wifi.dart';
 
 import 'office_geofence.dart';
@@ -37,13 +38,71 @@ bool gpsContradictsWifi(double lat, double lng, double? accuracyM, List<Map<Stri
   return d >= wifiConflictFarM + accuracyM;
 }
 
+/// 2026-12-05: the phone's latest GPS-provider fix (Android GPS_PROVIDER, mock fixes excluded), next to the fused location
+/// it sends. Indoors the fused location is computed from the Wi-Fi around (production 12-05: the office routers are
+/// placed 1.9 km away by it), so it can never contradict the office Wi-Fi — only a fresh, precise GPS-provider fix can
+/// (the server applies the same rule). NOTE: GPS_PROVIDER does not prove a satellite origin (no satellite count is
+/// read; some devices / assisted modes feed it): it is secondary evidence — enough to send a punch to review, never to
+/// confirm one on its own.
+class GnssFix {
+  final double lat, lng, accuracyM;
+  final int ageSec;
+  const GnssFix(this.lat, this.lng, this.accuracyM, this.ageSec);
+  Map<String, dynamic> toJson() => {'lat': lat, 'lng': lng, 'accuracyM': accuracyM, 'ageSec': ageSec};
+}
+
+/// a GPS-provider fix older than this says nothing about where the phone is now (the server uses the same value)
+const int gnssMaxAgeSec = 60;
+
+/// the office Wi-Fi is contradicted only by a fresh, precise GPS-provider fix far from every office (pure — unit tested)
+bool gnssContradictsWifi(GnssFix? g, List<Map<String, dynamic>> offices) =>
+    g != null && g.ageSec <= gnssMaxAgeSec && gpsContradictsWifi(g.lat, g.lng, g.accuracyM, offices);
+
+/// What happened to the phone's Wi-Fi scan — kept apart, never turned into «outside»:
+///  ok = a usable scan (whatever it heard) · stale = only old results (throttled / screen off) · failed = Android refused
+///  · wifiOff = Wi-Fi off and scanning not allowed with it off · noPermission / locationOff = what Android needs for
+///  scans · unavailable = not an Android phone.
+enum ScanStatus {
+  ok('ok'), stale('stale'), failed('failed'), wifiOff('wifi_off'), noPermission('no_permission'), locationOff('location_off'),
+  unavailable('unavailable');
+
+  final String wire;
+  const ScanStatus(this.wire);
+}
+
+/// the status of one scan (pure — unit tested). [raw] null = Android gave no list.
+ScanStatus scanStatusOf({required bool android, required bool locationPermitted, required bool locationOn,
+    required bool? wifiOn, required bool scanAlways, required List<WifiSighting>? raw}) {
+  if (!android) return ScanStatus.unavailable;
+  if (!locationPermitted) return ScanStatus.noPermission;
+  if (!locationOn) return ScanStatus.locationOff;
+  if (wifiOn == false && !scanAlways) return ScanStatus.wifiOff;
+  if (raw == null) return ScanStatus.failed;
+  if (raw.isNotEmpty && raw.every((s) => s.ageSec > maxScanAgeSec)) return ScanStatus.stale;
+  return ScanStatus.ok;
+}
+
 /// How many access points a fresh scan heard (any network — only the count is sent, never the neighbours' names /
-/// addresses): lets the server tell «the office is not heard» from «no scan» (Wi-Fi off / throttled).
-Map<String, dynamic> scanSummary(List<WifiSighting> seen) {
+/// addresses): lets the server tell «the office is not heard» from «no scan» (Wi-Fi off / throttled). + [status]
+/// (2026-12-05): why there is no usable scan, when there is none.
+Map<String, dynamic> scanSummary(List<WifiSighting> seen, {ScanStatus? status}) {
   final fresh = seen.where((s) => s.ageSec <= maxScanAgeSec).toList();
   // + the age of the newest reading the phone had at all (how fresh the scan was) — a number, never a network
   final newest = seen.isEmpty ? null : seen.map((s) => s.ageSec).reduce((a, b) => a < b ? a : b);
-  return {'fresh': fresh.length, if (newest != null) 'ageSec': newest};
+  return {if (status != null) 'status': status.wire, 'fresh': fresh.length, if (newest != null) 'ageSec': newest};
+}
+
+/// [scanSummary] [late] seconds later (a report reused after the selfie): its newest reading aged with it — once that is
+/// past [maxScanAgeSec] nothing in it is fresh any more, so a usable scan becomes «stale» (pure — unit tested)
+Map<String, dynamic> reagedScan(Map<String, dynamic> scan, int late) {
+  final age = scan['ageSec'];
+  if (late <= 0 || age is! int) return scan;
+  final aged = age + late;
+  return {
+    ...scan, 'ageSec': aged,
+    if (aged > maxScanAgeSec) 'fresh': 0,
+    if (aged > maxScanAgeSec && scan['status'] == ScanStatus.ok.wire) 'status': ScanStatus.stale.wire,
+  };
 }
 
 /// The Wi-Fi this phone is connected to / hears (Android): the access point's address (BSSID) and the network name.
@@ -80,21 +139,55 @@ class OfficeWifi {
   }
 
   /// The access points around the phone, loudest first ([request]: ask Android for a fresh scan — throttled by it).
-  static Future<List<WifiSighting>> nearby({bool request = true}) async {
-    if (!_android) return const [];
+  static Future<List<WifiSighting>> nearby({bool request = true}) async => (await scan(request: request)).seen;
+
+  /// The access points around the phone AND what happened to the scan (2026-12-05): a failed scan, Wi-Fi off, no
+  /// permission or stale results are reported as such — never as «the office is not heard».
+  static Future<({ScanStatus status, List<WifiSighting> seen})> scan({bool request = true}) async {
+    if (!_android) return (status: ScanStatus.unavailable, seen: const <WifiSighting>[]);
+    List<WifiSighting>? out;
     try {
-      final raw = await ValunivoWifi.scan(request: request) ?? const [];
-      final out = <WifiSighting>[];
-      for (final m in raw) {
-        final b = norm(m['bssid'] as String?);
-        final rssi = m['rssi'], age = m['ageSec'];
-        if (b == null || rssi is! num) continue;
-        out.add(WifiSighting(b, cleanSsid(m['ssid'] as String?), rssi.toInt(), age is num ? age.toInt() : 0));
+      final raw = await ValunivoWifi.scan(request: request);
+      if (raw != null) {
+        out = <WifiSighting>[];
+        for (final m in raw) {
+          final b = norm(m['bssid'] as String?);
+          final rssi = m['rssi'], age = m['ageSec'];
+          if (b == null || rssi is! num) continue;
+          out.add(WifiSighting(b, cleanSsid(m['ssid'] as String?), rssi.toInt(), age is num ? age.toInt() : 0));
+        }
+        out.sort((a, b) => b.rssi.compareTo(a.rssi));
       }
-      out.sort((a, b) => b.rssi.compareTo(a.rssi));
-      return out;
     } catch (_) {
-      return const [];
+      out = null;
+    }
+    var permitted = true, locationOn = true, scanAlways = false;
+    bool? wifiOn;
+    try {
+      final perm = await Geolocator.checkPermission();
+      permitted = perm == LocationPermission.always || perm == LocationPermission.whileInUse;
+      locationOn = await Geolocator.isLocationServiceEnabled();
+    } catch (_) {}
+    try {
+      final w = await ValunivoWifi.wifiState();
+      wifiOn = w?['enabled'] as bool?;
+      scanAlways = w?['scanAlways'] == true;
+    } catch (_) {}
+    final status = scanStatusOf(android: true, locationPermitted: permitted, locationOn: locationOn, wifiOn: wifiOn,
+        scanAlways: scanAlways, raw: out);
+    return (status: status, seen: out ?? const <WifiSighting>[]);
+  }
+
+  /// The phone's latest GPS-provider fix (not proven satellite) while it is fresh enough to judge with, else null (Android only).
+  static Future<GnssFix?> gnss() async {
+    if (!_android) return null;
+    try {
+      final m = await ValunivoWifi.gnss();
+      final lat = m?['lat'], lng = m?['lng'], acc = m?['accuracyM'], age = m?['ageSec'];
+      if (lat is! num || lng is! num || acc is! num || age is! num || age > gnssMaxAgeSec) return null;
+      return GnssFix(lat.toDouble(), lng.toDouble(), acc.toDouble(), age.toInt());
+    } catch (_) {
+      return null;
     }
   }
 

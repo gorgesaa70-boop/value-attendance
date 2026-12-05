@@ -21,7 +21,7 @@ before(async () => {
   h = await harness('2026-03-11T07:00:00Z'); c = await cast(h);
   office = (await h.db.query(`INSERT INTO work_locations (name, lat, lng, radius_m) VALUES ('المكتب', $1, $2, 30) RETURNING id`, [OFFICE.lat, OFFICE.lng])).rows[0].id;
   await h.call(c.t.owner, 'PATCH', '/settings', { trackingEnabled: true, trackingStaleMinutes: 0, awayMarginM: 50, checkinReminderMinutes: 0 });
-  assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP, ssid: 'VALUE GROUP' }] })).status, 200);
+  assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP, ssid: 'OFFICE NET' }] })).status, 200);
   await h.db.query(`UPDATE company_settings SET gps_required = true`);
   await h.db.query(readFileSync(new URL('../../db/proposed/099_gps_location_policy.sql', import.meta.url), 'utf8'));
   await regrantAppRole(h);
@@ -55,11 +55,13 @@ test('check-in: the office Wi-Fi heard loudly covers a bounced indoor fix; faint
   assert.deepEqual([ev.location_check.wifiOffice, ev.location_check.wifiVia], ['المكتب', 'scan']);
 });
 
-test('2026-12-03: the office Wi-Fi never covers a precise fix far away (an access point that travels — a phone hotspot)', async () => {
+test('2026-12-03: the office Wi-Fi never covers a precise SATELLITE fix far away (an access point that travels — a phone hotspot)', async () => {
   at('2026-03-11T08:05:30Z');
   const FAR = { lat: OFFICE.lat + 0.0171, lng: OFFICE.lng }; // ~1.9 km
-  const r = await h.call(c.t.e3, 'POST', '/attendance/check-in', fix(FAR, 20, heard(-45)));
+  // 2026-12-05: the contradiction is the phone's own fresh GNSS fix (the fused location indoors comes from the Wi-Fi)
+  const r = await h.call(c.t.e3, 'POST', '/attendance/check-in', fix(FAR, 20, { ...heard(-45), gnss: { ...FAR, accuracyM: 12, ageSec: 4 } }));
   assert.equal(r.status, 422, JSON.stringify(r.body));
+  assert.equal(r.body.error?.details?.reason ?? r.body.details?.reason ?? 'outside_office', 'outside_office');
 });
 
 test('a try the phone stopped itself is on the evidence list (recording only)', async () => {

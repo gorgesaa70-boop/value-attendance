@@ -70,4 +70,38 @@ void main() {
     expect(s, {'fresh': 1, 'ageSec': 5});
     expect(scanSummary(const []), {'fresh': 0}, reason: 'no scan: no age');
   });
+
+  test('2026-12-05: only a fresh satellite fix contradicts the office Wi-Fi — never the fused (Wi-Fi-derived) location', () {
+    // production: three phones in the office, router heard at −59 dBm, fused location at the same point 1.9 km away
+    const phantom = (lat: 30.0457, lng: 31.4085);
+    expect(gnssContradictsWifi(null, offices), false, reason: 'no satellite fix: the fused location alone never contradicts');
+    expect(gnssContradictsWifi(const GnssFix(30.0457, 31.4085, 12, 3), offices), true, reason: 'a fresh precise satellite fix far away');
+    expect(gnssContradictsWifi(const GnssFix(30.0457, 31.4085, 12, gnssMaxAgeSec + 1), offices), false, reason: 'stale');
+    expect(gnssContradictsWifi(const GnssFix(30.0457, 31.4085, 120, 3), offices), false, reason: 'imprecise');
+    expect(gnssContradictsWifi(const GnssFix(30.0287, 31.4085, 8, 3), offices), false, reason: 'the satellite puts him in the office');
+    // the check-in decision the phone makes: loud office router + no satellite contradiction = inside (Wi-Fi first)
+    final presence = OfficeWifi.presence(null, const [WifiSighting(ap, 'OFFICE NET', -59, 0)], offices);
+    expect(presence, WifiPresence.strong);
+    final gps = exitEvidence(phantom.lat, phantom.lng, 20, offices, marginM: 50);
+    expect(gps, Evidence.outside, reason: 'the fused location alone says outside');
+    expect(OfficeWifi.withWifi(gps, presence, mocked: false, strongGpsOutside: true, gpsConflict: gnssContradictsWifi(null, offices)),
+        Evidence.inside);
+    expect(const GnssFix(30.1, 31.2, 9.5, 4).toJson(), {'lat': 30.1, 'lng': 31.2, 'accuracyM': 9.5, 'ageSec': 4});
+  });
+
+  test('2026-12-05: a scan failure, Wi-Fi off, no permission and stale results are told apart (never «outside»)', () {
+    ScanStatus st({bool android = true, bool perm = true, bool loc = true, bool? wifi = true, bool always = false, List<WifiSighting>? raw = const []}) =>
+        scanStatusOf(android: android, locationPermitted: perm, locationOn: loc, wifiOn: wifi, scanAlways: always, raw: raw);
+    expect(st(android: false), ScanStatus.unavailable);
+    expect(st(perm: false), ScanStatus.noPermission);
+    expect(st(loc: false), ScanStatus.locationOff);
+    expect(st(wifi: false), ScanStatus.wifiOff);
+    expect(st(wifi: false, always: true), ScanStatus.ok, reason: 'scanning allowed with Wi-Fi off');
+    expect(st(raw: null), ScanStatus.failed);
+    expect(st(raw: const [WifiSighting(ap, null, -50, maxScanAgeSec + 1)]), ScanStatus.stale);
+    expect(st(raw: const [WifiSighting(ap, null, -50, 3)]), ScanStatus.ok);
+    expect(st(raw: const []), ScanStatus.ok, reason: 'a successful scan that heard nothing');
+    expect(scanSummary(const [WifiSighting(ap, 'Office', -60, 2)], status: ScanStatus.ok), {'status': 'ok', 'fresh': 1, 'ageSec': 2});
+    expect(scanSummary(const [], status: ScanStatus.failed), {'status': 'failed', 'fresh': 0});
+  });
 }

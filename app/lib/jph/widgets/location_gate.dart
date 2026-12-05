@@ -86,6 +86,10 @@ class _GateDialogState extends State<_GateDialog> {
       if (r.distanceM != null) 'distanceM': r.distanceM!.round(),
       'wifiConnected': OfficeWifi.onOffice(r.wifiBssid, widget.policy.offices),
       'wifiHeard': r.wifiSeen.isNotEmpty,
+      // 2026-12-05: what happened to the scan, and whether a GPS-provider fix was there (numbers / words only)
+      if (r.wifiScan != null) 'wifiScan': r.wifiScan,
+      if (r.wifiSeen.isNotEmpty) 'wifiBestRssi': r.wifiSeen.map((s) => s.rssi).reduce((a, b) => a > b ? a : b),
+      'gnss': r.gnss != null,
     }).catchError((_) => <String, dynamic>{});
   }
 

@@ -1099,7 +1099,30 @@ class JphRouter {
       if (b.isNotEmpty) return b;
     }
     final fresh = await _gps();
-    return fresh.isNotEmpty ? fresh : _loc(photoLocation);
+    final base = fresh.isNotEmpty ? fresh : _loc(photoLocation);
+    // 2026-12-05: the gate's check went stale (e.g. a slow selfie): this fallback used to send the GPS ALONE, so the
+    // office Wi-Fi the phone hears never reached the server. A fresh scan goes with it (office access points only).
+    if (base.isEmpty || checked == null) return base;
+    return {...base, ...await _wifiEvidence(checked.policy.offices)};
+  }
+
+  /// the office Wi-Fi evidence for a punch: connected access point, the office access points heard in a fresh scan
+  /// (never the neighbours'), what happened to the scan, and the latest GPS-provider fix
+  static Future<Map<String, dynamic>> _wifiEvidence(List<Map<String, dynamic>> offices) async {
+    try {
+      final wifi = await OfficeWifi.current();
+      final scan = await OfficeWifi.scan();
+      final mine = OfficeWifi.officeSightings(scan.seen, offices);
+      final gnss = await OfficeWifi.gnss();
+      return {
+        if (wifi != null) 'wifiBssid': wifi.bssid,
+        if (mine.isNotEmpty) 'wifiSeen': [for (final s in mine) s.toJson()],
+        'wifiScan': scanSummary(scan.seen, status: scan.status),
+        if (gnss != null) 'gnss': gnss.toJson(),
+      };
+    } catch (_) {
+      return const {};
+    }
   }
 
   /// location from the original camera service: "lat,lng" or "lat,lng,accuracy"

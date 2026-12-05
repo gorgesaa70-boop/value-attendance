@@ -4,6 +4,7 @@
  * used NEXT TO the location (never alone against a fake location: a mocked reading stays refused / an exit).
  */
 import { one, type Q } from '../db.ts';
+import { createHmac } from 'node:crypto';
 
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 /** Android's placeholder when the app may not read the Wi-Fi, and the all-zero / broadcast addresses: never a match */
@@ -16,7 +17,13 @@ export function normBssid(v: unknown): string | null {
 }
 
 /** an office access point as stored: + `farSeen` = when it was heard where the office is not (2026-12-03) */
-export interface OfficeAp { bssid: string; ssid: string | null; farSeen?: string[] }
+export interface OfficeAp { bssid: string; ssid: string | null; farSeen?: FarSeen[] }
+/**
+ * One «heard far from the office» occasion. Older entries are a bare ISO time (observer unknown); since 2026-12-05 they
+ * carry `by`, a one-way hash of the employee who heard it — never the id itself — so that one employee's own phone
+ * (or own hotspot) can never untrust an office access point for everybody.
+ */
+export type FarSeen = string | { at: string; by: string };
 
 /** validates the list an admin saves: [{ bssid, ssid?, trusted? }], at most 40, no duplicates */
 export function validateWifi(v: unknown): { ok: true; list: (OfficeAp & { trusted?: boolean })[] } | { ok: false; error: string } {
@@ -47,7 +54,7 @@ export function mergeWifi(before: OfficeAp[] | null | undefined, next: (OfficeAp
 
 // ------------------------------------------------------------------------------------------------ 2026-12-03
 // Production (12-02 / 12-03): phones were «inside» by the office Wi-Fi while a precise GPS fix (27–49 m) put them
-// 1.9 km away, on three days and three people — one registered access point (02:66:3b:…, a locally administered
+// 1.9 km away, on three days and three people — one registered access point (a locally administered
 // address: a phone hotspot / mobile router) travels with someone. A fixed router can not be heard 300 m away.
 
 /** a GPS fix this precise (m) … */
@@ -57,20 +64,87 @@ export const WIFI_CONFLICT_FAR_M = 300;
 export const wifiConflict = (acc: number | null | undefined, distanceM: number | null | undefined) =>
   acc != null && Number.isFinite(acc) && acc <= WIFI_CONFLICT_ACC_M && distanceM != null && distanceM >= WIFI_CONFLICT_FAR_M + acc;
 
-/** heard far from the office this many times, at least FAR_GAP_MIN apart, within FAR_DAYS = it moves: never office evidence */
+// ------------------------------------------------------------------------------------------------ 2026-12-05
+// Production 12-05 (and every day since 11-28): phones INSIDE the office, hearing its router at −52…−72 dBm in a 0 s old
+// scan, sent a «precise» location (14–35 m) 1.9 km away — the SAME point from three different phones,
+// flipping back to the office within minutes. That is not a GPS fix: it is Android's network (Wi-Fi) location, which
+// places the office routers' addresses 1.9 km away. The fused location the app reads cannot contradict the Wi-Fi it was
+// itself computed from. Only an independent GPS-provider (GNSS) fix can — not proven satellite (GPS_PROVIDER carries no satellite count), so it sends to review, never confirms: the app (from 2026-12-05) sends its latest one as
+// `gnss`; without it the disagreement is recorded for review and the office Wi-Fi decides.
+
+/** a GPS-provider fix older than this (s) says nothing about where the phone is now */
+export const GNSS_MAX_AGE_S = 60;
+
+/** the phone's latest GPS-provider fix (`gnss`: {lat, lng, accuracyM, ageSec}) when fresh, else null */
+export function gnssFixOf(v: unknown): { lat: number; lng: number; acc: number; ageS: number } | null {
+  if (!v || typeof v !== 'object') return null;
+  const g = v as Record<string, unknown>;
+  const lat = g.lat, lng = g.lng, acc = g.accuracyM, age = g.ageSec;
+  if (typeof lat !== 'number' || typeof lng !== 'number' || typeof acc !== 'number' || typeof age !== 'number') return null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  if (!Number.isFinite(acc) || acc <= 0 || !Number.isFinite(age) || age < 0 || age > GNSS_MAX_AGE_S) return null;
+  return { lat, lng, acc, ageS: age };
+}
+
+/**
+ * Does the location contradict the office Wi-Fi? `gnss` = the phone's fresh GPS-provider fix and its distance from the office
+ * (only this can contradict); `fused` = the location the phone reported (Wi-Fi-derived indoors — never a contradiction by
+ * itself). 'gnss' = contradicted (the Wi-Fi is not believed, the access point is remembered as heard far away);
+ * 'fused_unverified' = only the fused location disagrees (recorded for review; the Wi-Fi decides); 'none'.
+ */
+export function wifiDisagreement(gnss: { acc: number; distanceM: number | null } | null, fused: { acc: number | null | undefined; distanceM: number | null | undefined }):
+  'gnss' | 'fused_unverified' | 'none' {
+  if (gnss && wifiConflict(gnss.acc, gnss.distanceM)) return 'gnss';
+  if (wifiConflict(fused.acc, fused.distanceM)) return 'fused_unverified';
+  return 'none';
+}
+
+/** what the phone said about its Wi-Fi scan (`wifiScan`): status / fresh count / newest age — numbers and a word only */
+export const SCAN_STATUSES = ['ok', 'stale', 'failed', 'wifi_off', 'no_permission', 'location_off', 'unavailable'] as const;
+export function scanReportOf(v: unknown): { status: (typeof SCAN_STATUSES)[number] | 'not_reported'; heard: number | null; ageS: number | null } {
+  const s = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const heard = typeof s.fresh === 'number' && Number.isFinite(s.fresh) ? Math.max(0, Math.min(32767, Math.round(s.fresh))) : null;
+  const ageS = typeof s.ageSec === 'number' && Number.isFinite(s.ageSec) && s.ageSec >= 0 ? Math.round(s.ageSec) : null;
+  // an older build sends no status: nothing fresh while its newest reading is old = stale results, not «nothing heard»
+  const status = (SCAN_STATUSES as readonly string[]).includes(s.status as string) ? s.status as (typeof SCAN_STATUSES)[number]
+    : heard === null ? 'not_reported' : heard === 0 && ageS !== null && ageS > WIFI_MAX_AGE_S ? 'stale' : 'ok';
+  return { status, heard, ageS };
+}
+
+/**
+ * Heard far from the office on FAR_HITS occasions at least FAR_GAP_MIN apart, within FAR_DAYS, AND by at least
+ * FAR_OBSERVERS different employees = it moves: never office evidence. One employee alone can never untrust an access
+ * point company-wide (their own hotspot, a cloned AP near their home, a faulty phone): that needs a second person, or an
+ * admin (who can also re-trust it: `trusted: true` on save).
+ */
 export const FAR_HITS = 2;
 export const FAR_GAP_MIN = 30;
 export const FAR_DAYS = 14;
+export const FAR_OBSERVERS = 2;
 
-/** the «heard far away» times that count (within FAR_DAYS, one per FAR_GAP_MIN) */
-function farHits(ap: OfficeAp, now: Date): number {
-  const t = (ap.farSeen ?? []).map((x) => new Date(x).getTime()).filter((x) => Number.isFinite(x) && now.getTime() - x <= FAR_DAYS * 86_400_000).sort();
-  let n = 0, last = -Infinity;
-  for (const x of t) if (x - last >= FAR_GAP_MIN * 60_000) { n++; last = x; }
-  return n;
+const farAt = (x: FarSeen) => new Date(typeof x === 'string' ? x : x?.at).getTime();
+/** legacy entries (no observer recorded) count together as ONE unknown observer */
+const farBy = (x: FarSeen) => (typeof x === 'string' || typeof x?.by !== 'string' ? '?' : x.by);
+
+/** the «heard far away» occasions that count (within FAR_DAYS, one per FAR_GAP_MIN) and how many distinct observers */
+function farHits(ap: OfficeAp, now: Date): { hits: number; observers: number } {
+  const recent = (ap.farSeen ?? []).filter((x) => { const t = farAt(x); return Number.isFinite(t) && now.getTime() - t <= FAR_DAYS * 86_400_000; });
+  const t = recent.map(farAt).sort((a, b) => a - b);
+  let hits = 0, last = -Infinity;
+  for (const x of t) if (x - last >= FAR_GAP_MIN * 60_000) { hits++; last = x; }
+  return { hits, observers: new Set(recent.map(farBy)).size };
 }
-/** an access point that travels (a phone hotspot): heard far from the office on separate occasions */
-export const movingAp = (ap: OfficeAp, now: Date = new Date()) => farHits(ap, now) >= FAR_HITS;
+/** an access point that travels (a phone hotspot): heard far from the office on separate occasions, by different people */
+export const movingAp = (ap: OfficeAp, now: Date = new Date()) => {
+  const f = farHits(ap, now);
+  return f.hits >= FAR_HITS && f.observers >= FAR_OBSERVERS;
+};
+/**
+ * The tag of an observer kept in `farSeen`: an HMAC keyed by the database's own secret (company_settings.media_secret,
+ * never sent to the app) — the office row is readable by every employee, and a plain hash of an id could be matched
+ * against the ids they know. Only distinctness matters: the tag is never turned back into a person.
+ */
+export const observerTag = (employeeId: string, key: string) => createHmac('sha256', `far-seen:${key}`).update(employeeId).digest('hex').slice(0, 12);
 /** a locally administered address (second bit of the first byte): phone hotspots, randomized / virtual APs — a warning only */
 export const localMac = (bssid: string) => (parseInt(bssid.slice(0, 2), 16) & 0x02) === 0x02;
 
@@ -79,11 +153,12 @@ export const trustedBssids = (list: OfficeAp[] | null | undefined, now: Date = n
   (list ?? []).filter((w) => !movingAp(w, now)).map((w) => w.bssid);
 
 /**
- * Heard where the office is not: remembered on each such access point (last 6 times). Returns the access points that
+ * Heard where the office is not: remembered on each such access point (last 12 times, with who — hashed). Returns the access points that
  * just became «moving» (for the audit).
  */
-export async function markFarSeen(q: Q, bssids: string[], now: Date): Promise<string[]> {
+export async function markFarSeen(q: Q, bssids: string[], now: Date, employeeId: string): Promise<string[]> {
   if (!bssids.length) return [];
+  const key = String((await one(q, `SELECT media_secret FROM company_settings`))?.media_secret ?? '');
   const rows = (await q.query(`SELECT id, wifi_networks FROM work_locations WHERE wifi_networks IS NOT NULL FOR UPDATE`)).rows;
   const became: string[] = [];
   for (const r of rows) {
@@ -93,7 +168,8 @@ export async function markFarSeen(q: Q, bssids: string[], now: Date): Promise<st
       if (!bssids.includes(w.bssid)) return w;
       changed = true;
       const was = movingAp(w, now);
-      const v = { ...w, farSeen: [...(w.farSeen ?? []), now.toISOString()].slice(-6) };
+      // the last 12 occasions (more than before: several people's sightings must fit in the window)
+      const v = { ...w, farSeen: [...(w.farSeen ?? []), { at: now.toISOString(), by: observerTag(employeeId, key) }].slice(-12) };
       if (!was && movingAp(v, now)) became.push(w.bssid);
       return v;
     });
@@ -142,7 +218,7 @@ export function parseSeen(v: unknown): { bssid: string; rssi: number; ageS: numb
  * (in the office) / «weak» = hears one faintly (near it) / null = hears none, or no office Wi-Fi is registered.
  */
 export async function officeWifiPresence(q: Q, connected: unknown, seen: unknown, now: Date = new Date()):
-  Promise<{ state: 'connected' | 'strong' | 'weak'; aps: string[] } | null> {
+  Promise<{ state: 'connected' | 'strong' | 'weak'; aps: string[]; heard?: number } | null> {
   const c = normBssid(connected);
   if (c && await officeByWifi(q, c, now)) return { state: 'connected', aps: [c] };
   // stale readings (an old scan Android hands back with the screen off) say nothing
@@ -159,7 +235,9 @@ export async function officeWifiPresence(q: Q, connected: unknown, seen: unknown
   const mine = fresh.filter((s) => known.includes(s.bssid));
   if (!mine.length) return null;
   const loud = mine.filter((s) => s.rssi >= WIFI_STRONG_RSSI);
-  return loud.length ? { state: 'strong', aps: loud.map((s) => s.bssid) } : { state: 'weak', aps: mine.map((s) => s.bssid) };
+  // `heard`: how many registered office access points the fresh scan heard at all (mesh nodes / bands separately)
+  const heard = new Set(mine.map((s) => s.bssid)).size;
+  return loud.length ? { state: 'strong', aps: loud.map((s) => s.bssid), heard } : { state: 'weak', aps: mine.map((s) => s.bssid), heard };
 }
 
 /**
@@ -188,4 +266,51 @@ export async function officeByWifiEvidence(q: Q, connected: unknown, seen: unkno
     if (o) return { ...o, via: 'scan', bssid: s.bssid };
   }
   return null;
+}
+
+// ------------------------------------------------------------------------------------------------ 2026-12-05
+// ONE Wi-Fi-first reading of the evidence, for the punch (location_check.decision.state) and the background ping (its
+// reply): the registered office BSSID first, the location fix second. It labels the evidence; it never changes what is
+// accepted or refused (that stays with checkPunchLocation / the tracking decision), so the review workflows are unchanged.
+// GNSS_UNAVAILABLE / WIFI_UNAVAILABLE are also qualifiers: a missing GPS-provider fix never makes the Wi-Fi less true,
+// and a failed / stale / off scan is never evidence of being outside.
+
+export const ATTENDANCE_STATES = ['INSIDE_CONFIRMED', 'INSIDE_PROBABLE', 'OUTSIDE_CONFIRMED', 'LOCATION_UNCERTAIN',
+  'WIFI_UNAVAILABLE', 'GNSS_UNAVAILABLE', 'REVIEW_REQUIRED'] as const;
+export type AttendanceState = (typeof ATTENDANCE_STATES)[number];
+
+export interface StateEvidence {
+  /** a mocked / fake location reported by the phone */
+  mocked: boolean;
+  /** wifiDisagreement(): 'gnss' = a fresh precise GPS-provider fix far away contradicts the office Wi-Fi */
+  conflict: 'gnss' | 'fused_unverified' | 'none';
+  /** the office Wi-Fi as it counts (after a GNSS conflict dropped it): connected / heard loudly / heard faintly / not */
+  wifi: 'connected' | 'strong' | 'weak' | null;
+  /** the phone's scan status (scanReportOf) */
+  scan: string;
+  /** the fresh GPS-provider fix, if any: its accuracy and distance beyond the office (m) */
+  gnss: { acc: number; distanceM: number | null } | null;
+  /** what the location fix the phone reported says on its own */
+  gps: 'inside' | 'outside' | 'uncertain' | null;
+}
+
+export function attendanceState(e: StateEvidence): { state: AttendanceState; qualifiers: AttendanceState[] } {
+  const q: AttendanceState[] = [];
+  const scanUsable = e.scan === 'ok' || e.wifi === 'connected';
+  if (!scanUsable) q.push('WIFI_UNAVAILABLE');
+  if (!e.gnss) q.push('GNSS_UNAVAILABLE');
+  const out = (state: AttendanceState) => ({ state, qualifiers: q.filter((x) => x !== state) });
+  if (e.mocked || e.conflict === 'gnss') return out('REVIEW_REQUIRED');
+  if (e.wifi === 'connected' || e.wifi === 'strong') {
+    if (e.conflict !== 'fused_unverified') return out('INSIDE_CONFIRMED');
+    // the reported location is far, as indoors it is computed from the Wi-Fi itself: a GPS-provider fix in the office
+    // settles it; without one the Wi-Fi still decides, but as «probable» (flagged wifi_gps_disagree for review)
+    const gnssAgrees = e.gnss !== null && e.gnss.distanceM !== null && e.gnss.distanceM <= e.gnss.acc;
+    return out(gnssAgrees ? 'INSIDE_CONFIRMED' : 'INSIDE_PROBABLE');
+  }
+  if (e.gps === 'inside') return out('INSIDE_PROBABLE');
+  if (e.wifi === 'weak') return out('LOCATION_UNCERTAIN');
+  if (!scanUsable) return out('WIFI_UNAVAILABLE');
+  if (e.gps === 'outside') return out('OUTSIDE_CONFIRMED');
+  return out('LOCATION_UNCERTAIN');
 }
