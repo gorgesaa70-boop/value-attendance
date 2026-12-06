@@ -212,6 +212,27 @@ jobs:
           grep -q "versionCode='${{ github.run_number }}'" badging.txt && grep -q "versionName='$RV'" badging.txt || { echo "::error::version"; exit 1; }
           echo "candidate APK $RV (${{ github.run_number }}) — same signing certificate as $PREV; sha256 $(sha256sum "$APK" | cut -d' ' -f1)"
           mkdir -p ../candidate && cp "$APK" "../candidate/VALUNIVO-$RV-android.apk" && cp apk-verify.txt badging.txt ../candidate/
+      - name: APK contents — the document editor (WebView bridge, bundled editor files, fonts) is in the built APK
+        if: env.BUILD_APK == '1'
+        run: |
+          set -euo pipefail
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          unzip -l "$APK" > apk-files.txt
+          for f in web_editor/host.html web_editor/va-host.js web_editor/va-host.css web_editor/va-editor.js web_editor/va-editor.css \
+                   web_editor/vendor/jodit.fat.min.js web_editor/vendor/jodit.fat.min.css web_editor/vendor/purify.min.js \
+                   web_editor/vendor/licenses/jodit-LICENSE.txt assets/fonts/Cairo-Regular.ttf assets/fonts/Cairo-Bold.ttf; do
+            grep -q " assets/flutter_assets/$f\$" apk-files.txt || { echo "::error::$f is not in the APK"; exit 1; }
+            echo "in the APK: $f"
+          done
+          # nothing development-only is bundled (the editor's tests)
+          ! grep -q "flutter_assets/web_editor/test/" apk-files.txt || { echo "::error::web_editor/test is bundled"; exit 1; }
+          # the WebView plugin's Android side is compiled into the app (its classes in the dex files)
+          N=$(for d in $(grep -o 'classes[0-9]*\.dex' apk-files.txt | sort -u); do unzip -p "$APK" "$d" | grep -ac 'io/flutter/plugins/webviewflutter' || true; done | awk '{s+=$1} END {print s+0}')
+          [ "${N:-0}" -gt 0 ] || { echo "::error::webview_flutter's Android plugin is not in the APK"; exit 1; }
+          echo "webview_flutter Android classes: present"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)"
+          ls -l "$APK" | awk '{print "APK size: " $5 " bytes"}'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.CANDIDATE == '1'
         with: { name: release-candidate-android, path: candidate, retention-days: 30 }
