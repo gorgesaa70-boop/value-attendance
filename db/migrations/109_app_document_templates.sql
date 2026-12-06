@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS app_doc_template_versions (
   html        text NOT NULL,
   page        jsonb NOT NULL DEFAULT '{}'::jsonb,
   note        text NOT NULL DEFAULT '',
-  created_by  uuid REFERENCES employees(id) ON DELETE SET NULL ON UPDATE CASCADE,
+  created_by  uuid REFERENCES employees(id) ON DELETE RESTRICT ON UPDATE CASCADE,  -- RESTRICT, not SET NULL: this row's guard refuses the change; a removed employee stays a stub
   created_at  timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT app_doc_template_versions_no CHECK (version_no >= 1),
   CONSTRAINT app_doc_template_versions_unique UNIQUE (doc_type, version_no)
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS app_doc_issues (
   values_hash         text NOT NULL,                         -- sha256 of the type, the source and the values
   template_version_id uuid NOT NULL REFERENCES app_doc_template_versions(id) ON DELETE RESTRICT ON UPDATE CASCADE,
   field_values        jsonb NOT NULL,
-  issued_by           uuid REFERENCES employees(id) ON DELETE SET NULL ON UPDATE CASCADE,
+  issued_by           uuid REFERENCES employees(id) ON DELETE RESTRICT ON UPDATE CASCADE,  -- RESTRICT, not SET NULL: this row's guard refuses the change; a removed employee stays a stub
   issued_at           timestamptz NOT NULL DEFAULT now(),
   print_count         integer NOT NULL DEFAULT 1,
   last_printed_at     timestamptz NOT NULL DEFAULT now(),
