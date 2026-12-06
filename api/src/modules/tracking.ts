@@ -11,7 +11,7 @@ import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { attendanceState, gnssFixOf, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
+import { atEcho, attendanceState, departureProof, ECHO_RADIUS_M, gnssFixOf, officeEchoes, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -311,21 +311,24 @@ export async function ringOtherPhonesAtCheckIn(q: Q, employeeId: string, exceptS
  * he is told. Returns the check-out time, or null when he had already checked out.
  */
 export async function autoCheckOut(q: Q, x: { employeeId: string; attendanceId: string; leftAt: Date; detectedAt: Date; lat: number; lng: number;
-  acc: number | null; sessionId: string; deviceId: string | null; deviceLabel: string | null }): Promise<Date | null> {
+  acc: number | null; sessionId: string; deviceId: string | null; deviceLabel: string | null;
+  /** 2026-12-06: when the server got it (≠ detectedAt for a reading kept offline), whether it was kept offline, and what proved it */
+  receivedAt?: Date; offline?: boolean; proof?: string }): Promise<Date | null> {
+  const offline = x.offline === true, receivedAt = x.receivedAt ?? x.detectedAt;
   const open = await one(q, `SELECT * FROM attendance WHERE id = $1 FOR UPDATE`, [x.attendanceId]);
   if (!open || open.check_out_at) return null;
   const inAt = new Date(open.check_in_at).getTime();
   const at = new Date(Math.max(x.leftAt.getTime(), inAt + 60_000));
   await q.query(`UPDATE attendance SET check_out_at = $2, original_check_out_at = $2, check_out_lat = $3, check_out_lng = $4,
-                   check_out_accuracy_m = $5, check_out_offline = false WHERE id = $1`, [open.id, at, x.lat, x.lng, x.acc]);
+                   check_out_accuracy_m = $5, check_out_offline = $6 WHERE id = $1`, [open.id, at, x.lat, x.lng, x.acc, offline]);
   await audit(q, x.employeeId, 'attendance.auto_check_out', 'attendance', open.id, undefined,
-    { at, detectedAt: x.detectedAt, lat: x.lat, lng: x.lng, acc: x.acc, device: x.deviceLabel });
+    { at, detectedAt: x.detectedAt, receivedAt, offline, proof: x.proof ?? null, lat: x.lat, lng: x.lng, acc: x.acc, device: x.deviceLabel });
   await (await import('./exit-incidents.ts')).closeIncident(q, x.employeeId, at, 'checked_out');
   await q.query(`
     INSERT INTO attendance_events (employee_id, step, server_received_at, used_time, offline, lat, lng, accuracy_m, session_id, device_id,
                                    state, flags, reply_status)
-    VALUES ($1, 'check_out', $2, $3, false, $4, $5, $6, $7, $8, 'accepted', $9, 200)`,
-    [x.employeeId, x.detectedAt, at, x.lat, x.lng, x.acc, x.sessionId, x.deviceId, ['auto_checkout']]);
+    VALUES ($1, 'check_out', $2, $3, $10, $4, $5, $6, $7, $8, 'accepted', $9, 200)`,
+    [x.employeeId, receivedAt, at, x.lat, x.lng, x.acc, x.sessionId, x.deviceId, ['auto_checkout', ...(x.proof ? [`proof:${x.proof}`] : [])], offline]);
   const m = local(at).minutes;
   const hhmm = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   await notify(q, { to: x.employeeId, type: 'auto_check_out', title: 'اتسجل انصرافك تلقائي ✅',
@@ -412,7 +415,12 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const distAll = trackingPlace({ lat, lng, accuracyM: 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, Infinity).distanceM;
     const reading = { lat, lng, acc, at: now };
     // 2026-12-05: the phone's fresh GPS-provider fix (if any) — the only location that can contradict the office Wi-Fi
-    const gnss = gnssFixOf(b.gnss);
+    // 2026-12-06: … unless it sits on the office's network echo (the remote point the Wi-Fi location gives the office
+    // routers): then it is that Wi-Fi location again, not an independent fix — it contradicts nothing, marks nothing
+    const echoes = b.mocked === true ? [] : await officeEchoes(db, now);
+    const gnssRaw = gnssFixOf(b.gnss);
+    const gnssEcho = !!gnssRaw && atEcho(gnssRaw, echoes);
+    const gnss = gnssEcho ? null : gnssRaw;
     const gnssDist = gnss ? trackingPlace({ lat: gnss.lat, lng: gnss.lng, accuracyM: 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, Infinity).distanceM : null;
     // every phone of the account is followed on its own: any phone that leaves the office raises the alert
     const dv = await one(db, `
@@ -484,9 +492,16 @@ export const trackingModule: Module = (r, { db, clock }) => {
         : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
       if (conflict) ev = { evidence: ev.evidence, why: ev.why ? `wifi_conflict:${ev.why}` : 'wifi_conflict' };
       else if (disagreement === 'fused_unverified' && viaWifi) ev = { evidence: ev.evidence, why: `${ev.why}:fused_far` };
+      // 2026-12-06: a reading on the office's network echo is never evidence of having left — whatever the scan said
+      // (stale, failed, off: never a proof of being outside) — unless a fresh, working scan did NOT hear the office then
+      const scanStatus = scanReportOf(b.wifiScan).status;
+      const echoReading = !mocked && !viaWifi && atEcho(reading, echoes) && !(scanStatus === 'ok' && !wp);
+      if (echoReading && ev.evidence === 'outside') ev = { evidence: null, why: 'network_echo' };
+      if (gnssEcho && ev.why) ev = { evidence: ev.evidence, why: `${ev.why}:gnss_echo` };
       // 2026-12-05 — the same Wi-Fi-first reading of the evidence as at a punch (a label: the decision below is unchanged)
-      const gpsAlone = mocked ? null : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted).evidence;
-      attState = attendanceState({ mocked, conflict: disagreement, wifi, scan: scanReportOf(b.wifiScan).status,
+      const gpsAlone0 = mocked ? null : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted).evidence;
+      const gpsAlone = echoReading && gpsAlone0 === 'outside' ? null : gpsAlone0;
+      attState = attendanceState({ mocked, conflict: disagreement, wifi, scan: scanStatus,
         gnss: gnss ? { acc: gnss.acc, distanceM: gnssDist ?? null } : null, gps: gpsAlone });
       officeAps = wp?.heard ?? 0;
       // 106 — what decided this reading
@@ -509,13 +524,21 @@ export const trackingModule: Module = (r, { db, clock }) => {
       // 104 — after the shift: the confirmed exit (or a phone already confirmed outside, e.g. left a little before the
       // end) records the check-out at the time he left. No exit alarm, no incident, no deduction after the shift; a
       // fake location never checks anyone out.
-      const leftAt = afterShift && !mocked
-        ? (dec.exitAt ?? (dec.state === false && ev.evidence === 'outside' && awaySince ? awaySince : null))
-        : null;
+      // 2026-12-06: the departure is kept as soon as it is confirmed (its time: the first outside reading), back inside
+      // clears it; the check-out itself waits for a reading that PROVES it (departureProof: Wi-Fi first — a stale /
+      // failed / missing scan, the network echo, the fused location alone never do). Uncertain = the record stays open.
+      if (afterShift && !mocked) {
+        if (dec.exitAt) awaySince = dec.exitAt;
+        else if (dec.returned || dec.state === true) awaySince = null;
+      }
+      const proof = afterShift ? departureProof({ mocked, evidence: ev.evidence, echo: echoReading, state: attState?.state ?? null,
+        officeHasWifi: (await activeOffices(q)).some((o) => Array.isArray(o.wifi_networks) && o.wifi_networks.length > 0),
+        gnss: gnss ? { acc: gnss.acc, distanceM: gnssDist ?? null } : null, marginM }) : null;
+      const leftAt = afterShift && proof && dec.state === false ? awaySince : null;
       if (afterShift) {
         if (leftAt) {
-          autoOut = await autoCheckOut(q, { employeeId: a.id, attendanceId: att.id, leftAt, detectedAt: now, lat, lng, acc,
-            sessionId: a.sessionId, deviceId: deviceKey || null, deviceLabel });
+          autoOut = await autoCheckOut(q, { employeeId: a.id, attendanceId: att.id, leftAt, detectedAt: now, receivedAt: clock(), offline,
+            proof: proof!, lat, lng, acc, sessionId: a.sessionId, deviceId: deviceKey || null, deviceLabel });
           if (autoOut) { awaySince = null; inside = false; }
         }
       } else if (dec.exitAt) {
@@ -629,6 +652,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
       // 104: past the shift end, still followed only for the automatic check-out — the phone never rings «outside» then
       afterShift: elig.afterShift === true, shiftEndsInMinutes: elig.shiftEndsInMinutes ?? null,
       awayMarginM: s.away_margin_m ?? 0, weakFixM: WEAK_GPS_M,
+      // 2026-12-06: the office's network echo points — a reading there never rings «outside» on the phone either
+      networkEchoes: await officeEchoes(db, clock()), echoRadiusM: ECHO_RADIUS_M,
       // + the office Wi-Fi access points: connected to one of them = in the office (103)
       offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),
         wifi: trustedBssids(l.wifi_networks, clock()) })) });

@@ -10,7 +10,13 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 ///  • normal — everything else: an ordinary notification (shown by the system from the push).
 class RingAlert {
   RingAlert._();
-  static const ringChannel = 'ring_channel_v1';
+  // v2 (2026-12-06): the owner's ringing tone. Android fixes a channel's sound when it is created, so a new tone needs a
+  // new channel id; the old channel (v1, the previous tone) is removed so it does not linger in the phone's settings.
+  static const ringChannel = 'ring_channel_v2';
+  static const _oldRingChannel = 'ring_channel_v1';
+  /// the ringing tone: res/raw/ring_work.mp3 (system notification) and assets/sounds/ring_work.mp3 (the app's own player)
+  static const ringTone = 'ring_work';
+  static const ringAsset = 'sounds/ring_work.mp3';
   static const generalChannel = 'general_channel';
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _channels = false;
@@ -25,12 +31,13 @@ class RingAlert {
       await _plugin.initialize(settings: const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
     }
     if (_channels) return;
+    try { await _android?.deleteNotificationChannel(channelId: _oldRingChannel); } catch (_) {}
     await _android?.createNotificationChannel(const AndroidNotificationChannel(
       ringChannel, 'رنين التنبيهات المهمة',
       description: 'طلبات الإذن والمعاينة وميعاد الرجوع',
       importance: Importance.max,
       playSound: true,
-      sound: RawResourceAndroidNotificationSound('notification'),
+      sound: RawResourceAndroidNotificationSound(ringTone),
       audioAttributesUsage: AudioAttributesUsage.alarm,
       enableVibration: true,
     ));
@@ -106,12 +113,24 @@ class RingAlert {
     } catch (_) {}
   }
 
+  /// a notification with this id is still showing (Android 6+; false when it cannot be told)
+  static Future<bool> ringing(int id) async {
+    try {
+      final active = await _android?.getActiveNotifications() ?? const [];
+      return active.any((n) => n.id == id);
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> show({required int id, required String title, required String body, String? payload}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final call = callKind(payload);
     if (call != null) {
       // one call at a time per kind; the text of the call screen
       id = call == 'exit' ? callExit : callCheckIn;
+      // 2026-12-06: the same call still ringing is not posted again (re-posting restarts its insistent sound)
+      if (await ringing(id)) return;
       title = 'Valunivo Call';
       body = call == 'exit' ? 'خرجت بدون إذن' : 'ابدأ عملك الآن';
     }
@@ -123,7 +142,7 @@ class RingAlert {
       fullScreenIntent: true,
       category: call != null ? AndroidNotificationCategory.call : AndroidNotificationCategory.alarm,
       playSound: true,
-      sound: const RawResourceAndroidNotificationSound('notification'),
+      sound: const RawResourceAndroidNotificationSound(ringTone),
       audioAttributesUsage: AudioAttributesUsage.alarm,
       enableVibration: true,
       vibrationPattern: Int64List.fromList([0, 800, 400, 800, 400, 800]),

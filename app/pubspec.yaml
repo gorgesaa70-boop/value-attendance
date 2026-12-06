@@ -88,6 +88,7 @@ flutter:
     - assets/jph_l10n/ur.json
     - assets/sounds/bell_sound.mp3
     - assets/sounds/notification.mp3
+    - assets/sounds/ring_work.mp3
     - assets/fonts/Cairo-Regular.ttf
     - assets/fonts/Cairo-Bold.ttf
     # استمارات: custody receipt template v1 (page drawn from the approved original + field map) and its fonts

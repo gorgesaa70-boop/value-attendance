@@ -11,8 +11,11 @@ let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
 const OFFICE = { lat: 30.0286, lng: 31.4085 };
 const FAR = { lat: 30.0386, lng: 31.4085 }; // ~1.1 km
 const at = (iso: string) => { h.now.value = new Date(iso); };
-const ping = async (tok: string, p: { lat: number; lng: number }, acc = 10) => {
-  const r = await h.call(tok, 'POST', '/tracking/ping', { ...p, accuracyM: acc, platform: 'android' });
+// 2026-12-06: a departure is proven (the check-out recorded) by a fresh, working scan that does not hear the office
+const AP = '02:aa:bb:cc:dd:01';
+const gone = { wifiScan: { status: 'ok', fresh: 5, ageSec: 2 } };
+const ping = async (tok: string, p: { lat: number; lng: number }, acc = 10, extra: Record<string, unknown> = {}) => {
+  const r = await h.call(tok, 'POST', '/tracking/ping', { ...p, accuracyM: acc, platform: 'android', ...extra });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   return r.body;
 };
@@ -23,8 +26,9 @@ const notes = async (emp: string, type: string) =>
 
 before(async () => {
   h = await harness('2026-03-11T07:30:00Z'); c = await cast(h);
-  await h.db.query(`INSERT INTO work_locations (name, lat, lng, radius_m) VALUES ('المكتب', $1, $2, 100)`, [OFFICE.lat, OFFICE.lng]);
+  const office = (await h.db.query(`INSERT INTO work_locations (name, lat, lng, radius_m) VALUES ('المكتب', $1, $2, 100) RETURNING id`, [OFFICE.lat, OFFICE.lng])).rows[0].id;
   await h.call(c.t.owner, 'PATCH', '/settings', { trackingEnabled: true, trackingStaleMinutes: 0, awayMarginM: 50, checkinReminderMinutes: 0 });
+  assert.equal((await h.call(c.t.owner, 'PATCH', `/work-locations/${office}`, { wifi: [{ bssid: AP, ssid: 'NET' }] })).status, 200);
   at('2026-03-11T08:05:00Z');
   for (const t of [c.t.e1, c.t.e2, c.t.e3]) assert.equal((await h.call(t, 'POST', '/attendance/check-in', {})).status, 201);
   at('2026-03-11T08:10:00Z');
@@ -58,7 +62,7 @@ test('left a little before the end (an exit in the shift): after the end the che
   const r = await ping(c.t.e3, FAR);
   assert.equal(r.state, false, 'a strong reading far away: the exit, in the shift');
   at('2026-03-11T16:05:00Z'); // 18:05
-  const after = await ping(c.t.e3, FAR);
+  const after = await ping(c.t.e3, FAR, 10, gone);
   assert.deepEqual([after.tracking, after.reason], [false, 'auto_checked_out']);
   assert.equal(new Date((await outAt(c.ids.e3))!).toISOString(), '2026-03-11T15:58:00.000Z');
 });
@@ -72,7 +76,7 @@ test('after the shift: still followed; inside = nothing; his exit = his check-ou
   assert.equal(await outAt(c.ids.e1), null);
   const exitsBefore = await notes(c.ids.e1, 'unauthorized_exit');
   at('2026-03-11T16:40:00Z'); // 18:40
-  const left = await ping(c.t.e1, FAR);
+  const left = await ping(c.t.e1, FAR, 10, gone);
   assert.deepEqual([left.tracking, left.reason], [false, 'auto_checked_out']);
   assert.equal(new Date((await outAt(c.ids.e1))!).toISOString(), '2026-03-11T16:40:00.000Z');
   assert.equal(await notes(c.ids.e1, 'unauthorized_exit'), exitsBefore, 'no exit alarm after the shift');

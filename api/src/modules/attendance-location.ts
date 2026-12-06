@@ -15,7 +15,7 @@
  * Before 099 is installed every column read here is missing: the policy falls back to today's values and the punch
  * works exactly as before (the evidence row simply has no location_check).
  */
-import { attendanceState, type AttendanceState, gnssFixOf, markFarSeen, officeByWifiEvidence, officeWifiPresence, parseSeen, scanReportOf, WIFI_MAX_AGE_S, wifiDisagreement } from '../lib/office-wifi.ts';
+import { atEcho, attendanceState, type AttendanceState, gnssFixOf, officeEchoes, markFarSeen, officeByWifiEvidence, officeWifiPresence, parseSeen, scanReportOf, WIFI_MAX_AGE_S, wifiDisagreement } from '../lib/office-wifi.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, invalid, type ErrorCode } from '../http/errors.ts';
 import { num } from '../http/validate.ts';
@@ -309,7 +309,9 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
     { acc, distanceM: reading && Number.isFinite(reading.lat) && Number.isFinite(reading.lng) ? farFrom(reading.lat, reading.lng) : null }) : 'none';
   const conflict = disagreement === 'gnss';
   // remembered with WHO heard it (hashed): one employee alone never untrusts an office access point (FAR_OBSERVERS)
-  if (conflict) await markFarSeen(q, [heard!.bssid], opts.now, opts.employeeId ?? 'unknown');
+  // 2026-12-06: never when that fix sits on the office's network echo (it is the Wi-Fi location again, not independent);
+  // the punch's own decision is unchanged here (acceptance rules are not part of this change)
+  if (conflict && !atEcho(gnss, await officeEchoes(q, opts.now))) await markFarSeen(q, [heard!.bssid], opts.now, opts.employeeId ?? 'unknown');
   const wifiOffice = conflict ? null : heard;
   // the diagnosis of the Wi-Fi side (office access points only)
   const scan = scanReportOf(body.wifiScan);

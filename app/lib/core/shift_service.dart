@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'app_version.dart';
 import 'office_geofence.dart';
+import 'exit_alarm.dart';
 import 'office_wifi.dart';
 import 'ring_alert.dart';
 import 'token_store.dart';
@@ -76,7 +77,7 @@ class ShiftService {
     try {
       final p = await SharedPreferences.getInstance();
       await p.setBool('bg_tracking_on', false);
-      await p.remove('bg_ringed_outside');
+      await ExitAlarm.clear(p); // the follow-up ends: so does any exit episode
       final s = FlutterBackgroundService();
       if (await s.isRunning()) s.invoke('stop');
     } catch (_) {}
@@ -118,6 +119,9 @@ class _Worker {
   DateTime? _lastFix;
   bool _done = false;
   bool _urgent = false;
+  // 2026-12-06: one fix at a time — the position stream and the 2-minute watchdog could run two at once (two rings)
+  bool _inFix = false;
+  bool _rangNow = false; // this fix rang the exit alarm (the server is told at once)
   DateTime? _recheckAt;
   ({String bssid, String? ssid})? _wifi;
   List<WifiSighting> _seen = const [];
@@ -166,23 +170,32 @@ class _Worker {
   }
 
   Future<void> _onFix(Position pos) async {
-    if (_done) return;
+    if (_done || _inFix) return; // a fix already being handled: this one is dropped (the next comes within a minute)
+    _inFix = true;
+    try {
+      await _handleFix(pos);
+    } finally {
+      _inFix = false;
+    }
+  }
+
+  Future<void> _handleFix(Position pos) async {
     _lastFix = DateTime.now();
     final p = await _prefs();
     final token = await TokenStore.read(); // the secure storage on Android (VA-04), the legacy copy while it migrates
     if (p.getBool('bg_tracking_on') != true || token == null || token.isEmpty) return finish();
     api.token = token;
-    final rangBefore = p.getBool('bg_ringed_outside') == true;
     _wifi = await OfficeWifi.current();
     final scan = await OfficeWifi.scan();
     _seen = scan.seen;
     _scanStatus = scan.status;
     // 2026-12-05: only a GPS-provider fix can contradict the office Wi-Fi (the fused one indoors comes from the Wi-Fi)
     _gnss = await OfficeWifi.gnss();
+    _rangNow = false;
     final outside = await _checkOffice(p, pos);
     if (_done) return; // switched off for this employee: stopped, nothing sent
     // the phone rang just now: tell the server at once (it alerts the managers), not at the next interval
-    final rang = outside == true && !rangBefore && p.getBool('bg_ringed_outside') == true;
+    final rang = _rangNow;
     _status(outside);
     final every = Duration(minutes: p.getInt('bg_tracking_interval') ?? 5) - const Duration(seconds: 20);
     // an unconfirmed outside reading, or the server asked for the next reading soon: sent now (at most every 50 s)
@@ -255,11 +268,13 @@ class _Worker {
   Future<bool?> _checkOffice(SharedPreferences p, Position pos) async {
     List<Map<String, dynamic>> offices = [];
     double margin = 0, weakFixM = defaultWeakFixM;
+    List<Map<String, dynamic>> echoes = [];
     try {
       final j = jsonDecode(p.getString('offices_cache') ?? '{}') as Map<String, dynamic>;
       offices = ((j['offices'] as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       margin = ((j['margin'] ?? 0) as num).toDouble();
       weakFixM = ((j['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
+      echoes = echoesOf(j['networkEchoes']);
     } catch (_) {}
     _offices = offices;
     // the server's Confidence Engine (office_geofence.dart): outline or circle; a weak, edge, frozen-network or
@@ -274,12 +289,11 @@ class _Worker {
     final now = DateTime.now();
     // the office Wi-Fi (connected, or heard in a scan): loud = in the office whatever the GPS says indoors; faint = near
     // it, so only a strong GPS reading is an exit; not heard = the GPS decides (a fake location never counts)
-    final strong = strongOutside(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin);
-    final ev = OfficeWifi.withWifi(
-        exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now),
-        OfficeWifi.presence(_wifi?.bssid, _seen, offices),
-        mocked: pos.isMocked, strongGpsOutside: strong,
-        gpsConflict: gnssContradictsWifi(_gnss, offices));
+    // + 2026-12-06: a reading on the office's network echo point says nothing (pure: officeExitEvidence)
+    final o = officeExitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen,
+        prev: prev, at: now, mocked: pos.isMocked, connected: _wifi?.bssid, seen: _seen, scan: _scanStatus,
+        gnss: _gnss, echoes: echoes);
+    final ev = o.evidence, strong = o.strong;
     if (ev != Evidence.none) {
       await p.setDouble('bg_trusted_lat', pos.latitude);
       await p.setDouble('bg_trusted_lng', pos.longitude);
@@ -294,7 +308,7 @@ class _Worker {
     }
     if (ev == Evidence.none) return null;
     if (ev == Evidence.inside) {
-      await p.remove('bg_ringed_outside');
+      await ExitAlarm.clear(p); // back inside: the exit episode is over (a new exit rings again)
       return false;
     }
     // an outside reading not confirmed yet: tell the server now (it asks for the next one soon), no ring yet
@@ -302,7 +316,7 @@ class _Worker {
       _urgent = true;
       return null;
     }
-    if (p.getBool('bg_ringed_outside') == true || await _allowedOut(p)) return true;
+    if (ExitAlarm.latched(p, now) || await _allowedOut(p)) return true;
     // «تتبع أثناء العمل» / «حضور وانصراف» switched off since the shift started: no ring, the service stops
     // (asked at the moment of leaving; with no internet the phone rings on its last known settings)
     if (!await _stillFollowed(p)) {
@@ -314,7 +328,9 @@ class _Worker {
       _urgent = true; // tell the server now: his exit is his check-out
       return true;
     }
-    await p.setBool('bg_ringed_outside', true);
+    // this exit rings once: not again if the server's push (or another fix) already rang it
+    if (!await ExitAlarm.claim(p, now)) return true;
+    _rangNow = true;
     try {
       await RingAlert.show(id: 7001, title: 'إنت برّه نطاق المكتب ⚠️',
           body: 'ارجع المكتب، أو اطلب إذن / معاينة من التطبيق.', payload: 'unauthorized_exit_self');
