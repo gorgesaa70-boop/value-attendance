@@ -113,12 +113,24 @@ class RingAlert {
     } catch (_) {}
   }
 
+  /// a notification with this id is still showing (Android 6+; false when it cannot be told)
+  static Future<bool> ringing(int id) async {
+    try {
+      final active = await _android?.getActiveNotifications() ?? const [];
+      return active.any((n) => n.id == id);
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> show({required int id, required String title, required String body, String? payload}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final call = callKind(payload);
     if (call != null) {
       // one call at a time per kind; the text of the call screen
       id = call == 'exit' ? callExit : callCheckIn;
+      // 2026-12-06: the same call still ringing is not posted again (re-posting restarts its insistent sound)
+      if (await ringing(id)) return;
       title = 'Valunivo Call';
       body = call == 'exit' ? 'خرجت بدون إذن' : 'ابدأ عملك الآن';
     }

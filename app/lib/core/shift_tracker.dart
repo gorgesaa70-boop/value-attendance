@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'app_version.dart';
 import 'office_geofence.dart';
+import 'exit_alarm.dart';
 import 'office_wifi.dart';
 import 'ring_alert.dart';
 import 'shift_service.dart';
@@ -34,7 +35,7 @@ class ShiftTracker {
   double _marginM = 0;
   double _weakFixM = defaultWeakFixM;
   List<Map<String, dynamic>> _echoes = []; // 2026-12-06: the office's network echo points (/tracking/config networkEchoes)
-  bool _ringedOutside = false;
+  bool _sending = false; // 2026-12-06: one reading at a time (overlapping readings could ring twice)
 
   /// The approved permission / visit right now (kept on the phone so it also works offline).
   Future<bool> _allowedOut() async {
@@ -82,14 +83,14 @@ class ShiftTracker {
     _pendingOut = c.pendingSince;
     if (ev == Evidence.none) return false;
     if (ev == Evidence.inside) {
-      _ringedOutside = false;
+      await ExitAlarm.clear(await SharedPreferences.getInstance()); // back inside: a new exit rings again
       return false;
     }
     if (!c.confirmed) {
       _urgent = true;
       return false;
     }
-    if (_ringedOutside || await _allowedOut()) return false;
+    if (ExitAlarm.latched(await SharedPreferences.getInstance(), now) || await _allowedOut()) return false;
     // «تتبع أثناء العمل» / «حضور وانصراف» switched off since the shift started: no ring, stop
     // (asked at the moment of leaving; with no internet the phone rings on its last known settings)
     Map<String, dynamic>? cfg;
@@ -110,7 +111,8 @@ class ShiftTracker {
       _urgent = true; // tell the server now: his exit is his check-out
       return false;
     }
-    _ringedOutside = true;
+    // this exit rings once: not again if the server's push (or another reading) already rang it
+    if (!await ExitAlarm.claim(p, now)) return false;
     await RingAlert.init();
     await RingAlert.show(id: 7001, title: 'إنت برّه نطاق المكتب ⚠️',
         body: 'ارجع المكتب، أو اطلب إذن / معاينة من التطبيق.', payload: 'unauthorized_exit_self');
@@ -209,6 +211,16 @@ class ShiftTracker {
   }
 
   Future<void> _send(Position pos) async {
+    if (_sending) return;
+    _sending = true;
+    try {
+      await _sendOne(pos);
+    } finally {
+      _sending = false;
+    }
+  }
+
+  Future<void> _sendOne(Position pos) async {
     _wifi = await OfficeWifi.current();
     final scan = await OfficeWifi.scan();
     _seen = scan.seen;
@@ -257,6 +269,5 @@ class ShiftTracker {
     _timer?.cancel();
     _timer = null;
     _lastSent = null;
-    _ringedOutside = false;
   }
 }

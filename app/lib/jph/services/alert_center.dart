@@ -22,6 +22,7 @@ import '../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../widgets/top_banner.dart';
 import '../widgets/incoming_call.dart';
+import '../../core/exit_alarm.dart';
 import '../../core/ring_alert.dart';
 import '../pages/leave_summary.dart';
 import '../pages/advance_request_page.dart';
@@ -433,7 +434,9 @@ class AlertCenter with WidgetsBindingObserver {
     final call = RingAlert.callKind('${n['type']}');
     final nav = _nav;
     if (call != null && nav != null) {
-      await IncomingCall.show(nav, call);
+      // 2026-12-06: an exit this phone already rang for (its tracker or the push) is not called a second time
+      final again = call == 'exit' && !await ExitAlarm.claim(await SharedPreferences.getInstance(), DateTime.now());
+      if (!again) await IncomingCall.show(nav, call);
       try { await JphBridge.api.post('/notifications/${n['id']}/read', {}); } catch (_) {}
       return;
     }
