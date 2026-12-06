@@ -8,6 +8,7 @@ import { canHrOperate, canOffice, hrDesk, hrOperators } from './cash.ts';
 import { holdersOf, notify } from './notify.ts';
 import { leadForReservation, leadFromUnit } from './leads.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { provisionNewProject } from './project-forms.ts';
 
 /**
  * المشاريع الحصري — see db/migrations/040_exclusive_projects.sql for the rules.
@@ -367,6 +368,8 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       await audit(q, a.id, 'exclusive.project.create', 'commission_project', x.id, undefined, x);
       return x;
     });
+    // استمارات مشاريع: the new project's two default templates (once migration 107 is applied; never fails the creation)
+    await provisionNewProject(db, p.id, a.id);
     return ok({ project: shapeProject(p) }, 201);
   });
 

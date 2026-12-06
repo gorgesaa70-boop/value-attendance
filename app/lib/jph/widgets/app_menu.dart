@@ -14,6 +14,7 @@ import '../pages/closing/year_closing_page.dart';
 import '../pages/commissions/commissions_page.dart';
 import '../pages/custody/custody_assets_page.dart';
 import '../pages/exclusive/exclusive_projects_page.dart';
+import '../pages/project_forms/project_forms_page.dart';
 import '../pages/leave_summary.dart';
 import '../pages/multi_company/company_info_page.dart';
 import '../pages/multi_company/company_logo_page.dart';
@@ -86,6 +87,8 @@ class AppMenu {
       MenuEntry('commissions', 'العمولات', Icons.workspace_premium_rounded, page: () => const CommissionsPage(requestsOnly: true)),
       if (office || ApiService.can('cash.hr_operate')) MenuEntry('developers', 'المطورين', Icons.business_rounded, page: () => const DevelopersPage()),
       if (sales) MenuEntry('clients', 'العملاء', Icons.people_alt_rounded, page: () => const ClientsPage()),
+      // استمارات مشاريع: each project's booking / contract templates (a unit's own forms open from the unit)
+      if (ProjectFormsPage.canOpen) MenuEntry('project_forms', 'استمارات مشاريع', Icons.description_rounded, page: () => const ProjectFormsPage()),
     ];
   }
 

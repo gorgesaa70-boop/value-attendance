@@ -4843,4 +4843,18 @@ const Map<String, String> uiEn = {
   '{0} لغى مديونية': '{0} cancelled a debt',
   '{0} كتب على مديونية': '{0} commented on a debt',
   'ميعاد السداد اتغيّر': 'The due date changed',
+  // استمارات مشاريع
+  'استمارات مشاريع': 'Project Forms',
+  'استمارة تعاقد': 'Contract Form',
+  'إعداد الصفحة': 'Page setup',
+  'معاينة': 'Preview',
+  'حفظ نهائي': 'Save final',
+  'اعتماد إصدار': 'Publish version',
+  'الإصدارات': 'Versions',
+  'إعادة تسمية': 'Rename',
+  'طباعة / PDF': 'Print / PDF',
+  'تعديل القالب': 'Edit template',
+  'اجعله القالب الافتراضي': 'Make default',
+  'استمارة الحجز / التعاقد (من قالب المشروع)': 'Booking / contract form (project template)',
+  'النشطة': 'Active',
 };
