@@ -35,7 +35,6 @@ export const stageShape = (x: any) => ({ key: x.key, name: x.name_ar, kind: x.ki
   alertMinutes: x.alert_minutes, delayMinutes: x.delay_minutes, sort: x.sort, active: x.active, builtin: x.builtin,
   action: x.active && (x.kind === 'action' || x.kind === 'lost') });
 const SM_OF = `NULLIF(COALESCE(e.sales_manager_id, t.manager_id), e.id)`;
-const MAX_IMPORT = 1000;
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const n = (v: unknown) => Number(v ?? 0);
@@ -166,6 +165,8 @@ export function shape(l: any, now: Date, pendingMin: number, seesDup = false) {
     lastActionAt: iso(l.last_action_at), lastActionByName: l.last_by_name ?? null, lastComment: l.last_comment, noAnswerCount: l.no_answer_count,
     assignedTo: l.assigned_to ? { id: l.assigned_to, name: l.assigned_name } : null, assignedAt: iso(l.assigned_at),
     project: l.project_id ? { id: l.project_id, name: l.project_name } : null,
+    // «هيتحدد بعد المكالمة» (108) — told apart from a lead that simply has no project (a form, a marketing company …)
+    projectPending: l.project_pending === true,
     channel: l.channel_id ? { id: l.channel_id, name: l.channel_name } : null,
     campaign: l.campaign_id ? { id: l.campaign_id, name: l.campaign_name } : null,
     cancelReason: l.cancel_reason_id ? { id: l.cancel_reason_id, name: l.cancel_reason_name } : null,
@@ -189,7 +190,9 @@ export async function ref(q: Q, table: string, id: unknown, field: string, msg: 
 }
 
 export interface NewLead { fullName: string; phone: string; extraPhones: string[]; email: string; budget: number | null; kind: 'fresh' | 'cold';
-  channelId: string | null; campaignId: string | null; projectId: string | null; notes: string }
+  channelId: string | null; campaignId: string | null; projectId: string | null; notes: string;
+  /** «هيتحدد بعد المكالمة»: no project yet, on purpose (108) */
+  projectPending?: boolean }
 
 export function readLead(b: Record<string, unknown>): NewLead {
   const fullName = str(b, 'fullName', { min: 2, max: 120 })!;
@@ -207,7 +210,7 @@ export function readLead(b: Record<string, unknown>): NewLead {
 }
 
 /** an existing lead with the same number (main or extra) */
-async function findDuplicate(q: Q, phones: string[]) {
+export async function findDuplicate(q: Q, phones: string[]) {
   const norms = [...new Set(phones.map(phoneNorm).filter((p) => p.length >= 7))];
   return one(q, `SELECT l.*, e.full_name AS assigned_name, e.status AS assigned_status FROM leads l LEFT JOIN employees e ON e.id = l.assigned_to
                   WHERE l.duplicate_of IS NULL AND (l.phone_norm = ANY($1::text[]) OR EXISTS (
@@ -266,11 +269,11 @@ export async function insertLead(q: Q, a: Actor | null, x: NewLead, assignTo: st
   let to = assignTo;
   if (!repeat && dup && dup.assigned_to && dup.assigned_status === 'active') to = dup.assigned_to;
   const l = await one(q, `INSERT INTO leads (full_name, phone, phone_norm, extra_phones, email, budget, kind, channel_id, campaign_id, project_id,
-        notes, created_by, created_at, updated_at, stage_changed_at, assigned_to, assigned_at, assigned_by, duplicate_of, assign_pool)
+        notes, created_by, created_at, updated_at, stage_changed_at, assigned_to, assigned_at, assigned_by, duplicate_of, assign_pool, project_pending)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$13,$14,CASE WHEN $14::uuid IS NULL THEN NULL ELSE $13::timestamptz END,
-              CASE WHEN $14::uuid IS NULL THEN NULL ELSE $12::uuid END,$15,$16) RETURNING *`,
+              CASE WHEN $14::uuid IS NULL THEN NULL ELSE $12::uuid END,$15,$16,$17) RETURNING *`,
     [x.fullName, x.phone, phoneNorm(x.phone), x.extraPhones, x.email, x.budget, x.kind, x.channelId, x.campaignId, x.projectId, x.notes, by, now, to,
-      dup?.id ?? null, pool.length > 1 ? pool : []]);
+      dup?.id ?? null, pool.length > 1 ? pool : [], !x.projectId && x.projectPending === true]);
   await log(q, l.id, source, by, {});
   if (dup) await log(q, l.id, 'duplicate', by, { of: dup.id, ofRef: Number(dup.ref_no) });
   if (to) await log(q, l.id, 'assign', by, { to, mode: dup && to === dup.assigned_to ? 'duplicate' : pool.length > 1 ? 'turn' : 'manual', turn: pool.length > 1 });
@@ -413,6 +416,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       x.projectId = await ref(q, 'commission_projects', x.projectId, 'projectId', 'اختار المشروع');
       // «هيتحدد بعد المكالمة»: the project is set later, from the lead
       if (!x.projectId && b.projectLater !== true) throw invalid('اختار المشروع', { field: 'projectId' });
+      x.projectPending = !x.projectId && b.projectLater === true;
       // a number already in the leads is never added again by hand: «الليد ده موجود» — and with whom only for
       // المالك / المدير العام / المسؤول الإداري (the salesmen and the rest are not told who has it)
       const dup = await refuseExisting(q, a.id, [x.phone, ...x.extraPhones], b.confirmDuplicate === true);
@@ -450,65 +454,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
   // ------------------------------------------------------------------ import (Excel rows, sent as JSON by the app)
   r.post('/leads/import', async (req) => {
     const a = await auth(req);
-    if (!has(a, 'leads.import')) throw forbidden('مش مسموح لك تستورد ليدز');
-    const b = obj(req.body);
-    const rows = Array.isArray(b.rows) ? b.rows : [];
-    if (!rows.length) throw invalid('الملف فاضي', { field: 'rows' });
-    if (rows.length > MAX_IMPORT) throw invalid(`أقصى عدد ${MAX_IMPORT} ليد في المرة`, { field: 'rows' });
-    const kind = oneOf(b, 'kind', ['fresh', 'cold'] as const, true) ?? 'fresh';
-    const now = clock();
-    const result = await db.tx(async (q) => {
-      const defProject = await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع');
-      const defChannel = await ref(q, 'lead_channels', b.channelId, 'channelId', 'اختار القناة');
-      const defCampaign = await ref(q, 'lead_campaigns', b.campaignId, 'campaignId', 'اختار الحملة');
-      const ids = await pickAssignees(q, a, b);
-      const turn = ids.length ? await rotation(q, ids) : [];
-      const projects = new Map((await q.query(`SELECT id, lower(trim(name)) AS k FROM commission_projects WHERE status = 'active'`)).rows.map((p) => [p.k, p.id]));
-      const channels = new Map((await q.query(`SELECT id, lower(trim(name)) AS k FROM lead_channels WHERE active`)).rows.map((p) => [p.k, p.id]));
-      const seen = new Set<string>();
-      const failed: { row: number; error: string }[] = [];
-      let created = 0, duplicates = 0, k = 0;
-      const perPerson = new Map<string, number>();
-      for (let i = 0; i < rows.length; i++) {
-        const raw = rows[i] && typeof rows[i] === 'object' ? rows[i] as Record<string, unknown> : {};
-        const text = (v: unknown) => (v === undefined || v === null ? '' : String(v).trim());
-        const row: Record<string, unknown> = { ...raw, fullName: text(raw.fullName), phone: text(raw.phone), email: text(raw.email), notes: text(raw.notes) };
-        const budget = Number(String(raw.budget ?? '').replace(/[^\d.]/g, ''));
-        row.budget = text(raw.budget) && Number.isFinite(budget) ? budget : undefined;
-        row.extraPhones = text(raw.phone2) ? [text(raw.phone2)] : [];
-        if (text(row.fullName).length < 2) { failed.push({ row: i + 1, error: 'الاسم ناقص' }); continue; }
-        if (phoneNorm(row.phone).length < 7) { failed.push({ row: i + 1, error: 'رقم الموبايل ناقص أو غلط' }); continue; }
-        await q.query('SAVEPOINT imp');
-        try {
-          const x = readLead({ ...row, kind });
-          const norm = phoneNorm(x.phone);
-          if (seen.has(norm)) { await q.query('RELEASE SAVEPOINT imp'); failed.push({ row: i + 1, error: 'الرقم متكرر في الملف' }); continue; }
-          seen.add(norm);
-          const pName = String(row.project ?? '').trim().toLowerCase(), cName = String(row.channel ?? '').trim().toLowerCase();
-          x.projectId = (pName && projects.get(pName)) || defProject;
-          x.channelId = (cName && channels.get(cName)) || defChannel;
-          x.campaignId = defCampaign;
-          if (!x.projectId) { await q.query('RELEASE SAVEPOINT imp'); failed.push({ row: i + 1, error: 'المشروع مش معروف' }); continue; }
-          const to = turn.length ? turn[k % turn.length] : null;
-          const res = await insertLead(q, a, x, to, now, 'import', ids);
-          await q.query('RELEASE SAVEPOINT imp');
-          if (res.to === to) k++;
-          created++;
-          if (res.duplicate) duplicates++;
-          if (res.to && res.to !== a.id) perPerson.set(res.to, (perPerson.get(res.to) ?? 0) + 1);
-        } catch (e: any) {
-          await q.query('ROLLBACK TO SAVEPOINT imp');
-          failed.push({ row: i + 1, error: e?.message ?? 'خطأ' });
-        }
-      }
-      for (const [to, count] of perPerson) {
-        await notify(q, { to, type: 'lead_assigned', title: `اتوزع عليك ${count} ليد ${kind === 'cold' ? 'كولد' : 'فريش'}`, body: 'ابدأ كلّمهم',
-          entity: 'lead', dedupeKey: `lead:import:${to}:${now.getTime()}` });
-      }
-      await audit(q, a.id, 'lead.import', 'lead', null, undefined, { created, duplicates, failed: failed.length });
-      return { created, duplicates, failed };
-    });
-    return ok(result, 201);
+    const { importLeads } = await import('./leads-import.ts');
+    const r = await importLeads(db, a, req.body, clock());
+    return ok(r.body, r.status);
   });
 
   // ------------------------------------------------------------------ «إضافة أكشن»
@@ -1183,7 +1131,13 @@ export const leadsModule: Module = (r, { db, clock }) => {
       if (b.kind !== undefined) put('kind', oneOf(b, 'kind', ['fresh', 'cold'] as const), 'kind');
       if (b.rating !== undefined) put('rating', b.rating === null || b.rating === '' ? null : oneOf(b, 'rating', ['hot', 'warm', 'cold'] as const), 'rating');
       if (b.notes !== undefined) put('notes', (str(b, 'notes', { optional: true, max: 2000 }) ?? '').trim(), 'notes');
-      if (b.projectId !== undefined) put('project_id', await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع'), 'projectId');
+      if (b.projectLater === true) {
+        // «هيتحدد بعد المكالمة» (108): no project yet, on purpose
+        put('project_id', null, 'projectId'); vals.push(true); set.push(`project_pending = $${vals.length}`);
+      } else if (b.projectId !== undefined) {
+        put('project_id', await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع'), 'projectId');
+        vals.push(false); set.push(`project_pending = $${vals.length}`);
+      }
       if (b.extraPhones !== undefined) {
         const extras = Array.isArray(b.extraPhones) ? b.extraPhones.filter((x): x is string => typeof x === 'string' && phoneNorm(x).length >= 7).slice(0, 5) : [];
         put('extra_phones', extras.map((x) => x.trim()), 'extraPhones');

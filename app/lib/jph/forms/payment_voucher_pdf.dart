@@ -13,6 +13,7 @@ import '../widgets/app_background.dart';
 import '../widgets/jph_form_ui.dart';
 import 'reservation_form_pdf.dart' show arabicWords;
 import '../widgets/doc_logos.dart';
+import '../pages/doc_templates/doc_print.dart';
 
 /// «إيصال صرف نقدية» of an expense (الإيجار، الأوفيس بوي، الفواتير …): printed, signed by whoever received the money,
 /// then its photo is added to the expense. The same voucher prints a transfer between the boxes or a payout (سلفة / قبض …)
@@ -35,6 +36,12 @@ class PaymentVoucher {
       ],
       'signers': ['المسلِّم', 'المستلم', 'المدير'],
       'fileName': 'إيصال تحويل ${t['refNo'] ?? ''}',
+      // the same values for its template (قوالب مستندات التطبيق → voucher_transfer)
+      'docType': 'voucher_transfer', 'docSource': 'transfer:${t['id'] ?? t['refNo'] ?? ''}',
+      'docValues': {
+        'from_box': toHr ? 'خزنة المكتب' : 'خزنة المحاسب', 'to_box': toHr ? 'خزنة المحاسب' : 'خزنة المكتب',
+        'reason': '${t['reason'] ?? t['label'] ?? ''}', 'executed_by': t['executedByName'], 'received_by': t['receivedByName'],
+      },
     };
   }
 
@@ -58,6 +65,8 @@ class PaymentVoucher {
       ],
       'signers': ['المستلم', 'المحاسب', 'المدير'],
       'fileName': 'إيصال صرف $kind - ${e['toName'] ?? ''}',
+      'docType': 'voucher_payout', 'docSource': 'payout:${e['id'] ?? e['refNo'] ?? ''}',
+      'docValues': {'payout_kind': kind, 'recipient_name': '${e['toName'] ?? ''}', 'purpose': '$kind${month.isNotEmpty ? ' — شهر $month' : ''}$extra'},
     };
   }
 
@@ -76,7 +85,42 @@ class PaymentVoucher {
       ],
       'signers': ['المستلم عن الشركة', 'المحاسب', 'المدير'],
       'fileName': 'إيصال صرف $what - ${c['name'] ?? ''} - $month',
+      'docType': 'voucher_company', 'docSource': 'marketing_company:${c['id'] ?? ''}:$month',
+      'docValues': {
+        'what': what, 'payee_company': '${c['name'] ?? ''}',
+        'purpose': fixed ? 'الراتب الثابت — شهر $month' : 'العمولة المستحقة${month.isEmpty ? '' : ' — حتى شهر $month'}',
+      },
     };
+  }
+
+  /// The voucher [x] for its template (قوالب مستندات التطبيق): its type, its record and the values it shows — the same
+  /// ones the built-in voucher prints (number, day, amount, names, reason). The words of the amount are the server's.
+  static Future<({String type, String source, Map<String, dynamic> values})> templateOf(Map<String, dynamic> x) async {
+    final amount = (x['amount'] as num?) ?? num.tryParse('${x['amount']}') ?? 0;
+    final common = <String, dynamic>{
+      'company_name': await DocLogos.companyName(),
+      'company_logo': await companyLogoDataUrl(fallbackAsset: 'assets/forms/reservation/value_group_logo.png'),
+      'ref_no': '${x['refNo'] ?? ''}',
+      // the day the built-in voucher prints (its moment in local time, else today)
+      'date': localDay(x['occurredAt']).isEmpty ? localDay(DateTime.now().toIso8601String()) : localDay(x['occurredAt']),
+      'amount': amount,
+    };
+    if (x['docType'] != null) {
+      final v = {...common, ...((x['docValues'] as Map?) ?? const {}).cast<String, dynamic>()};
+      if (x['docType'] == 'voucher_company') v.remove('ref_no'); // printed before paying: no number yet
+      return (type: '${x['docType']}', source: '${x['docSource'] ?? x['docType']}', values: v);
+    }
+    // an expense (المصروفات): the voucher's own rows
+    return (
+      type: 'voucher_expense',
+      source: 'expense:${x['id'] ?? x['refNo'] ?? x['beneficiary'] ?? ''}',
+      values: {
+        ...common,
+        'beneficiary': '${x['beneficiary'] ?? ''}', 'category': '${x['category'] ?? ''}', 'reason': '${x['reason'] ?? ''}',
+        'payment_method': x['paymentMethod'] == 'bank' ? 'تحويل بنكي' : 'نقداً', 'cashbox': x['cashbox'] == 'hr' ? 'خزنة المحاسب' : 'خزنة المكتب',
+        'notes': '${x['notes'] ?? ''}'.trim(),
+      },
+    );
   }
 
   static Future<Uint8List> build(Map<String, dynamic> x) async {
@@ -199,13 +243,54 @@ String _group(num v) {
   return b.toString();
 }
 
-class PaymentVoucherPage extends StatelessWidget {
+/// The voucher's preview / print / share screen. When its type has a published template (قوالب مستندات التطبيق) it is
+/// printed with it; otherwise — and on any problem reaching it — the built-in voucher below, exactly as before.
+class PaymentVoucherPage extends StatefulWidget {
   final Map<String, dynamic> expense;
   const PaymentVoucherPage({super.key, required this.expense});
 
   @override
+  State<PaymentVoucherPage> createState() => _PaymentVoucherPageState();
+}
+
+class _PaymentVoucherPageState extends State<PaymentVoucherPage> {
+  Map<String, dynamic> get expense => widget.expense;
+  bool _checking = docTemplatesPrintHere;
+  IssuedDoc? _issued;
+  ({String type, String source, Map<String, dynamic> values})? _t;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_checking) _check();
+  }
+
+  Future<void> _check() async {
+    IssuedDoc? d;
+    try {
+      _t = await PaymentVoucher.templateOf(expense);
+      d = await issueIfCustomized(_t!.type, sourceKey: _t!.source, values: _t!.values, title: _title);
+    } catch (_) {
+      d = null; // the built-in voucher
+    }
+    if (mounted) setState(() { _issued = d; _checking = false; });
+  }
+
+  String get _title => '${expense['voucherTitle'] ?? 'إيصال صرف'}';
+
+  @override
   Widget build(BuildContext context) {
     final isDark = context.watch<AppController>().isDark;
+    if (_checking) {
+      return AppBackground(child: Scaffold(backgroundColor: Colors.transparent, body: SafeArea(child: Column(children: [
+        JphUi.header(context, isDark: isDark, isRTL: true, title: _title),
+        const Expanded(child: Center(child: CircularProgressIndicator())),
+      ]))));
+    }
+    final d = _issued, t = _t;
+    if (d != null && t != null) {
+      return issuedPreview(d, title: _title, again: () => issueIfCustomized(t.type, sourceKey: t.source, values: t.values, title: _title));
+    }
     return AppBackground(
       child: Directionality(
         textDirection: ui.TextDirection.rtl,

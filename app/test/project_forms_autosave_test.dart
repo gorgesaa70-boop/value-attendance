@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jph_real_estate_hr/jph/pages/project_forms/autosave.dart';
 import 'package:jph_real_estate_hr/jph/pages/project_forms/editor_bridge.dart';
@@ -127,7 +128,7 @@ void main() {
     a.dispose();
   });
 
-  test('page size of the settings for the PDF; the editor is the web app\'s only', () {
+  test('page size of the settings for the PDF; where the editor runs (web app, Android — not Windows)', () {
     final a4 = pdfFormatOf({'size': 'A4'});
     expect(a4.width, closeTo(210 * PdfPageFormat.mm, 0.01));
     expect(a4.height, closeTo(297 * PdfPageFormat.mm, 0.01));
@@ -135,6 +136,11 @@ void main() {
     expect(l.width, closeTo(210 * PdfPageFormat.mm, 0.01));
     final c = pdfFormatOf({'size': 'custom', 'width': 100, 'height': 150});
     expect(c.height, closeTo(150 * PdfPageFormat.mm, 0.01));
-    expect(DocEditorBridge.available, isFalse, reason: 'tests run on the VM: no browser editor');
+    // Android: the bundled editor in a WebView (editor_bridge_native.dart); Windows / iOS builds: no editor
+    for (final (p, want) in [(TargetPlatform.android, true), (TargetPlatform.windows, false), (TargetPlatform.iOS, false)]) {
+      debugDefaultTargetPlatformOverride = p;
+      expect(DocEditorBridge.available, want, reason: '$p');
+    }
+    debugDefaultTargetPlatformOverride = null;
   });
 }

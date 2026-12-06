@@ -32,11 +32,16 @@ Future<String> withEmbeddedFonts(String printHtml) async {
 
 /// Print / «حفظ PDF» of a form: the web app opens the browser's print dialog on the laid-out pages (Paged.js);
 /// Android makes the PDF from the same page (no script) and opens the system print / share sheet. [documentId]: a
-/// generated document — the export is recorded.
-Future<void> printForm(BuildContext context, {required String html, required Map<String, dynamic> page, required String title, String? documentId}) async {
+/// generated document — the export is recorded. [render]: the printable page for an engine ('paged' | 'native') when it
+/// is not the project form's (an application document template's preview / issued document).
+typedef PrintRender = Future<String> Function(String engine);
+
+Future<void> printForm(BuildContext context, {required String html, required Map<String, dynamic> page, required String title, String? documentId,
+    PrintRender? render}) async {
+  final r = render ?? (String engine) => PfApi.render(html: html, page: page, engine: engine, title: title);
   try {
     if (kIsWeb) {
-      final ph = await PfApi.render(html: html, page: page, engine: 'paged', title: title);
+      final ph = await r('paged');
       await DocEditorBridge.print(ph);
       if (documentId != null) await PfApi.exported(documentId, 'print');
       return;
@@ -45,7 +50,7 @@ Future<void> printForm(BuildContext context, {required String html, required Map
       if (context.mounted) JphUi.toast(context, {'success': false, 'message': 'الطباعة و PDF للاستمارات من نسخة الويب أو الموبايل'});
       return;
     }
-    final ph = await withEmbeddedFonts(await PfApi.render(html: html, page: page, engine: 'native', title: title));
+    final ph = await withEmbeddedFonts(await r('native'));
     final format = pdfFormatOf(page);
     final ok = await Printing.layoutPdf(name: title, format: format, onLayout: (f) => Printing.convertHtml(format: format, html: ph));
     if (ok && documentId != null) await PfApi.exported(documentId, 'print');
@@ -60,7 +65,9 @@ class PfPreviewPage extends StatefulWidget {
   final Map<String, dynamic> page;
   final String title;
   final String? documentId;
-  const PfPreviewPage({super.key, required this.html, required this.page, required this.title, this.documentId});
+  /// the printable page for an engine, when it is not the project form's (see [printForm])
+  final PrintRender? render;
+  const PfPreviewPage({super.key, required this.html, required this.page, required this.title, this.documentId, this.render});
 
   @override
   State<PfPreviewPage> createState() => _PfPreviewPageState();
@@ -83,7 +90,7 @@ class _PfPreviewPageState extends State<PfPreviewPage> {
   Future<void> _load() async {
     try {
       final engine = kIsWeb ? 'paged' : 'native';
-      var h = await PfApi.render(html: widget.html, page: widget.page, engine: engine, title: widget.title);
+      var h = widget.render != null ? await widget.render!(engine) : await PfApi.render(html: widget.html, page: widget.page, engine: engine, title: widget.title);
       if (!kIsWeb) h = await withEmbeddedFonts(h);
       if (mounted) setState(() => _printHtml = h);
     } catch (e) {
@@ -129,7 +136,7 @@ class _PfPreviewPageState extends State<PfPreviewPage> {
                       ? IconButton(
                           tooltip: 'طباعة / حفظ PDF',
                           icon: const Icon(Icons.print_rounded),
-                          onPressed: () => printForm(context, html: widget.html, page: widget.page, title: widget.title, documentId: widget.documentId))
+                          onPressed: () => printForm(context, html: widget.html, page: widget.page, title: widget.title, documentId: widget.documentId, render: widget.render))
                       : null),
               Expanded(child: body),
             ]),

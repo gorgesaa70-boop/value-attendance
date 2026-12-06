@@ -2,130 +2,15 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/material.dart';
 
-import '../../widgets/glass_ui.dart';
-import '../../widgets/jph_form_ui.dart';
-import 'leads_api.dart';
-import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import 'leads_import_page.dart';
 
-/// استيراد ليدز من ملف إكسيل (.xlsx) أو CSV — up to 1000 a time. The first row is the headers:
-/// الاسم | الموبايل | موبايل 2 | الإيميل | الميزانية | المشروع | القناة | ملاحظات (Arabic or English names).
-/// The project / channel / campaign / fresh-cold / salesmen picked here go to every row that doesn't say its own.
+/// استيراد ليدز من ملف إكسيل (.xlsx) أو CSV: the import page (leads_import_page.dart — preview, column mapping, every
+/// row's outcome and reason, «هيتحدد بعد المكالمة», safe retries). Returns true when the leads list should reload.
 Future<bool> importLeads(BuildContext context, bool isDark, Map<String, dynamic> meta) async {
-  List<Map<String, dynamic>> rows = [];
-  String file = '';
-  String? project, channel, campaign;
-  String kind = 'fresh';
-  List<String> assignees = [];
-  final people = ll(meta['assignees']);
-  String result = '';
-  return leadForm(context, isDark, tr('استيراد ليدز من إكسيل'), (set) {
-    final camps = ll(meta['campaigns']).where((c) => channel == null || c['channelId'] == null || c['channelId'] == channel).toList();
-    return [
-      Text(tr('أول صف في الملف هو العناوين: الاسم، الموبايل، موبايل 2، الإيميل، الميزانية، المشروع، القناة، ملاحظات.\n') +
-          tr('أقصى 1000 عميل في المرة. الرقم المكرر بيروح لنفس السيلز بتاعه.'),
-          style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
-      leadBtn(isDark, file.isEmpty ? tr('اختار الملف (xlsx / csv)') : '$file — ${rows.length} عميل', Icons.upload_file_rounded, () async {
-        final f = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['xlsx', 'csv', 'txt'], withData: true);
-        final x = f?.files.firstOrNull;
-        if (x?.bytes == null) return;
-        try {
-          final table = x!.name.toLowerCase().endsWith('.xlsx') ? readXlsx(x.bytes!) : readCsv(x.bytes!);
-          final parsed = tableToLeads(table);
-          set(() {
-            file = x.name;
-            rows = parsed;
-            result = parsed.isEmpty ? 'مش لاقي عمود الاسم والموبايل في أول صف' : '';
-          });
-        } catch (_) {
-          set(() => result = tr('الملف ده مش مقروء — احفظه xlsx أو CSV وجرّب تاني'));
-        }
-      }, outline: true),
-      if (rows.isNotEmpty)
-        Text('أول عميل: ${rows.first['fullName']} — ${rows.first['phone']}', style: TextStyle(fontWeight: FontWeight.w700, color: JphUi.text(isDark))),
-      refPicker(context, isDark, tr('المشروع (للصفوف اللي من غير مشروع)'), Icons.apartment_rounded, ll(meta['projects']), project, (v) => set(() => project = v)),
-      refPicker(context, isDark, tr('القناة'), Icons.campaign_rounded, ll(meta['channels']), channel, (v) => set(() {
-            channel = v;
-            campaign = null;
-          })),
-      if (camps.isNotEmpty) refPicker(context, isDark, tr('الحملة'), Icons.ads_click_rounded, camps, campaign, (v) => set(() => campaign = v)),
-      SegmentedButton<String>(
-        segments: [ButtonSegment(value: 'fresh', label: Text(tr('جديد'))), ButtonSegment(value: 'cold', label: Text(tr('مكالمات باردة')))],
-        selected: {kind},
-        onSelectionChanged: (s) => set(() => kind = s.first),
-      ),
-      JphUi.picker(
-        isDark: isDark, icon: Icons.groups_rounded, iconColor: Ar.accent, label: tr('وزّع على'),
-        value: assignees.isEmpty ? tr('من غير (تفضل مش متوزعة)') : '${assignees.length} سيلز بالدور',
-        onTap: () async {
-          final v = await pickPeople(context, isDark, tr('وزّع على'), people, selected: assignees);
-          if (v != null) set(() => assignees = v);
-        },
-      ),
-      if (result.isNotEmpty) Text(result, style: TextStyle(fontWeight: FontWeight.w800, color: Ar.red.shade700)),
-    ];
-  }, () async {
-    if (rows.isEmpty) {
-      JphUi.toast(context, {'success': false, 'message': tr('اختار الملف الأول')});
-      return false;
-    }
-    if (rows.length > 1000) {
-      JphUi.toast(context, {'success': false, 'message': 'الملف فيه ${rows.length} — أقصى 1000 في المرة'});
-      return false;
-    }
-    final r = await lpost('/leads/import', {
-      'rows': rows, 'kind': kind, 'projectId': project, 'channelId': channel, 'campaignId': campaign, 'assignees': assignees,
-    }, ok: tr('اتستورد ✅'));
-    if (r['success'] != true) {
-      if (context.mounted) JphUi.toast(context, r);
-      return false;
-    }
-    final failed = ll(r['failed']);
-    if (context.mounted) {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(tr('نتيجة الاستيراد')),
-          content: SingleChildScrollView(
-            child: Text('اتضاف ${r['created']} عميل${(r['duplicates'] ?? 0) > 0 ? ' (منهم ${r['duplicates']} مكرر راح لسيلزه)' : ''}.'
-                '${failed.isEmpty ? '' : '\n\nماتضافش ${failed.length}:\n${failed.take(50).map((f) => 'صف ${(f['row'] as num) + 1}: ${f['error']}').join('\n')}'}'),
-          ),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('تمام')))],
-        ),
-      );
-    }
-    return true;
-  }, saveLabel: tr('استيراد العملاء المحتملين'), saveIcon: Icons.cloud_upload_rounded);
-}
-
-/// the headers we understand → the field
-final _headers = <String, String>{
-  'الاسم': 'fullName', 'اسم العميل': 'fullName', 'name': 'fullName', 'full name': 'fullName', 'client': 'fullName',
-  'الموبايل': 'phone', 'الرقم': 'phone', 'رقم الموبايل': 'phone', 'التليفون': 'phone', 'mobile': 'phone', 'phone': 'phone',
-  'موبايل 2': 'phone2', 'رقم تاني': 'phone2', 'mobile 2': 'phone2', 'phone 2': 'phone2',
-  'الإيميل': 'email', 'الايميل': 'email', 'email': 'email',
-  'الميزانية': 'budget', 'budget': 'budget',
-  'المشروع': 'project', 'project': 'project',
-  'القناة': 'channel', 'channel': 'channel',
-  'ملاحظات': 'notes', 'notes': 'notes', 'comment': 'notes',
-};
-
-List<Map<String, dynamic>> tableToLeads(List<List<String>> t) {
-  if (t.isEmpty) return [];
-  final head = t.first.map((h) => _headers[h.trim().toLowerCase()] ?? _headers[h.trim()] ?? '').toList();
-  if (!head.contains('fullName') || !head.contains('phone')) return [];
-  final out = <Map<String, dynamic>>[];
-  for (final row in t.skip(1)) {
-    if (row.every((c) => c.trim().isEmpty)) continue;
-    final m = <String, dynamic>{};
-    for (var i = 0; i < head.length && i < row.length; i++) {
-      if (head[i].isNotEmpty && row[i].trim().isNotEmpty) m[head[i]] = row[i].trim();
-    }
-    out.add(m);
-  }
-  return out;
+  await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => LeadsImportPage(meta: meta)));
+  return true;
 }
 
 /// CSV / tab-separated (pasted from Excel), UTF-8 (with or without BOM) — quotes handled

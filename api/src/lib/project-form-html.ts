@@ -1,7 +1,15 @@
 import sanitizeHtml from 'sanitize-html';
 import { invalid } from '../http/errors.ts';
 import { DEFAULT_PAGE, type PageSettings } from './project-form-defaults.ts';
-import { BLANK, FIELD_BY_KEY, FIELD_KEYS, formatValue } from './project-form-fields.ts';
+import { BLANK, FIELD_BY_KEY, formatValue, type FieldDef } from './project-form-fields.ts';
+
+/** The merge fields a template may hold and how each value is written: the project forms' catalog by default; each
+ *  application document type has its own (app-doc-types.ts). */
+export interface FieldCatalog {
+  byKey: Map<string, FieldDef>;
+  format: (def: FieldDef, v: string | number | null) => string;
+}
+export const PROJECT_CATALOG: FieldCatalog = { byKey: FIELD_BY_KEY, format: formatValue };
 
 /**
  * The HTML a project form may hold. Everything the editor (Jodit) writes for text, tables, images and page breaks is
@@ -60,11 +68,11 @@ export function fieldsIn(html: string): string[] {
 }
 
 /** A template's HTML from the client: cleaned, size-checked, and every field one the catalog knows. */
-export function cleanTemplateHtml(html: unknown, field = 'html'): string {
+export function cleanTemplateHtml(html: unknown, field = 'html', cat: FieldCatalog = PROJECT_CATALOG): string {
   if (typeof html !== 'string') throw invalid('المحتوى ناقص', { field });
   if (html.length > MAX_HTML) throw invalid('المستند كبير جداً (الصور كتير أو كبيرة)', { field, reason: 'too_large' });
   const out = clean(html);
-  const unknown = fieldsIn(out).filter((k) => !FIELD_KEYS.has(k));
+  const unknown = fieldsIn(out).filter((k) => !cat.byKey.has(k));
   if (unknown.length) throw invalid('في المستند حقول مش معروفة', { field, reason: 'unknown_fields', fields: unknown });
   return out;
 }
@@ -76,7 +84,7 @@ const mm = (v: unknown, def: number, min: number, max: number) => {
 };
 
 /** Page settings from the client: only the known keys, each within its range; header / footer cleaned like the body. */
-export function cleanPage(v: unknown): PageSettings {
+export function cleanPage(v: unknown, cat: FieldCatalog = PROJECT_CATALOG): PageSettings {
   const b = (v && typeof v === 'object' ? v : {}) as Record<string, any>;
   const size = ['A4', 'A5', 'Letter', 'Legal', 'custom'].includes(b.size) ? b.size : 'A4';
   const [w, h] = size === 'custom' ? [mm(b.width, 210, 50, 1000), mm(b.height, 297, 50, 1000)] : SIZES[size];
@@ -89,8 +97,8 @@ export function cleanPage(v: unknown): PageSettings {
     size, width: w, height: h,
     orientation: b.orientation === 'landscape' ? 'landscape' : 'portrait',
     margins: { top: mm(m.top, 15, 0, 80), right: mm(m.right, 20, 0, 80), bottom: mm(m.bottom, 15, 0, 80), left: mm(m.left, 20, 0, 80) },
-    header: cleanTemplateHtml(header.slice(0, MAX_HTML), 'page.header'),
-    footer: cleanTemplateHtml(footer.slice(0, MAX_HTML), 'page.footer'),
+    header: cleanTemplateHtml(header.slice(0, MAX_HTML), 'page.header', cat),
+    footer: cleanTemplateHtml(footer.slice(0, MAX_HTML), 'page.footer', cat),
     pageNumbers: { enabled: pn.enabled === true, position: pn.position === 'left' || pn.position === 'right' ? pn.position : 'center',
       format: pn.format === 'n' ? 'n' : 'n/N' },
     fontFamily: fam,
@@ -107,7 +115,9 @@ const unesc = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').rep
  * `withheld` lists the fields this person may not see — written as «……» like a missing value.
  * Returns the HTML and the text actually written for each field used (the document's snapshot).
  */
-export function resolveHtml(html: string, values: Record<string, string | number | null>, withheld: Set<string>) {
+export function resolveHtml(html: string, values: Record<string, string | number | null>, withheld: Set<string>, cat: FieldCatalog = PROJECT_CATALOG) {
+  const FIELD_BY_KEY = cat.byKey;
+  const formatValue = cat.format;
   const written: Record<string, string> = {};
   const present = (k: string) => !withheld.has(k) && values[k] != null && values[k] !== '';
   const text = (k: string, blank?: string) => {
@@ -144,7 +154,7 @@ export function resolveHtml(html: string, values: Record<string, string | number
       },
     },
     // plain {{key}} typed as text (the editor's span is the usual way)
-    textFilter: (t) => t.replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g, (_m, k: string) => (FIELD_KEYS.has(k) ? esc(text(k)) : _m)),
+    textFilter: (t) => t.replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g, (_m, k: string) => (FIELD_BY_KEY.has(k) ? esc(text(k)) : _m)),
   }));
   return { html: out, written };
 }

@@ -59,6 +59,9 @@ dependencies:
   # SHA-256 check of a downloaded Windows update before it runs (already pulled in by other packages)
   crypto: ^3.0.6
   pinenacl: ^0.6.0
+  # the document editor on the phone (Android): the web app's own editor (web_editor/, bundled as assets — nothing is
+  # loaded from the network) in a WebView
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:
@@ -71,6 +74,10 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    # the document editor for the phone's WebView (the same files the web app serves under editor/)
+    - web_editor/
+    - web_editor/vendor/
+    - web_editor/vendor/licenses/
     - assets/bg/light_bg.webp
     - assets/bg/dark_bg.webp
     - assets/bg/site_backdrop.jpeg

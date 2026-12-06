@@ -82,15 +82,20 @@ test('dry run changes nothing; the real run keeps exactly what was asked and del
   assert.equal((await h.call(c.t.hr, 'GET', '/payouts')).body.balance, 0, 'cashboxes start from zero');
 });
 
-test('with 107 (project forms) installed, the file stops at its TRUNCATE and nothing is deleted', async () => {
+test('with 107 (project forms) installed, the file runs and keeps every template and version (never deleted)', async () => {
   const h2 = await harness('2026-03-10T08:00:00Z'); const c2 = await cast(h2);
   try {
     const p = await h2.call(c2.t.owner, 'POST', '/exclusive/projects', { name: 'مشروع النماذج', ownerName: 'أ. سامي' });
     assert.equal(p.status, 201, JSON.stringify(p.body));
     const n = async (t: string) => (await h2.db.query(`SELECT count(*)::int AS n FROM ${t}`)).rows[0].n as number;
-    const before2 = { projects: await n('commission_projects'), templates: await n('project_form_templates'), emp: await n('employees') };
-    assert.equal(before2.templates, 2, 'booking + contract templates provisioned');
-    await assert.rejects(h2.db.tx(async (q) => { await q.query(SQL); }), /truncate|referenc/i);
-    assert.deepEqual({ projects: await n('commission_projects'), templates: await n('project_form_templates'), emp: await n('employees') }, before2);
+    assert.equal(await n('project_form_templates'), 2, 'booking + contract templates provisioned');
+    const versions = await n('project_form_template_versions');
+    await h2.db.tx(async (q) => { await q.query(SQL); });
+    assert.equal(await n('commission_projects'), 0, 'the projects went, as the file says');
+    assert.equal(await n('project_form_templates'), 2, 'the templates stayed');
+    assert.equal(await n('project_form_template_versions'), versions, 'every version stayed');
+    const t = (await h2.db.query(`SELECT project_id, project_name FROM project_form_templates LIMIT 1`)).rows[0];
+    assert.equal(t.project_id, p.body.project.id, 'the historical reference is kept');
+    assert.equal(t.project_name, 'مشروع النماذج');
   } finally { await h2.close(); }
 });

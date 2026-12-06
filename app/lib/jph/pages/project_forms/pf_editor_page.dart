@@ -16,6 +16,7 @@ import 'autosave.dart';
 import 'editor_bridge.dart';
 import 'pf_api.dart';
 import 'pf_preview.dart';
+import '../doc_templates/doc_templates_api.dart';
 
 class _Prefs implements BackupStore {
   @override
@@ -29,19 +30,27 @@ class _Prefs implements BackupStore {
 /// The editor of a template's draft («تعديل القالب») or of a generated document («تعديل المستند»).
 /// Autosaves (with the saving / saved / error status), «حفظ» now, page setup, preview, print / PDF; a template's
 /// «اعتماد إصدار» and a document's «حفظ نهائي». Nothing here signs, approves or contracts anything.
+/// [PfEditorPage.appDoc]: the draft of an application document template (قوالب مستندات التطبيق; id = its doc type) —
+/// the same editor, its preview filled with the type's sample values.
 class PfEditorPage extends StatefulWidget {
-  /// 'template' | 'document'
+  /// 'template' | 'document' | 'appdoc'
   final String type;
   final String id;
   const PfEditorPage.template({super.key, required this.id}) : type = 'template';
   const PfEditorPage.document({super.key, required this.id}) : type = 'document';
+  const PfEditorPage.appDoc({super.key, required String docType}) : type = 'appdoc', id = docType;
 
   @override
   State<PfEditorPage> createState() => _PfEditorPageState();
 }
 
 class _PfEditorPageState extends State<PfEditorPage> {
-  bool get _isTemplate => widget.type == 'template';
+  /// a template's draft (a project form's or an application document's): drafts, versions, «اعتماد إصدار»
+  bool get _isTemplate => widget.type == 'template' || _isAppDoc;
+  bool get _isAppDoc => widget.type == 'appdoc';
+  String _msg(Object e) => _isAppDoc ? DocTemplatesApi.message(e) : PfApi.message(e);
+  Future<Map<String, dynamic>> _fetch() =>
+      _isAppDoc ? DocTemplatesApi.template(widget.id) : _isTemplate ? PfApi.template(widget.id) : PfApi.document(widget.id);
   bool _loading = true;
   String? _error;
   Map<String, dynamic> _item = {};
@@ -68,7 +77,7 @@ class _PfEditorPageState extends State<PfEditorPage> {
     super.dispose();
   }
 
-  String get _title => _isTemplate ? '${_item['name'] ?? ''} — ${_item['projectName'] ?? ''}' : '${_item['kindAr'] ?? ''} — ${_item['templateName'] ?? ''}';
+  String get _title => _isAppDoc ? '${_item['nameAr'] ?? ''}' : _isTemplate ? '${_item['name'] ?? ''} — ${_item['projectName'] ?? ''}' : '${_item['kindAr'] ?? ''} — ${_item['templateName'] ?? ''}';
 
   Future<void> _load({bool keepDeviceCopy = true}) async {
     setState(() {
@@ -76,10 +85,12 @@ class _PfEditorPageState extends State<PfEditorPage> {
       _error = null;
     });
     try {
-      final r = _isTemplate ? await PfApi.template(widget.id) : await PfApi.document(widget.id);
-      final fields = await PfApi.fields();
+      final r = await _fetch();
+      // an application document's fields are its own (they come with it)
+      final fields = _isAppDoc ? {'fields': r['fields'], 'groups': r['groups']} : await PfApi.fields();
       final item = ((_isTemplate ? r['template'] : r['document']) as Map).cast<String, dynamic>();
-      final can = ((r['can'] as Map?) ?? const {}).cast<String, dynamic>();
+      var can = ((r['can'] as Map?) ?? const {}).cast<String, dynamic>();
+      if (_isAppDoc) can = {...can, 'versions': can['publish'] == true};
       final offline = r['_offline'] == true;
       final editable = can['edit'] == true && !offline && DocEditorBridge.available;
       final rev = (_isTemplate ? item['draftRev'] : item['rev']) as int;
@@ -126,7 +137,7 @@ class _PfEditorPageState extends State<PfEditorPage> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = PfApi.message(e);
+          _error = _msg(e);
         });
       }
     }
@@ -134,7 +145,9 @@ class _PfEditorPageState extends State<PfEditorPage> {
 
   Future<SaveOutcome> _save(String html, Map<String, dynamic> page, int rev) async {
     try {
-      final r = _isTemplate ? await PfApi.saveDraft(widget.id, html: html, page: page, rev: rev) : await PfApi.saveDocument(widget.id, html: html, page: page, rev: rev);
+      final r = _isAppDoc
+          ? await DocTemplatesApi.saveDraft(widget.id, html: html, page: page, rev: rev)
+          : _isTemplate ? await PfApi.saveDraft(widget.id, html: html, page: page, rev: rev) : await PfApi.saveDocument(widget.id, html: html, page: page, rev: rev);
       final item = ((_isTemplate ? r['template'] : r['document']) as Map).cast<String, dynamic>();
       if (mounted) setState(() => _item = {..._item, ...item});
       return SaveOutcome.ok((_isTemplate ? item['draftRev'] : item['rev']) as int);
@@ -195,8 +208,15 @@ class _PfEditorPageState extends State<PfEditorPage> {
     }
   }
 
-  Future<bool> _saveNow() async {
+  /// [_sync] after the editor handed over its latest state (Android: what was typed in the last moment too)
+  Future<void> _flush() async {
+    final id = _editorId;
+    if (id != null) await DocEditorBridge.flush(id);
     _sync();
+  }
+
+  Future<bool> _saveNow() async {
+    await _flush();
     final ok = await (_auto?.flush() ?? Future.value(true));
     if (!ok && mounted) JphUi.toast(context, {'success': false, 'message': _auto?.label ?? 'الحفظ فشل'});
     return ok;
@@ -211,12 +231,12 @@ class _PfEditorPageState extends State<PfEditorPage> {
     if (keep == null) return;
     if (keep) {
       try {
-        final r = _isTemplate ? await PfApi.template(widget.id) : await PfApi.document(widget.id);
+        final r = await _fetch();
         final item = ((_isTemplate ? r['template'] : r['document']) as Map).cast<String, dynamic>();
         await _auto?.overwriteOnto((_isTemplate ? item['draftRev'] : item['rev']) as int);
         await _auto?.flush();
       } catch (e) {
-        if (mounted) JphUi.toast(context, {'success': false, 'message': PfApi.message(e)});
+        if (mounted) JphUi.toast(context, {'success': false, 'message': _msg(e)});
       }
     } else {
       await _load(keepDeviceCopy: false);
@@ -233,15 +253,20 @@ class _PfEditorPageState extends State<PfEditorPage> {
   }
 
   Future<void> _preview() async {
-    _sync();
+    await _flush();
+    if (!mounted) return;
     await Navigator.push(context, MaterialPageRoute(builder: (_) => PfPreviewPage(html: _html, page: _page, title: _title,
-        documentId: _isTemplate ? null : widget.id)));
+        documentId: _isTemplate ? null : widget.id, render: _sampleRender)));
   }
 
   Future<void> _print() async {
-    _sync();
-    await printForm(context, html: _html, page: _page, title: _title, documentId: _isTemplate ? null : widget.id);
+    await _flush();
+    if (!mounted) return;
+    await printForm(context, html: _html, page: _page, title: _title, documentId: _isTemplate ? null : widget.id, render: _sampleRender);
   }
+
+  /// an application document's preview: its draft with the type's sample values (never a real record)
+  PrintRender? get _sampleRender => _isAppDoc ? (engine) => DocTemplatesApi.preview(widget.id, engine: engine, html: _html, page: _page) : null;
 
   Future<void> _publish() async {
     if (!await _saveNow()) return;
@@ -254,7 +279,9 @@ class _PfEditorPageState extends State<PfEditorPage> {
         child: AlertDialog(
           title: const Text('اعتماد إصدار جديد'),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Text('المسودة دي هتبقى إصدار جديد ثابت، والاستمارات الجديدة هتتعمل منه. الاستمارات اللي اتعملت قبل كده مش هتتغير.'),
+            Text(_isAppDoc
+                ? 'المسودة دي هتبقى إصدار جديد ثابت، والمستند ده هيتطبع بيه من دلوقتي. المستندات اللي اتطبعت قبل كده مش هتتغير.'
+                : 'المسودة دي هتبقى إصدار جديد ثابت، والاستمارات الجديدة هتتعمل منه. الاستمارات اللي اتعملت قبل كده مش هتتغير.'),
             const SizedBox(height: 10),
             TextField(controller: note, maxLength: 300, decoration: const InputDecoration(labelText: 'ملاحظة على الإصدار (اختياري)')),
           ]),
@@ -267,12 +294,14 @@ class _PfEditorPageState extends State<PfEditorPage> {
     );
     if (ok != true) return;
     try {
-      final r = await PfApi.publish(widget.id, rev: _auto!.rev, note: note.text.trim());
+      final r = _isAppDoc
+          ? await DocTemplatesApi.publish(widget.id, rev: _auto!.rev, note: note.text.trim())
+          : await PfApi.publish(widget.id, rev: _auto!.rev, note: note.text.trim());
       if (!mounted) return;
       JphUi.toast(context, {'success': true, 'message': 'اتعمد الإصدار ${(r['template'] as Map)['currentVersionNo']} ✅'});
       await _load(keepDeviceCopy: false);
     } catch (e) {
-      if (mounted) JphUi.toast(context, {'success': false, 'message': PfApi.message(e)});
+      if (mounted) JphUi.toast(context, {'success': false, 'message': _msg(e)});
     }
   }
 
@@ -342,7 +371,7 @@ class _PfEditorPageState extends State<PfEditorPage> {
           margin: const EdgeInsets.all(12),
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(color: Colors.amber.withValues(alpha: .15), borderRadius: BorderRadius.circular(12)),
-          child: Text(kIsWeb ? 'المحرر لسه مش متحمّل في الصفحة — حدّث الصفحة.' : 'تعديل الاستمارات من نسخة الويب (على الكمبيوتر). هنا تقدر تعاين وتطبع / تحفظ PDF.',
+          child: Text(kIsWeb ? 'المحرر لسه مش متحمّل في الصفحة — حدّث الصفحة.' : 'التعديل من تطبيق الموبايل أو نسخة الويب. هنا تقدر تعاين وتطبع / تحفظ PDF.',
               style: TextStyle(color: JphUi.text(isDark))),
         ),
         Expanded(
@@ -377,7 +406,8 @@ class _PfEditorPageState extends State<PfEditorPage> {
   Widget build(BuildContext context) {
     final isDark = context.watch<AppController>().isDark;
     return PopScope(
-      canPop: !(_auto?.hasUnsaved ?? false),
+      // Android: the editor's last keystrokes reach the app a moment later — leaving always goes through «حفظ» first
+      canPop: !(_auto?.hasUnsaved ?? false) && !(_editable && !kIsWeb),
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         final nav = Navigator.of(context);
@@ -401,6 +431,13 @@ class _PfEditorPageState extends State<PfEditorPage> {
             body: SafeArea(
               child: Column(children: [
                 JphUi.header(context, isDark: isDark, isRTL: true, title: _loading ? (_isTemplate ? 'تعديل القالب' : 'المستند') : _title),
+                if (!_loading && _error == null && _isAppDoc && _item['status'] == 'builtin')
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    color: Colors.blueGrey.withValues(alpha: .12),
+                    child: const Text('المستند ده لسه بيتطبع بالتصميم الأساسي للتطبيق. تعديلاتك هنا مسودة لحد ما تعتمد إصدار.', style: TextStyle(fontSize: 12.5)),
+                  ),
                 if (_error != null)
                   Expanded(child: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center))))
                 else if (_loading)

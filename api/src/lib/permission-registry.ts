@@ -174,6 +174,9 @@ export const PERMISSIONS: PermDef[] = [
   P('forms', 'forms.documents.generate_contract', 'إنشاء استمارة تعاقد', 'إنشاء استمارة تعاقد لوحدة من قالب المشروع', { since: 107 }),
   P('forms', 'forms.documents.edit', 'تعديل الاستمارات المُنشأة', 'تعديل استمارة مُنشأة وحفظها كنسخة نهائية', { since: 107 }),
   P('forms', 'forms.documents.export', 'معاينة وطباعة الاستمارات', 'معاينة وطباعة وتصدير الاستمارات المُنشأة PDF', { since: 107 }),
+  P('forms', 'doc_templates.view', 'عرض قوالب مستندات التطبيق', 'عرض قوالب المستندات (الإيصالات، بيان الراتب …) ونسخها', { since: 109 }),
+  P('forms', 'doc_templates.edit', 'تعديل قوالب مستندات التطبيق', 'تعديل مسودة قالب مستند', { since: 109, sensitive: true }),
+  P('forms', 'doc_templates.publish', 'نشر واسترجاع قوالب المستندات', 'نشر نسخة، الرجوع لنسخة قديمة، أو للتصميم الأساسي', { since: 109, sensitive: true }),
   // ---- notifications
   P('notifications', 'notification.send', 'إرسال إشعارات', 'إرسال إشعارات للموظفين'),
   // ---- settings

@@ -1,6 +1,5 @@
 /* استمارات مشاريع — the editor's page frame (web app). Only the editor's look; the printed page uses its own CSS. */
-@font-face { font-family: 'Cairo'; src: url('../assets/assets/fonts/Cairo-Regular.ttf'); font-weight: 400; }
-@font-face { font-family: 'Cairo'; src: url('../assets/assets/fonts/Cairo-Bold.ttf'); font-weight: 700; }
+/* the Cairo font: va-fonts.css (web app); the phone's host page has its own (va-host.css) */
 .va-ed-bar { flex: 0 0 auto; background: #fff; border-bottom: 1px solid #d5d8de; direction: rtl; }
 .va-ed-bar .jodit-toolbar__box { border: none; background: #fff; }
 .va-ed { display: flex; flex-direction: column; height: 100%; width: 100%; background: #e9ebef; font-family: 'Cairo', Arial, sans-serif; direction: rtl; }

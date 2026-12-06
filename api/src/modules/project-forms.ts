@@ -73,13 +73,16 @@ export const resetProjectFormsInstalled = () => { installed = false; installedAt
  */
 export async function ensureDefaults(q: Q, projectId: string, actorId: string | null): Promise<number> {
   let created = 0;
+  // the project must exist (the template keeps its id as a historical reference, not a foreign key — 107)
+  const p = await one(q, `SELECT name FROM commission_projects WHERE id = $1`, [projectId]);
+  if (!p) return 0;
   for (const kind of KINDS) {
     const d = DEFAULTS[kind];
     const t = await one(q, `
-      INSERT INTO project_form_templates (project_id, kind, name, is_default, draft_html, draft_page, created_by, updated_by)
-      VALUES ($1, $2, $3, true, $4, $5, $6, $6)
+      INSERT INTO project_form_templates (project_id, project_name, kind, name, is_default, draft_html, draft_page, created_by, updated_by)
+      VALUES ($1, $7, $2, $3, true, $4, $5, $6, $6)
       ON CONFLICT (project_id, kind) WHERE is_default DO NOTHING RETURNING id`,
-      [projectId, kind, d.name, d.html, JSON.stringify(d.page), actorId]);
+      [projectId, kind, d.name, d.html, JSON.stringify(d.page), actorId, p.name]);
     if (!t) continue;
     const v = await one(q, `INSERT INTO project_form_template_versions (template_id, version_no, html, page, note, created_by)
                             VALUES ($1, 1, $2, $3, 'القالب الافتراضي', $4) RETURNING id`, [t.id, d.html, JSON.stringify(d.page), actorId]);
@@ -104,9 +107,9 @@ export async function provisionNewProject(db: { tx: <T>(fn: (q: Q) => Promise<T>
 // ------------------------------------------------------------------ loading / shaping
 async function loadTemplate(q: Q, id: string, lock = false) {
   if (!isUuid(id)) throw notFound();
-  const t = await one(q, `SELECT t.*, p.name AS project_name, v.version_no AS current_version_no,
-      v.html AS current_html, v.page AS current_page, ub.full_name AS updated_by_name
-    FROM project_form_templates t JOIN commission_projects p ON p.id = t.project_id
+  const t = await one(q, `SELECT t.*, COALESCE(p.name, t.project_name) AS project_name, (p.id IS NULL) AS project_gone,
+      v.version_no AS current_version_no, v.html AS current_html, v.page AS current_page, ub.full_name AS updated_by_name
+    FROM project_form_templates t LEFT JOIN commission_projects p ON p.id = t.project_id
     LEFT JOIN project_form_template_versions v ON v.id = t.current_version_id
     LEFT JOIN employees ub ON ub.id = t.updated_by
     WHERE t.id = $1 ${lock ? 'FOR UPDATE OF t' : ''}`, [id]);
@@ -160,7 +163,7 @@ async function unitValues(q: Q, a: Actor, u: any, now: Date) {
 
 function shapeDoc(d: any, full = false) {
   return {
-    id: d.id, unitId: d.unit_id, projectId: d.project_id, kind: d.kind, kindAr: KIND_AR[d.kind as Kind], templateId: d.template_id,
+    id: d.id, unitId: d.unit_id, projectId: d.project_id, projectName: d.project_name || null, unitLabel: d.unit_label || null, kind: d.kind, kindAr: KIND_AR[d.kind as Kind], templateId: d.template_id,
     templateName: d.template_name ?? null, templateVersionId: d.template_version_id, versionNo: d.version_no, status: d.status, rev: d.rev,
     restricted: d.restricted, createdAt: iso(d.created_at), createdByName: d.created_by_name ?? null, updatedAt: iso(d.updated_at),
     updatedByName: d.updated_by_name ?? null, finalizedAt: iso(d.finalized_at), supersededAt: iso(d.superseded_at),
@@ -181,7 +184,8 @@ async function loadDoc(q: Q, id: string, lock = false) {
 /** a document is seen by who sees its unit; one holding the client's details only with exclusive.view_client */
 async function docAccess(q: Q, a: Actor, d: any) {
   const u = await one(q, `SELECT id, sales_id FROM ex_units WHERE id = $1`, [d.unit_id]);
-  if (!u || !seesUnit(a, u)) throw notFound();
+  // the unit no longer exists (the owner's data reset empties the units; the document is kept): the office reads it
+  if (!u ? !canOffice(a) : !seesUnit(a, u)) throw notFound();
   if (d.restricted && !canClient(a)) throw forbidden('المستند فيه بيانات العميل (التليفون / الرقم القومي / العنوان) — محتاج صلاحية عرضها');
 }
 
@@ -395,8 +399,8 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
       const name = ((str(b, 'name', { optional: true, max: 120 }) ?? '').trim() || `${s.name} (نسخة)`).slice(0, 120);
       const html = s.current_html ?? s.draft_html;
       const page = s.current_html != null ? s.current_page : s.draft_page;
-      const t = await one(q, `INSERT INTO project_form_templates (project_id, kind, name, is_default, draft_html, draft_page, created_by, updated_by, created_at, updated_at)
-                              VALUES ($1,$2,$3,false,$4,$5,$6,$6,$7,$7) RETURNING id`, [s.project_id, s.kind, name, html, JSON.stringify(page), a.id, clock()]);
+      const t = await one(q, `INSERT INTO project_form_templates (project_id, project_name, kind, name, is_default, draft_html, draft_page, created_by, updated_by, created_at, updated_at)
+                              VALUES ($1,$8,$2,$3,false,$4,$5,$6,$6,$7,$7) RETURNING id`, [s.project_id, s.kind, name, html, JSON.stringify(page), a.id, clock(), s.project_name ?? '']);
       const v = await one(q, `INSERT INTO project_form_template_versions (template_id, version_no, html, page, note, created_by, created_at)
                               VALUES ($1, 1, $2, $3, $4, $5, $6) RETURNING id`, [t.id, html, JSON.stringify(page), `نسخة من «${s.name}»`, a.id, clock()]);
       await q.query(`UPDATE project_form_templates SET current_version_id = $2 WHERE id = $1`, [t.id, v.id]);
@@ -480,6 +484,21 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     return ok({ html: buildPrintHtml(html, b.page, engine, title) });
   });
 
+  // ------------------------------------------------------------------ documents kept after their unit was removed
+  // (the owner's data reset empties the units and projects; the documents stay — 107). The office reads them here.
+  r.get('/project-forms/kept-documents', async (req) => {
+    const a = await authenticate(db, req);
+    if (!docAny(a) || !canOffice(a)) throw forbidden();
+    await requireInstalled(db);
+    const docs = await db.query(`SELECT d.id, d.unit_id, d.project_id, d.project_name, d.unit_label, d.kind, d.template_id, d.template_version_id,
+        d.version_no, d.status, d.rev, d.restricted, d.created_at, d.updated_at, d.finalized_at, d.superseded_at, t.name AS template_name,
+        cb.full_name AS created_by_name, ub.full_name AS updated_by_name
+      FROM project_form_documents d JOIN project_form_templates t ON t.id = d.template_id
+      LEFT JOIN employees cb ON cb.id = d.created_by LEFT JOIN employees ub ON ub.id = d.updated_by
+      WHERE NOT EXISTS (SELECT 1 FROM ex_units u WHERE u.id = d.unit_id) ORDER BY d.created_at DESC LIMIT 500`);
+    return ok({ documents: docs.rows.map((d) => shapeDoc(d)) });
+  });
+
   // ------------------------------------------------------------------ generated documents
   r.get('/project-forms/units/:id/documents', async (req) => {
     const a = await authenticate(db, req);
@@ -547,11 +566,12 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
         await q.query(`UPDATE project_form_documents SET status = 'superseded', superseded_at = $2 WHERE id = $1`, [live.id, clock()]);
         await audit(q, a.id, 'project_forms.document.superseded', 'project_form_document', live.id, { status: live.status }, { status: 'superseded' });
       }
-      const d = await one(q, `INSERT INTO project_form_documents (unit_id, project_id, kind, template_id, template_version_id, version_no, html, page,
+      const d = await one(q, `INSERT INTO project_form_documents (unit_id, project_id, project_name, unit_label, kind, template_id, template_version_id, version_no, html, page,
           field_values, restricted, created_by, updated_by, created_at, updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$12) RETURNING id`,
+        VALUES ($1,$2,$13,$14,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$12) RETURNING id`,
         [u.id, u.project_id, kind, t.id, t.current_version_id, t.v_no, body.html,
-          JSON.stringify({ ...(t.v_page ?? {}), header: header.html, footer: footer.html }), JSON.stringify(written), restricted, a.id, clock()]);
+          JSON.stringify({ ...(t.v_page ?? {}), header: header.html, footer: footer.html }), JSON.stringify(written), restricted, a.id, clock(),
+          u.project_name ?? '', String(u.unit_no ?? '')]);
       await audit(q, a.id, 'project_forms.document.generated', 'project_form_document', d.id, undefined,
         { unitId: u.id, kind, templateId: t.id, versionNo: t.v_no, replaced: live?.id ?? null, withheld: [...withheld].filter((k) => k in written) });
       return loadDoc(q, d.id);

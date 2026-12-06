@@ -2,7 +2,28 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:flutter/widgets.dart' show BuildContext;
 import 'doc_logos.dart';
+import '../pages/doc_templates/doc_print.dart';
+
+/// The payslip with its published template (قوالب مستندات التطبيق → payslip) → true; false: none is published (or this
+/// platform keeps the built-in) — print [printPayslip]. The values are the monthly report's own numbers; one missing
+/// is left blank («……»), never made up.
+Future<bool> printPayslipWithTemplate(BuildContext context,
+    {required Map<String, dynamic> monthly, required String employeeId, required String employeeName, required String monthLabel,
+    String companyName = 'Value'}) async {
+  Object? n(String k) => monthly[k];
+  if (!docTemplatesPrintHere) return false;
+  final logo = await companyLogoDataUrl();
+  if (!context.mounted) return false;
+  return printWithTemplate(context, 'payslip', sourceKey: 'payslip:$employeeId:$monthLabel', title: 'بيان راتب - $employeeName - $monthLabel', values: {
+    'company_name': companyName, 'company_logo': logo, 'employee_name': employeeName, 'month': monthLabel,
+    'work_days': n('workDays'), 'absent_days': n('absent'), 'holidays': n('holidays'), 'sick_days': n('sick'), 'late_hours': n('lateHours'),
+    'attend_salary': n('attendSalary'), 'commissions': n('commissions'), 'bonus': n('bonus'), 'work_expenses': n('workExpenses'),
+    'late_amount': n('lateAmount'), 'absent_deduction': n('absentDeduction'), 'deduction': n('deduction'), 'advance': n('advance'),
+    'received': n('received'), 'arrears': n('arrears'), 'due_salary': n('dueSalary'),
+  });
+}
 
 /// Printable salary slip (بيان راتب) from the monthly attendance report:
 /// a row of descriptions on top and the employee's numbers right under it — twice on one A4 page:

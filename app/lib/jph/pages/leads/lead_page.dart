@@ -443,7 +443,7 @@ class _LeadPageState extends State<LeadPage> {
       decoration: JphUi.box(isDark),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         kv(tr('رقم الليد'), '#${l['refNo']}'),
-        kv(tr('المشروع'), '${lm(l['project'])['name'] ?? '—'}'),
+        kv(tr('المشروع'), '${lm(l['project'])['name'] ?? (l['projectPending'] == true ? tr('هيتحدد بعد المكالمة') : '—')}'),
         kv(tr('مندوب المبيعات'), '${lm(l['assignedTo'])['name'] ?? 'لسه مش متوزع'}'),
         if (l['channel'] != null) kv(tr('القناة'), '${lm(l['channel'])['name']}'),
         if (l['campaign'] != null) kv(tr('الحملة'), '${lm(l['campaign'])['name']}'),
@@ -704,7 +704,9 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
   // «هيتحدد بعد المكالمة» on top of the projects: the lead comes in without a project, set later from the lead
   const later = 'later';
   final projects = [{'id': later, 'name': tr('هيتحدد بعد المكالمة')}, ...ll(meta['projects'])];
-  if (!isNew && project == null) project = later;
+  // an existing lead shows «هيتحدد بعد المكالمة» only when it was saved that way (108); a lead with no project for another
+  // reason (a form, a marketing company, an older record) shows nothing picked and keeps its project unless one is chosen
+  if (!isNew && project == null && lead['projectPending'] == true) project = later;
   if (project == null && projects.length == 2) project = '${projects.last['id']}';
   List<String> assignees = [];
   final people = ll(meta['assignees']);
@@ -760,14 +762,15 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
         ),
     ];
   }, () async {
-    if (name.text.trim().length < 2 || (phoneOk && phone.text.trim().length < 7) || project == null) {
+    if (name.text.trim().length < 2 || (phoneOk && phone.text.trim().length < 7) || (isNew && project == null)) {
       JphUi.toast(context, {'success': false, 'message': project == null ? tr('اختار المشروع') : tr('اكتب الاسم والموبايل')});
       return false;
     }
     final extra = phone2.text.split(RegExp(r'[،,\n]')).map((x) => x.trim()).where((x) => x.length >= 7).toList();
     final b = <String, dynamic>{
       'fullName': name.text.trim(), 'extraPhones': extra, 'email': email.text.trim(), 'kind': kind, 'notes': notes.text.trim(),
-      'budget': num.tryParse(budget.text.replaceAll(',', '')), 'projectId': project == later ? null : project,
+      'budget': num.tryParse(budget.text.replaceAll(',', '')),
+      if (project != null) 'projectId': project == later ? null : project,
       if (project == later) 'projectLater': true,
       if (phoneOk) 'phone': phone.text.trim(),
       if (source) ...{'channelId': channel, 'campaignId': campaign},

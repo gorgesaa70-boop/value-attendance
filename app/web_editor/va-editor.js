@@ -39,7 +39,10 @@
   }
   function ensure() {
     if (!loading) {
-      loading = Promise.all([addCss(BASE + '/vendor/jodit.fat.min.css'), addCss(BASE + '/va-editor.css')])
+      var css = [addCss(BASE + '/vendor/jodit.fat.min.css'), addCss(BASE + '/va-editor.css')];
+      // the web app's fonts (the phone's host page, va-host.js, brings its own)
+      if (!window.VaHostPickImage) css.push(addCss(BASE + '/va-fonts.css'));
+      loading = Promise.all(css)
         .then(function () { return addScript(BASE + '/vendor/purify.min.js'); })
         .then(function () { return addScript(BASE + '/vendor/jodit.fat.min.js'); })
         .catch(function (e) { loading = null; throw e; });
@@ -130,6 +133,11 @@
     + '<td class="va-signature" style="border:1px solid #444;padding:8px;height:70px;vertical-align:top">التوقيع:</td></tr></tbody></table><p><br></p>';
 
   function pickImage(editor) {
+    // the phone's WebView (va-host.js): the app picks the picture (gallery, ≤ 1 MB) and hands it back as a data: URL
+    if (typeof window.VaHostPickImage === 'function') {
+      window.VaHostPickImage(function (src) { editor.s.insertHTML('<img src="' + src + '" style="max-width:100%;width:200px" alt="">'); });
+      return;
+    }
     var input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/png,image/jpeg,image/gif,image/webp';

@@ -51,5 +51,5 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
-      - run: node --import tsx --test --test-timeout=120000 ../app/web_editor/test/editor.test.ts
+      - run: node --import tsx --test --test-timeout=120000 ../app/web_editor/test/editor.test.ts ../app/web_editor/test/host.test.ts
         env: { NODE_PATH: '${{ runner.temp }}/pw/node_modules' }

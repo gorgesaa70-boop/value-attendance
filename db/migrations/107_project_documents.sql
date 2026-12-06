@@ -9,10 +9,17 @@
 --  - a generated document is never deleted; a «final» one is never edited again (only superseded by a new one);
 --  - one live (draft / final) document per unit and kind; older ones stay, marked superseded.
 -- The default wording is NOT written here: the API creates each project's two default templates lazily and idempotently.
+--
+-- Historical references, not foreign keys, to the project and the unit: the owner's «مسح البيانات» (data-reset.ts) and
+-- the year's clean-up empty commission_projects / ex_units with TRUNCATE. A foreign key here would make that refuse (or,
+-- with CASCADE, silently delete the documents). Instead the templates and documents keep the ids they were made for plus
+-- a snapshot of the names (project_name / unit_label), are never deleted, and stay readable by the office after their
+-- project or unit is gone. The API checks that the project / unit exists when a template or document is created.
 
 CREATE TABLE IF NOT EXISTS project_form_templates (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  project_id         uuid NOT NULL REFERENCES commission_projects(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  project_id         uuid NOT NULL,              -- commission_projects.id (a historical reference: see above)
+  project_name       text NOT NULL DEFAULT '',   -- the project's name when the template was made
   kind               text NOT NULL,
   name               text NOT NULL,
   is_default         boolean NOT NULL DEFAULT false,
@@ -58,8 +65,10 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS project_form_documents (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  unit_id             uuid NOT NULL REFERENCES ex_units(id) ON DELETE RESTRICT ON UPDATE CASCADE,
-  project_id          uuid NOT NULL REFERENCES commission_projects(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  unit_id             uuid NOT NULL,             -- ex_units.id (a historical reference: see above)
+  project_id          uuid NOT NULL,             -- commission_projects.id (a historical reference)
+  project_name        text NOT NULL DEFAULT '',  -- the project's name when the document was generated
+  unit_label          text NOT NULL DEFAULT '',  -- the unit's number when the document was generated
   kind                text NOT NULL,
   template_id         uuid NOT NULL REFERENCES project_form_templates(id) ON DELETE RESTRICT ON UPDATE CASCADE,
   template_version_id uuid NOT NULL REFERENCES project_form_template_versions(id) ON DELETE RESTRICT ON UPDATE CASCADE,
@@ -84,6 +93,7 @@ CREATE TABLE IF NOT EXISTS project_form_documents (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS project_form_documents_one_live ON project_form_documents (unit_id, kind) WHERE status <> 'superseded';
 CREATE INDEX IF NOT EXISTS project_form_documents_unit ON project_form_documents (unit_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS project_form_documents_project ON project_form_documents (project_id);
 
 -- a generated document is never deleted; a final one changes only to «superseded» (its content stays as it was)
 CREATE OR REPLACE FUNCTION project_form_documents_guard() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -95,6 +105,7 @@ BEGIN
     RAISE EXCEPTION 'a superseded document is kept as it was' USING ERRCODE = '42501';
   END IF;
   IF NEW.unit_id IS DISTINCT FROM OLD.unit_id OR NEW.project_id IS DISTINCT FROM OLD.project_id OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.project_name IS DISTINCT FROM OLD.project_name OR NEW.unit_label IS DISTINCT FROM OLD.unit_label
      OR NEW.template_id IS DISTINCT FROM OLD.template_id OR NEW.template_version_id IS DISTINCT FROM OLD.template_version_id
      OR NEW.version_no IS DISTINCT FROM OLD.version_no OR NEW.field_values IS DISTINCT FROM OLD.field_values
      OR NEW.created_by IS DISTINCT FROM OLD.created_by OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
