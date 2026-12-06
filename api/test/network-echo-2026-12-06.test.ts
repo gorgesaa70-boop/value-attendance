@@ -128,3 +128,16 @@ test('a genuine exit elsewhere is unchanged, even with a stale scan', async () =
   const r = await ping(c.t.e2, STREET, 10, stale);
   assert.equal(r.state, false);
 });
+
+test('after the shift end (automatic check-out on): readings on the echo with a stale scan never check anyone out', async () => {
+  assert.equal((await h.call(c.t.owner, 'PATCH', '/settings', { autoCheckoutEnabled: true, autoCheckoutWindowMinutes: null })).status, 200);
+  at('2026-03-11T16:10:00Z');
+  await ping(c.t.e3, OFFICE, 10, heard);
+  for (const m of ['16:20', '16:22', '16:30']) {
+    at(`2026-03-11T${m}:00Z`);
+    const r = await ping(c.t.e3, ECHO, 14, stale);
+    assert.equal(r.tracking, true, `${m}: still followed`);
+  }
+  const rec = (await h.db.query(`SELECT check_out_at FROM attendance WHERE employee_id = $1 AND work_date = '2026-03-11'`, [c.ids.e3])).rows[0];
+  assert.equal(rec.check_out_at, null, 'the record stays open');
+});

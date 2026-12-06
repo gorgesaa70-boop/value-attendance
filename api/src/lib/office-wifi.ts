@@ -356,3 +356,22 @@ export function atEcho(p: { lat: number; lng: number } | null | undefined, echoe
   if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return false;
   return echoes.some((e) => haversineM(p.lat, p.lng, e.lat, e.lng) <= ECHO_RADIUS_M);
 }
+
+// ------------------------------------------------------------------------------------------------ 2026-12-06
+// 104 — the automatic check-out records a departure only when it is PROVEN (it closes the attendance record): a
+// confirmed exit alone (enough for the alarm) is not. Proof, Wi-Fi first:
+//  • the office has registered access points: a fresh, working scan did not hear any of them AND the location is
+//    outside (OUTSIDE_CONFIRMED) — never a stale / failed / missing / switched-off scan;
+//  • the office has none (the Wi-Fi cannot speak): a fresh, precise GPS-provider fix outside, next to a reported
+//    location outside (two readings agreeing; the fused location alone is never proof);
+//  • never on the office's network echo, never a fake location.
+// Anything else = uncertain: the record stays open, the follow-up keeps watching (the departure time is kept, so the
+// check-out, once proven, is at the time he actually left).
+export const PROOF_GNSS_ACC_M = 50;
+export function departureProof(e: { mocked: boolean; evidence: 'inside' | 'outside' | null; echo: boolean; state: AttendanceState | null;
+  officeHasWifi: boolean; gnss: { acc: number; distanceM: number | null } | null; marginM: number }): 'office_wifi_absent' | 'gnss' | null {
+  if (e.mocked || e.echo || e.evidence !== 'outside') return null;
+  if (e.officeHasWifi) return e.state === 'OUTSIDE_CONFIRMED' ? 'office_wifi_absent' : null;
+  const g = e.gnss;
+  return g && g.acc <= PROOF_GNSS_ACC_M && g.distanceM !== null && g.distanceM > e.marginM + g.acc ? 'gnss' : null;
+}
