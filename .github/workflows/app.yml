@@ -309,7 +309,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.s.outputs.go == '1'
         with: { sparse-checkout: app/deploy/hostinger }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.s.outputs.go == '1'
         with: { name: deploy-out, path: out }
       - name: Copy to the server and deploy
@@ -373,9 +373,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { sparse-checkout: app/deploy/hostinger }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: value-attendance-apk, path: apk, run-id: '${{ inputs.apk_from_run }}', github-token: '${{ github.token }}' }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: deploy-out, path: out, run-id: '${{ inputs.web_from_run }}', github-token: '${{ github.token }}' }
       - name: Check the APK (SHA-256, version, package, signing certificate = the published one)
         run: |
@@ -466,7 +466,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { sparse-checkout: app/deploy/hostinger }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ !inputs.android_rollback_from }}
         with: { name: release-candidate-android, path: cand, run-id: '${{ inputs.apk_from_run }}', github-token: '${{ github.token }}' }
       - name: Check the candidate APK (SHA-256, package, version, release-signed, same certificate as the published APK, newer)
