@@ -115,6 +115,16 @@ class _LeadsImportPageState extends State<LeadsImportPage> {
     });
     final s = ImportSummary();
     try {
+      // a server from before this import (no preview): its /leads/import would IMPORT the «preview» rows — refuse.
+      // /doc-templates/active ships with the preview (same release); an older server answers 404.
+      try {
+        await _api.get('/doc-templates/active');
+      } on ApiException catch (e) {
+        if (e.status == 404) {
+          if (mounted) setState(() { _phase = _Phase.setup; _error = tr('السيرفر لسه ما اتحدثش للاستيراد الجديد — جرّب بعد تحديثه'); });
+          return;
+        }
+      }
       for (final part in chunks(built.rows)) {
         s.add(await _api.post('/leads/import', _body(part, dry: true)));
       }
