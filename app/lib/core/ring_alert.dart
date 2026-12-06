@@ -10,7 +10,13 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 ///  • normal — everything else: an ordinary notification (shown by the system from the push).
 class RingAlert {
   RingAlert._();
-  static const ringChannel = 'ring_channel_v1';
+  // v2 (2026-12-06): the owner's ringing tone. Android fixes a channel's sound when it is created, so a new tone needs a
+  // new channel id; the old channel (v1, the previous tone) is removed so it does not linger in the phone's settings.
+  static const ringChannel = 'ring_channel_v2';
+  static const _oldRingChannel = 'ring_channel_v1';
+  /// the ringing tone: res/raw/ring_work.mp3 (system notification) and assets/sounds/ring_work.mp3 (the app's own player)
+  static const ringTone = 'ring_work';
+  static const ringAsset = 'sounds/ring_work.mp3';
   static const generalChannel = 'general_channel';
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _channels = false;
@@ -25,12 +31,13 @@ class RingAlert {
       await _plugin.initialize(settings: const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
     }
     if (_channels) return;
+    try { await _android?.deleteNotificationChannel(channelId: _oldRingChannel); } catch (_) {}
     await _android?.createNotificationChannel(const AndroidNotificationChannel(
       ringChannel, 'رنين التنبيهات المهمة',
       description: 'طلبات الإذن والمعاينة وميعاد الرجوع',
       importance: Importance.max,
       playSound: true,
-      sound: RawResourceAndroidNotificationSound('notification'),
+      sound: RawResourceAndroidNotificationSound(ringTone),
       audioAttributesUsage: AudioAttributesUsage.alarm,
       enableVibration: true,
     ));
@@ -123,7 +130,7 @@ class RingAlert {
       fullScreenIntent: true,
       category: call != null ? AndroidNotificationCategory.call : AndroidNotificationCategory.alarm,
       playSound: true,
-      sound: const RawResourceAndroidNotificationSound('notification'),
+      sound: const RawResourceAndroidNotificationSound(ringTone),
       audioAttributesUsage: AudioAttributesUsage.alarm,
       enableVibration: true,
       vibrationPattern: Int64List.fromList([0, 800, 400, 800, 400, 800]),

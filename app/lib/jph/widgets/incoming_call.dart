@@ -76,7 +76,7 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
   Future<void> _ring() async {
     try {
       await _player.setReleaseMode(ReleaseMode.loop);
-      await _player.play(AssetSource('sounds/notification.mp3'));
+      await _player.play(AssetSource(RingAlert.ringAsset));
     } catch (_) {}
     _buzz = Timer.periodic(const Duration(milliseconds: 1600), (_) => HapticFeedback.heavyImpact());
   }

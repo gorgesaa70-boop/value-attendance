@@ -414,7 +414,7 @@ class AlertCenter with WidgetsBindingObserver {
     if (s['soundEnabled'] == false) return;
     try {
       await _player.stop();
-      await _player.play(AssetSource('sounds/notification.mp3'));
+      await _player.play(AssetSource(RingAlert.ringAsset)); // the ringing tone (ringing alerts only reach here)
     } catch (_) {}
   }
 

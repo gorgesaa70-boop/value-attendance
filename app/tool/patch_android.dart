@@ -208,6 +208,16 @@ void main() {
     snd.copySync('android/app/src/main/res/raw/notification.wav');
     stdout.writeln('notification sound copied to res/raw.');
   }
+  // 2026-12-06 (owner): the ringing tone of the ringing alerts and «Valunivo Call» (RingAlert: raw resource 'ring_work')
+  final ring = File('assets/sounds/ring_work.mp3');
+  if (ring.existsSync()) {
+    Directory('android/app/src/main/res/raw').createSync(recursive: true);
+    ring.copySync('android/app/src/main/res/raw/ring_work.mp3');
+    // the sounds are named only in code (RawResourceAndroidNotificationSound): never removed by resource shrinking
+    File('android/app/src/main/res/raw/keep.xml').writeAsStringSync('<?xml version="1.0" encoding="utf-8"?>\n'
+        '<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/notification,@raw/ring_work" />\n');
+    stdout.writeln('ringing tone copied to res/raw.');
+  }
 
   // launcher icon + web icons = the original JPH app logo (tool/icons, made from assets/images/logo.png)
   for (final d in ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
