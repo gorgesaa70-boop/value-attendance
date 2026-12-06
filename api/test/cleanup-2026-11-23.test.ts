@@ -122,3 +122,36 @@ test('clean-up 2026-11-23 refuses (and changes nothing) when no active owner wou
     assert.equal(await count(h, `employees WHERE id = '${c.ids.owner}'`), 1);
   } finally { await h.close(); }
 });
+
+test('clean-up 2026-11-23 with the forms / document-template tables (107, 109): an author of their kept rows stays a stub', async () => {
+  const h = await harness('2026-03-10T08:00:00Z');
+  try {
+    const c = await cast(h);
+    void c;
+    // a former employee with nothing else pointing at him (no audit-log row): only the new tables keep his name
+    const gone = (await h.db.query(`INSERT INTO employees (code, full_name, role_key, job_title, password_hash, status)
+      VALUES ('GONE2', 'محرر سابق', 'sales_employee', 'مستشار', '!x', 'inactive') RETURNING id`)).rows[0].id as string;
+    // rows the removed employee authored, in tables whose own rules forbid changing them (versions, issued / final documents)
+    const tpl = (await h.db.query(`INSERT INTO project_form_templates (project_id, kind, name, created_by) VALUES ($1, 'booking', 'استمارة', $2) RETURNING id`, [randomUUID(), gone])).rows[0].id;
+    const ver = (await h.db.query(`INSERT INTO project_form_template_versions (template_id, version_no, html, created_by) VALUES ($1, 1, '<p>v1</p>', $2) RETURNING id`, [tpl, gone])).rows[0].id;
+    await h.db.query(`INSERT INTO project_form_documents (unit_id, project_id, kind, template_id, template_version_id, version_no, html, status, created_by, updated_by, finalized_by)
+      VALUES ($1, $2, 'booking', $3, $4, 1, '<p>doc</p>', 'final', $5, $5, $5)`, [randomUUID(), randomUUID(), tpl, ver, gone]);
+    await h.db.query(`INSERT INTO app_doc_templates (doc_type, created_by) VALUES ('payslip', $1)`, [gone]);
+    const dv = (await h.db.query(`INSERT INTO app_doc_template_versions (doc_type, version_no, html, created_by) VALUES ('payslip', 1, '<p>v1</p>', $1) RETURNING id`, [gone])).rows[0].id;
+    await h.db.query(`INSERT INTO app_doc_issues (doc_type, source_key, values_hash, template_version_id, field_values, issued_by)
+      VALUES ('payslip', 'payslip:x', 'h', $1, '{}', $2)`, [dv, gone]);
+    await h.db.query(`INSERT INTO lead_imports (import_key, actor_id, file_name, row_count, result) VALUES ($1, $2, 'leads.xlsx', 1, '{}')`, [randomUUID(), gone]);
+    const kept = ['lead_imports', 'project_form_template_versions', 'project_form_documents', 'app_doc_template_versions', 'app_doc_issues'];
+    const before = await Promise.all(kept.map((t) => count(h, t)));
+
+    const report = await runScript(h);   // runs through (no «append-only» abort)
+    assert.ok(report.find((r) => r.what === 'removed employees left as anonymous «موظف سابق»')!.rows >= 1);
+    const r = (await h.db.query(`SELECT full_name, password_hash, status FROM employees WHERE id = $1`, [gone])).rows[0];
+    assert.deepEqual(r, { full_name: 'موظف سابق', password_hash: '!removed', status: 'inactive' });
+    assert.deepEqual(await Promise.all(kept.map((t) => count(h, t))), before, 'the kept rows are all still there');
+    assert.equal(await count(h, `project_form_documents WHERE created_by = '${gone}' AND finalized_by = '${gone}'`), 1, 'a final document keeps who made it');
+    assert.equal(await count(h, `app_doc_issues WHERE issued_by = '${gone}'`), 1);
+    // the editable template simply loses the mention
+    assert.equal(await count(h, `project_form_templates WHERE id = '${tpl}' AND created_by IS NULL`), 1);
+  } finally { await h.close(); }
+});

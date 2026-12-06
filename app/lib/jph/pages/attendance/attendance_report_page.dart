@@ -526,6 +526,11 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
                       onPrint: isMonthly && monthly.isNotEmpty && ApiService.can('employee.salary_read')
                           ? () async {
                               try {
+                                // its published template (قوالب مستندات التطبيق → payslip), else the built-in slip as before
+                                if (await printPayslipWithTemplate(context, monthly: monthly, employeeId: selectedUid ?? '',
+                                    employeeName: selectedEmployeeName ?? '', monthLabel: '${_monthNameAr(selMonth)} $selYear')) {
+                                  return;
+                                }
                                 await printPayslip(monthly: monthly, employeeName: selectedEmployeeName ?? '',
                                     monthLabel: '${_monthNameAr(selMonth)} $selYear');
                               } catch (e) {

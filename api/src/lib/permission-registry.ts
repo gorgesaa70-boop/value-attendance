@@ -165,6 +165,18 @@ export const PERMISSIONS: PermDef[] = [
   P('leads', 'deals.delete', 'حذف صفقة', 'حذف الصفقات', { sensitive: true }),
   // ---- forms
   P('forms', 'forms.delete', 'حذف الاستمارات', 'حذف استمارات سابقة', { sensitive: true }),
+  // استمارات مشاريع (migration 107): the projects' booking / contract templates and the documents generated from them
+  P('forms', 'forms.templates.view', 'عرض قوالب استمارات المشاريع', 'عرض قوالب استمارة الحجز والتعاقد لكل مشروع', { since: 107 }),
+  P('forms', 'forms.templates.edit', 'تعديل قوالب استمارات المشاريع', 'تعديل وإعادة تسمية ونسخ القوالب', { since: 107, sensitive: true }),
+  P('forms', 'forms.templates.versions', 'إصدارات القوالب', 'اعتماد إصدار جديد للقالب واختيار الإصدار الحالي', { since: 107, sensitive: true }),
+  P('forms', 'forms.templates.archive', 'أرشفة القوالب', 'أرشفة واسترجاع قوالب الاستمارات', { since: 107 }),
+  P('forms', 'forms.documents.generate_booking', 'إنشاء استمارة حجز', 'إنشاء استمارة حجز لوحدة من قالب المشروع', { since: 107 }),
+  P('forms', 'forms.documents.generate_contract', 'إنشاء استمارة تعاقد', 'إنشاء استمارة تعاقد لوحدة من قالب المشروع', { since: 107 }),
+  P('forms', 'forms.documents.edit', 'تعديل الاستمارات المُنشأة', 'تعديل استمارة مُنشأة وحفظها كنسخة نهائية', { since: 107 }),
+  P('forms', 'forms.documents.export', 'معاينة وطباعة الاستمارات', 'معاينة وطباعة وتصدير الاستمارات المُنشأة PDF', { since: 107 }),
+  P('forms', 'doc_templates.view', 'عرض قوالب مستندات التطبيق', 'عرض قوالب المستندات (الإيصالات، بيان الراتب …) ونسخها', { since: 109 }),
+  P('forms', 'doc_templates.edit', 'تعديل قوالب مستندات التطبيق', 'تعديل مسودة قالب مستند', { since: 109, sensitive: true }),
+  P('forms', 'doc_templates.publish', 'نشر واسترجاع قوالب المستندات', 'نشر نسخة، الرجوع لنسخة قديمة، أو للتصميم الأساسي', { since: 109, sensitive: true }),
   // ---- notifications
   P('notifications', 'notification.send', 'إرسال إشعارات', 'إرسال إشعارات للموظفين'),
   // ---- settings

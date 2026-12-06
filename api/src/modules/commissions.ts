@@ -9,6 +9,7 @@ import { holdersOf, notify } from './notify.ts';
 import { resolveDeveloper } from './exclusive.ts';
 import { brokerageInstalled } from './brokerage.ts';
 import { legacyCoverage } from './legacy-coverage.ts';
+import { provisionNewProject } from './project-forms.ts';
 
 /**
  * إدارة عمولات المشاريع — projects with a commission split, "عمولة صفقة" requests by salespeople, approval by
@@ -300,6 +301,8 @@ export const commissionsModule: Module = (r, { db, clock }) => {
       }
       return p;
     });
+    // استمارات مشاريع: the new project's two default templates (once migration 107 is applied; never fails the creation)
+    await provisionNewProject(db, row.id, a.id);
     return ok({ project: shapeProject(row, a) }, 201);
   });
 

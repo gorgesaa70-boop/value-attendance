@@ -343,7 +343,9 @@ class _LeadsListPageState extends State<LeadsListPage> {
             flex: 3,
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              child: lm(l['project'])['name'] == null ? const SizedBox() : pill('${lm(l['project'])['name']}', Ar.info, icon: Icons.apartment_rounded),
+              child: lm(l['project'])['name'] == null
+                  ? (l['projectPending'] == true ? pill(tr('هيتحدد بعد المكالمة'), Ar.amber, icon: Icons.schedule_rounded) : const SizedBox())
+                  : pill('${lm(l['project'])['name']}', Ar.info, icon: Icons.apartment_rounded),
             ),
           ),
           Expanded(flex: 3, child: Align(alignment: AlignmentDirectional.centerStart, child: pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}')))),
@@ -401,6 +403,8 @@ class _LeadsListPageState extends State<LeadsListPage> {
             child: Row(children: [
               if (lm(l['project'])['name'] != null)
                 Flexible(child: pill('${lm(l['project'])['name']}', Ar.info, icon: Icons.apartment_rounded)),
+              if (lm(l['project'])['name'] == null && l['projectPending'] == true)
+                Flexible(child: pill(tr('هيتحدد بعد المكالمة'), Ar.amber, icon: Icons.schedule_rounded)),
               const Spacer(),
               pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}')),
             ]),
@@ -444,7 +448,7 @@ class _LeadsListPageState extends State<LeadsListPage> {
       final got = ll(r['leads']);
       for (final l in got) {
         rows.add([
-          l['refNo'], l['fullName'], l['phone'], ((l['extraPhones'] as List?) ?? const []).join(' / '), lm(l['project'])['name'], lm(l['channel'])['name'],
+          l['refNo'], l['fullName'], l['phone'], ((l['extraPhones'] as List?) ?? const []).join(' / '), lm(l['project'])['name'] ?? (l['projectPending'] == true ? 'هيتحدد بعد المكالمة' : null), lm(l['channel'])['name'],
           lm(l['campaign'])['name'], l['kind'] == 'cold' ? tr('مكالمات باردة') : tr('جديد'), l['stageAr'], {'hot': tr('ساخن'), 'warm': tr('دافي'), 'cold': tr('بارد')}[l['rating']],
           lm(l['assignedTo'])['name'], whenAr(l['nextAt']), l['lastComment'], lm(l['cancelReason'])['name'], l['budget'], whenAr(l['createdAt']),
         ]);

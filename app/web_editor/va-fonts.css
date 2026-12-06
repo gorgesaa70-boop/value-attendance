@@ -1,0 +1,4 @@
+/* the editor's Cairo font in the web app (the Flutter web build's assets). The phone's WebView host (host.html) does not
+   load this file: its fonts are in va-host.css, at the APK's own asset path. */
+@font-face { font-family: 'Cairo'; src: url('../assets/assets/fonts/Cairo-Regular.ttf'); font-weight: 400; }
+@font-face { font-family: 'Cairo'; src: url('../assets/assets/fonts/Cairo-Bold.ttf'); font-weight: 700; }

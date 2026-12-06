@@ -17,12 +17,14 @@
   "dependencies": {
     "nodemailer": "^10.6.1",
     "pg": "^8.13.0",
+    "sanitize-html": "2.18.2",
     "tsx": "^4.19.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.11.0",
+    "@types/sanitize-html": "2.16.2",
     "esbuild": ">=0.25.0",
     "typescript": "^7.0.2"
   }

@@ -1,0 +1,5 @@
+/* host.html (the phone's WebView): the whole screen is the editor; the app's Cairo font from the bundled assets */
+@font-face { font-family: 'Cairo'; src: url('../assets/fonts/Cairo-Regular.ttf'); font-weight: 400; }
+@font-face { font-family: 'Cairo'; src: url('../assets/fonts/Cairo-Bold.ttf'); font-weight: 700; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #e9ebef; }
+#ed { width: 100%; height: 100%; }

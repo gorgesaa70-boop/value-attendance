@@ -12,7 +12,9 @@ test('existing role permissions are unchanged by the migration (no accidental gr
   const r = await h.call(c.t.owner, 'GET', '/roles');
   assert.equal(r.status, 200);
   const by = Object.fromEntries(r.body.roles.map((x: any) => [x.key, x.permissions]));
-  assert.deepEqual([...by.sales_employee].sort(), ['deals.create', 'deals.edit', 'deals.view', 'exclusive.reserve', 'leads.create', 'leads.edit', 'leads.own']);
+  assert.deepEqual([...by.sales_employee].sort(), ['deals.create', 'deals.edit', 'deals.view', 'exclusive.reserve',
+    // 107 (project forms): the booking form from the project template — generate, fill in, print (as the reservation print)
+    'forms.documents.edit', 'forms.documents.export', 'forms.documents.generate_booking', 'leads.create', 'leads.edit', 'leads.own']);
   assert.ok(!by.sales_manager.some((p: string) => p.startsWith('custody') || p.startsWith('documents') || p === 'positions.manage'));
   assert.ok(!by.accountant.some((p: string) => p.startsWith('custody') || p.startsWith('documents')));
   assert.ok(by.hr_manager.includes('custody.manage') && by.hr_manager.includes('documents.manage'));

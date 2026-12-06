@@ -1,6 +1,6 @@
 name: API tests
 on:
-  push: { paths: ['api/**', 'db/**', '.github/workflows/api-ci.yml'] }
+  push: { paths: ['api/**', 'db/**', 'app/web_editor/**', 'app/deploy/hostinger/.htaccess', '.github/workflows/api-ci.yml'] }
   # every pull request into main runs the full suite (no path filter): the jobs `test (16)` and `test (18)` are required
   # checks on main, and a path-filtered required check would never report on a PR that does not touch api/ or db/
   pull_request: { branches: [main] }
@@ -37,3 +37,19 @@ jobs:
         # the TRUNCATE-based data reset is expected to be refused under this role (covered by least-privilege.test.ts)
         run: node --import tsx --test --test-concurrency=4 --test-skip-pattern="owner only; dry run changes nothing" test/*.test.ts
         env: { TEST_PG_URL: 'postgres://postgres:ci@localhost:5432/postgres', TEST_APP_ROLE: '1' }
+  # استمارات مشاريع: the web document editor and its print / PDF output in a real browser, served with the production CSP
+  editor:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: api } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '22' }
+      - run: npm ci --include=dev
+      - name: Playwright (Chromium) + pdftotext, outside the project (test-only, never shipped)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - run: node --import tsx --test --test-timeout=120000 ../app/web_editor/test/editor.test.ts ../app/web_editor/test/host.test.ts
+        env: { NODE_PATH: '${{ runner.temp }}/pw/node_modules' }

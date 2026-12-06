@@ -1,0 +1,33 @@
+/* استمارات مشاريع — the editor's page frame (web app). Only the editor's look; the printed page uses its own CSS. */
+/* the Cairo font: va-fonts.css (web app); the phone's host page has its own (va-host.css) */
+.va-ed-bar { flex: 0 0 auto; background: #fff; border-bottom: 1px solid #d5d8de; direction: rtl; }
+.va-ed-bar .jodit-toolbar__box { border: none; background: #fff; }
+.va-ed { display: flex; flex-direction: column; height: 100%; width: 100%; background: #e9ebef; font-family: 'Cairo', Arial, sans-serif; direction: rtl; }
+.va-ed-tabs { display: flex; gap: 6px; padding: 6px 10px; background: #f6f7f9; border-bottom: 1px solid #d5d8de; flex: 0 0 auto; }
+.va-ed-tabs button { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid #c4c8cf; border-radius: 14px; background: #fff; cursor: pointer; }
+.va-ed-tabs button.on { background: #1f5fbf; color: #fff; border-color: #1f5fbf; }
+.va-ed-tabs .va-ed-hint { margin-inline-start: auto; color: #666; font-size: 12px; align-self: center; }
+.va-ed-scroll { flex: 1 1 auto; overflow: auto; padding: 16px 0 40px; }
+.va-ed-page { margin: 0 auto; background: #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, .25); box-sizing: border-box; position: relative; }
+.va-ed-page .jodit-container:not(.jodit_inline) { border: none; background: transparent; }
+.va-ed-page .jodit-workplace, .va-ed-page .jodit-wysiwyg { background: transparent; }
+.va-ed-page .jodit-wysiwyg { padding: 0 !important; color: #000; text-align: right; }
+.va-ed-page .jodit-wysiwyg p { margin: 0 0 4px 0; }
+.va-ed-page .jodit-wysiwyg table { border-collapse: collapse; }
+.va-ed-page .jodit-wysiwyg img { max-width: 100%; }
+/* a merge field: visibly not ordinary text; moved (drag / cut-paste) or deleted as one piece */
+.va-field { background: #e6f0ff; border: 1px dashed #3d7be0; border-radius: 3px; padding: 0 3px; color: #0b3c8c; white-space: nowrap; cursor: default; }
+.va-field.va-resolved { background: #eef8ee; border-color: #3d9a4a; color: #13501d; }
+.va-field-img { outline: 1px dashed #3d7be0; min-width: 40px; min-height: 24px; }
+.va-placeholder { outline: 2px dashed #c77700; }
+.jodit_page_break { display: block; height: 0; border-top: 2px dashed #888; margin: 14px 0; position: relative; break-before: page; }
+.jodit_page_break::after { content: 'فاصل صفحة'; position: absolute; top: -10px; left: 50%; transform: translateX(-50%); background: #fff; color: #666;
+  font-size: 11px; padding: 0 6px; }
+.va-ed-readonly .jodit-toolbar__box { display: none; }
+.va-field-menu { max-height: 360px; overflow: auto; min-width: 260px; direction: rtl; font-family: 'Cairo', Arial, sans-serif; }
+.va-field-menu h4 { margin: 8px 8px 4px; font-size: 12px; color: #555; }
+.va-field-menu button { display: block; width: 100%; text-align: right; font: inherit; font-size: 13px; padding: 4px 12px; border: 0; background: none; cursor: pointer; }
+.va-field-menu button:hover { background: #e6f0ff; }
+.va-field-menu button[disabled] { color: #aaa; cursor: not-allowed; }
+.va-field-menu small { color: #888; display: block; font-size: 11px; }
+.va-preview { width: 100%; height: 100%; border: 0; background: #e5e5e5; }

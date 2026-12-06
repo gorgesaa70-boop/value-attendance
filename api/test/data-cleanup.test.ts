@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { harness, cast, insertEmployee, PW, type Harness, confirmPayout } from './helpers.ts';
+import { harness, cast, insertEmployee, PW, type Harness, confirmPayout, RELEASE_2026_11_23, RELEASE_R2, RELEASE_HANDOVER, RELEASE_094 } from './helpers.ts';
 
 /**
  * db/ops/2026-11-18-keep-active-employees.sql on a database with every kind of record: the activity goes, the employees
@@ -16,7 +16,9 @@ const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(6
 const count = async (t: string, where = 'TRUE', p: unknown[] = []) => (await h.db.query(`SELECT count(*)::int AS n FROM ${t} WHERE ${where}`, p)).rows[0].n as number;
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
+  // the schema this (superseded, never-to-run-again) file was written for: before 107 (project forms), whose generated
+  // documents point at the units it would empty (the same database as every other suite, without 107) — on a database with 107 the file stops instead (last test)
+  h = await harness('2026-03-10T08:00:00Z', { migrationsExcept: [...RELEASE_2026_11_23, ...RELEASE_R2, ...RELEASE_HANDOVER, ...RELEASE_094, '107_project_documents.sql'] }); c = await cast(h);
   // activity of the employees on the job
   await h.call(c.t.e1, 'POST', '/attendance/check-in', {});
   await h.call(c.t.e1, 'POST', '/requests', { type: 'full_day_absence', startDate: '2026-03-20', endDate: '2026-03-20', absenceType: 'annual', reason: 'ظرف' });
@@ -78,4 +80,22 @@ test('dry run changes nothing; the real run keeps exactly what was asked and del
   assert.equal(list.status, 200);
   assert.equal((await h.call(c.t.owner, 'GET', '/leads')).status, 200);
   assert.equal((await h.call(c.t.hr, 'GET', '/payouts')).body.balance, 0, 'cashboxes start from zero');
+});
+
+test('with 107 (project forms) installed, the file runs and keeps every template and version (never deleted)', async () => {
+  const h2 = await harness('2026-03-10T08:00:00Z'); const c2 = await cast(h2);
+  try {
+    const p = await h2.call(c2.t.owner, 'POST', '/exclusive/projects', { name: 'مشروع النماذج', ownerName: 'أ. سامي' });
+    assert.equal(p.status, 201, JSON.stringify(p.body));
+    const n = async (t: string) => (await h2.db.query(`SELECT count(*)::int AS n FROM ${t}`)).rows[0].n as number;
+    assert.equal(await n('project_form_templates'), 2, 'booking + contract templates provisioned');
+    const versions = await n('project_form_template_versions');
+    await h2.db.tx(async (q) => { await q.query(SQL); });
+    assert.equal(await n('commission_projects'), 0, 'the projects went, as the file says');
+    assert.equal(await n('project_form_templates'), 2, 'the templates stayed');
+    assert.equal(await n('project_form_template_versions'), versions, 'every version stayed');
+    const t = (await h2.db.query(`SELECT project_id, project_name FROM project_form_templates LIMIT 1`)).rows[0];
+    assert.equal(t.project_id, p.body.project.id, 'the historical reference is kept');
+    assert.equal(t.project_name, 'مشروع النماذج');
+  } finally { await h2.close(); }
 });

@@ -25,6 +25,7 @@ import '../attendance/attendance_widgets.dart' show SquareIconButton;
 import '../../forms/reservation_form_pdf.dart';
 import '../../forms/unit_quote_pdf.dart';
 import 'unit_files.dart';
+import '../project_forms/unit_documents_page.dart';
 import '../../../core/save_file.dart';
 import '../leads/leads_import.dart' show readXlsx, readCsv;
 import '../leads/leads_extra.dart' show writeXlsx;
@@ -1815,6 +1816,18 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
             onPressed: () => _edit(isDark),
             icon: const Icon(Icons.edit_rounded),
             label: Text(st == 'contracted' ? 'تعديل التعاقد' : 'تعديل الحجز', style: const TextStyle(fontWeight: FontWeight.w800)),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+          ),
+        ),
+      // استمارات مشاريع: the unit's booking / contract forms made from its project's templates (nothing about the unit changes)
+      if (st != 'cancelled' && UnitDocumentsPage.canOpen)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: OutlinedButton.icon(
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => UnitDocumentsPage(unitId: '${u['id']}',
+                title: '${u['projectName'] ?? ''} — وحدة ${u['unitNo'] ?? ''}'))),
+            icon: const Icon(Icons.description_rounded),
+            label: const Text('استمارة الحجز / التعاقد (من قالب المشروع)', style: TextStyle(fontWeight: FontWeight.w800)),
             style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
           ),
         ),

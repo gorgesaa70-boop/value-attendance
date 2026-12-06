@@ -119,6 +119,8 @@ class ApiClient {
   static const _memTtl = Duration(minutes: 5);
   static const _memFresh = Duration(seconds: 15);
   static const _live = ['/attendance', '/outings', '/notifications', '/me', '/auth', '/tracking', '/alerts', '/healthz', '/media',
+    // استمارات مشاريع: a draft / document is always read as saved now (its revision decides who may save next)
+    '/project-forms',
     ..._money];
   /// Money (balances, ledgers, payouts, payroll, sales, commissions): always read from the server, because another
   /// person's expense or receipt changes them and a 5-minute-old balance must never be acted on. Identical reads in

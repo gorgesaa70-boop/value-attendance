@@ -28,7 +28,9 @@ test('login accepts code (any case), wrong password is generic, lockout after 5 
 test('/me exposes permissions per role; sales employee only reserves exclusive units', async () => {
   const me = await h.call(c.t.e1, 'GET', '/me');
   assert.equal(me.status, 200);
-  assert.deepEqual(me.body.permissions.sort(), ['brokerage.propose', 'cash.attachment_upload', 'cash.attachment_view', 'cash.receipt_print', 'deals.create', 'deals.edit', 'deals.view', 'exclusive.reserve', 'exclusive.view_client', 'leads.create', 'leads.edit', 'leads.own', 'report.export']);
+  assert.deepEqual(me.body.permissions.sort(), ['brokerage.propose', 'cash.attachment_upload', 'cash.attachment_view', 'cash.receipt_print', 'deals.create', 'deals.edit', 'deals.view', 'exclusive.reserve', 'exclusive.view_client',
+    'forms.documents.edit', 'forms.documents.export', 'forms.documents.generate_booking', // 107: the project booking form
+    'leads.create', 'leads.edit', 'leads.own', 'report.export']);
   const owner = await h.call(c.t.owner, 'GET', '/me');
   assert.ok(owner.body.permissions.includes('roles.manage'));
   const sm = await h.call(c.t.sm1, 'GET', '/me');

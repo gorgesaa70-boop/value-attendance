@@ -85,6 +85,20 @@ jobs:
           open(p, 'w').write(s.replace('</head>', '  <script src="va-push.js" defer></script>\n</head>', 1))
           PY
           grep -q 'va-push.js' build/web/index.html
+      - name: استمارات مشاريع — the document editor (Jodit + Paged.js + DOMPurify, self-hosted files; web only)
+        run: |
+          # the editor's own files next to the app (not its tests); index.html loads only the small glue file, which loads
+          # the libraries the first time an editor / preview opens. All are files of this origin: the enforced CSP holds.
+          mkdir -p build/web/editor/vendor/licenses
+          cp web_editor/va-editor.js web_editor/va-editor.css web_editor/va-fonts.css web_editor/va-print.js build/web/editor/
+          cp web_editor/vendor/*.js web_editor/vendor/*.css web_editor/vendor/README.md build/web/editor/vendor/
+          cp web_editor/vendor/licenses/* build/web/editor/vendor/licenses/
+          python3 - <<'PY'
+          p = 'build/web/index.html'; s = open(p).read()
+          assert '</head>' in s and 'va-editor.js' not in s
+          open(p, 'w').write(s.replace('</head>', '  <script src="editor/va-editor.js" defer></script>\n</head>', 1))
+          PY
+          grep -q 'editor/va-editor.js' build/web/index.html
       - name: The start of loading — the orbiting logo until the app's first frame
         run: |
           cp web_loader/va-loader.js build/web/   # its script is a file, not inline: the enforced CSP allows no inline script
@@ -117,7 +131,8 @@ jobs:
           rm -rf build/hostinger && cp -r build/web build/hostinger
           cp deploy/hostinger/.htaccess build/hostinger/.htaccess
           # the build must be complete and point at /valunivo/ before anything is uploaded
-          for f in index.html va-loader.js flutter_bootstrap.js main.dart.js assets/AssetManifest.bin.json assets/assets/bg/dark_bg.webp push-sw.js va-push.js; do
+          for f in index.html va-loader.js flutter_bootstrap.js main.dart.js assets/AssetManifest.bin.json assets/assets/bg/dark_bg.webp push-sw.js va-push.js \
+              editor/va-editor.js editor/va-print.js editor/va-editor.css editor/vendor/jodit.fat.min.js editor/vendor/paged.polyfill.min.js editor/vendor/purify.min.js; do
             test -s "build/hostinger/$f" || { echo "::error::missing $f"; exit 1; }
           done
           grep -q '<base href="/valunivo/">' build/hostinger/index.html || { echo "::error::wrong base href"; exit 1; }
@@ -197,6 +212,30 @@ jobs:
           grep -q "versionCode='${{ github.run_number }}'" badging.txt && grep -q "versionName='$RV'" badging.txt || { echo "::error::version"; exit 1; }
           echo "candidate APK $RV (${{ github.run_number }}) — same signing certificate as $PREV; sha256 $(sha256sum "$APK" | cut -d' ' -f1)"
           mkdir -p ../candidate && cp "$APK" "../candidate/VALUNIVO-$RV-android.apk" && cp apk-verify.txt badging.txt ../candidate/
+      - name: APK contents — the document editor (WebView bridge, bundled editor files, fonts) is in the built APK
+        if: env.BUILD_APK == '1'
+        run: |
+          set -euo pipefail
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          unzip -l "$APK" > apk-files.txt
+          for f in web_editor/host.html web_editor/va-host.js web_editor/va-host.css web_editor/va-editor.js web_editor/va-editor.css \
+                   web_editor/vendor/jodit.fat.min.js web_editor/vendor/jodit.fat.min.css web_editor/vendor/purify.min.js \
+                   web_editor/vendor/licenses/jodit-LICENSE.txt assets/fonts/Cairo-Regular.ttf assets/fonts/Cairo-Bold.ttf; do
+            grep -q " assets/flutter_assets/$f\$" apk-files.txt || { echo "::error::$f is not in the APK"; exit 1; }
+            echo "in the APK: $f"
+          done
+          # nothing development-only is bundled (the editor's tests)
+          ! grep -q "flutter_assets/web_editor/test/" apk-files.txt || { echo "::error::web_editor/test is bundled"; exit 1; }
+          # the WebView plugin's Android side is compiled into the app: R8 renames its classes, so look for its message
+          # channels (string constants R8 keeps); image_picker's are checked the same way so the check itself is proven
+          dexhits() { for d in $(grep -o 'classes[0-9]*\.dex' apk-files.txt | sort -u); do unzip -p "$APK" "$d" | grep -ac "$1" || true; done | awk '{s+=$1} END {print s+0}'; }
+          [ "$(dexhits 'dev.flutter.pigeon.image_picker_android')" -gt 0 ] || { echo "::error::the check cannot see a known plugin (image_picker)"; exit 1; }
+          [ "$(dexhits 'dev.flutter.pigeon.webview_flutter_android.WebView')" -gt 0 ] || { echo "::error::webview_flutter's Android plugin is not in the APK"; exit 1; }
+          [ "$(dexhits 'dev.flutter.pigeon.webview_flutter_android.JavaScriptChannel')" -gt 0 ] || { echo "::error::the WebView JavaScript channel (the editor's bridge) is not in the APK"; exit 1; }
+          echo "webview_flutter Android plugin (WebView + JavaScriptChannel): present"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)"
+          ls -l "$APK" | awk '{print "APK size: " $5 " bytes"}'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.CANDIDATE == '1'
         with: { name: release-candidate-android, path: candidate, retention-days: 30 }
