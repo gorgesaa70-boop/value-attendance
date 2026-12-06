@@ -11,7 +11,7 @@ import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { attendanceState, gnssFixOf, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
+import { atEcho, attendanceState, ECHO_RADIUS_M, gnssFixOf, officeEchoes, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -412,7 +412,12 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const distAll = trackingPlace({ lat, lng, accuracyM: 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, Infinity).distanceM;
     const reading = { lat, lng, acc, at: now };
     // 2026-12-05: the phone's fresh GPS-provider fix (if any) — the only location that can contradict the office Wi-Fi
-    const gnss = gnssFixOf(b.gnss);
+    // 2026-12-06: … unless it sits on the office's network echo (the remote point the Wi-Fi location gives the office
+    // routers): then it is that Wi-Fi location again, not an independent fix — it contradicts nothing, marks nothing
+    const echoes = b.mocked === true ? [] : await officeEchoes(db, now);
+    const gnssRaw = gnssFixOf(b.gnss);
+    const gnssEcho = !!gnssRaw && atEcho(gnssRaw, echoes);
+    const gnss = gnssEcho ? null : gnssRaw;
     const gnssDist = gnss ? trackingPlace({ lat: gnss.lat, lng: gnss.lng, accuracyM: 0 }, await activeOffices(db), cfg.away_margin_m ?? 0, Infinity).distanceM : null;
     // every phone of the account is followed on its own: any phone that leaves the office raises the alert
     const dv = await one(db, `
@@ -484,9 +489,16 @@ export const trackingModule: Module = (r, { db, clock }) => {
         : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted);
       if (conflict) ev = { evidence: ev.evidence, why: ev.why ? `wifi_conflict:${ev.why}` : 'wifi_conflict' };
       else if (disagreement === 'fused_unverified' && viaWifi) ev = { evidence: ev.evidence, why: `${ev.why}:fused_far` };
+      // 2026-12-06: a reading on the office's network echo is never evidence of having left — whatever the scan said
+      // (stale, failed, off: never a proof of being outside) — unless a fresh, working scan did NOT hear the office then
+      const scanStatus = scanReportOf(b.wifiScan).status;
+      const echoReading = !mocked && !viaWifi && atEcho(reading, echoes) && !(scanStatus === 'ok' && !wp);
+      if (echoReading && ev.evidence === 'outside') ev = { evidence: null, why: 'network_echo' };
+      if (gnssEcho && ev.why) ev = { evidence: ev.evidence, why: `${ev.why}:gnss_echo` };
       // 2026-12-05 — the same Wi-Fi-first reading of the evidence as at a punch (a label: the decision below is unchanged)
-      const gpsAlone = mocked ? null : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted).evidence;
-      attState = attendanceState({ mocked, conflict: disagreement, wifi, scan: scanReportOf(b.wifiScan).status,
+      const gpsAlone0 = mocked ? null : evidenceOf(reading, distAll, marginM, hist?.frozen === true, trusted).evidence;
+      const gpsAlone = echoReading && gpsAlone0 === 'outside' ? null : gpsAlone0;
+      attState = attendanceState({ mocked, conflict: disagreement, wifi, scan: scanStatus,
         gnss: gnss ? { acc: gnss.acc, distanceM: gnssDist ?? null } : null, gps: gpsAlone });
       officeAps = wp?.heard ?? 0;
       // 106 — what decided this reading
@@ -629,6 +641,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
       // 104: past the shift end, still followed only for the automatic check-out — the phone never rings «outside» then
       afterShift: elig.afterShift === true, shiftEndsInMinutes: elig.shiftEndsInMinutes ?? null,
       awayMarginM: s.away_margin_m ?? 0, weakFixM: WEAK_GPS_M,
+      // 2026-12-06: the office's network echo points — a reading there never rings «outside» on the phone either
+      networkEchoes: await officeEchoes(db, clock()), echoRadiusM: ECHO_RADIUS_M,
       // + the office Wi-Fi access points: connected to one of them = in the office (103)
       offices: locs.map((l) => ({ lat: l.lat, lng: l.lng, radiusM: l.radius_m, polygon: officePolygon(l),
         wifi: trustedBssids(l.wifi_networks, clock()) })) });

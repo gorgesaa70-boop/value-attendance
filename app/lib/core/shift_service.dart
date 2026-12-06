@@ -255,11 +255,13 @@ class _Worker {
   Future<bool?> _checkOffice(SharedPreferences p, Position pos) async {
     List<Map<String, dynamic>> offices = [];
     double margin = 0, weakFixM = defaultWeakFixM;
+    List<Map<String, dynamic>> echoes = [];
     try {
       final j = jsonDecode(p.getString('offices_cache') ?? '{}') as Map<String, dynamic>;
       offices = ((j['offices'] as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       margin = ((j['margin'] ?? 0) as num).toDouble();
       weakFixM = ((j['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
+      echoes = echoesOf(j['networkEchoes']);
     } catch (_) {}
     _offices = offices;
     // the server's Confidence Engine (office_geofence.dart): outline or circle; a weak, edge, frozen-network or
@@ -274,12 +276,11 @@ class _Worker {
     final now = DateTime.now();
     // the office Wi-Fi (connected, or heard in a scan): loud = in the office whatever the GPS says indoors; faint = near
     // it, so only a strong GPS reading is an exit; not heard = the GPS decides (a fake location never counts)
-    final strong = strongOutside(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin);
-    final ev = OfficeWifi.withWifi(
-        exitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen, prev: prev, at: now),
-        OfficeWifi.presence(_wifi?.bssid, _seen, offices),
-        mocked: pos.isMocked, strongGpsOutside: strong,
-        gpsConflict: gnssContradictsWifi(_gnss, offices));
+    // + 2026-12-06: a reading on the office's network echo point says nothing (pure: officeExitEvidence)
+    final o = officeExitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen,
+        prev: prev, at: now, mocked: pos.isMocked, connected: _wifi?.bssid, seen: _seen, scan: _scanStatus,
+        gnss: _gnss, echoes: echoes);
+    final ev = o.evidence, strong = o.strong;
     if (ev != Evidence.none) {
       await p.setDouble('bg_trusted_lat', pos.latitude);
       await p.setDouble('bg_trusted_lng', pos.longitude);

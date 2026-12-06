@@ -5,6 +5,7 @@
  */
 import { one, type Q } from '../db.ts';
 import { createHmac } from 'node:crypto';
+import { haversineM } from './geo.ts';
 
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 /** Android's placeholder when the app may not read the Wi-Fi, and the all-zero / broadcast addresses: never a match */
@@ -313,4 +314,45 @@ export function attendanceState(e: StateEvidence): { state: AttendanceState; qua
   if (!scanUsable) return out('WIFI_UNAVAILABLE');
   if (e.gps === 'outside') return out('OUTSIDE_CONFIRMED');
   return out('LOCATION_UNCERTAIN');
+}
+
+// ------------------------------------------------------------------------------------------------ 2026-12-06
+// The office's NETWORK ECHO: the remote point where the phones' network (Wi-Fi) location puts the office routers.
+// Production 12-05 / 12-06: the fused location — and on some phones the GPS_PROVIDER fix too (14.8 m, fresh) — came
+// back at the SAME point ~1.9 km away, on different phones, while they were connected to / hearing the office router.
+// A reading there is the office's own Wi-Fi seen through a wrong database, not a place the employee went:
+//  • it never confirms an exit (tracking, the phone's own alarm, the automatic check-out) — unless a fresh, working scan
+//    did NOT hear the office at that reading (then it is ordinary GPS evidence again);
+//  • a GPS-provider fix there is not independent: it never contradicts the Wi-Fi, never marks an access point as
+//    «heard far away».
+// Learnt only from the evidence: readings where a registered office access point was connected / heard loudly while
+// the fused location was far (evidence_why «…:fused_far», 106), by at least ECHO_OBSERVERS different employees within
+// ECHO_DAYS — so one person's travelling hotspot never turns their home into an «echo».
+
+/** a reading this close to a learnt echo point (m) is that echo — the echo repeats to the digit (frozen network point);
+ *  150 m covers its reported accuracy (14–49 m in production) twice over, far below the 1.9 km it sits from the office */
+export const ECHO_RADIUS_M = 150;
+export const ECHO_OBSERVERS = 2;
+export const ECHO_DAYS = 14;
+
+/** the learnt echo points (rounded to ~11 m; at most 10), [] before 106 */
+export async function officeEchoes(q: Q, now: Date): Promise<{ lat: number; lng: number }[]> {
+  try {
+    const rows = (await q.query(`
+      SELECT round(lat::numeric, 4)::float8 AS lat, round(lng::numeric, 4)::float8 AS lng
+        FROM tracking_pings
+       WHERE at > $1::timestamptz - make_interval(days => $2) AND at <= $1 AND evidence_why LIKE 'office_wifi%:fused_far%'
+       GROUP BY 1, 2 HAVING count(DISTINCT employee_id) >= $3
+       ORDER BY count(*) DESC LIMIT 10`, [now, ECHO_DAYS, ECHO_OBSERVERS])).rows;
+    return rows.map((r: any) => ({ lat: Number(r.lat), lng: Number(r.lng) }));
+  } catch (e: any) {
+    if (e?.code === '42703' || e?.code === '42P01') return []; // 106 not installed
+    throw e;
+  }
+}
+
+/** is this point one of the office's echo points? */
+export function atEcho(p: { lat: number; lng: number } | null | undefined, echoes: { lat: number; lng: number }[]): boolean {
+  if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return false;
+  return echoes.some((e) => haversineM(p.lat, p.lng, e.lat, e.lng) <= ECHO_RADIUS_M);
 }

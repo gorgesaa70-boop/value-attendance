@@ -228,3 +228,50 @@ class OfficeWifi {
     return gps;
   }
 }
+
+// ------------------------------------------------------------------------------------------------ 2026-12-06
+// The office's NETWORK ECHO (the server learns it: api/src/lib/office-wifi.ts officeEchoes): the remote point where the
+// phones' Wi-Fi-derived location puts the office routers. A reading there — fused, or a GPS_PROVIDER fix fed by it — is
+// the office's own Wi-Fi seen through a wrong database: it never rings «outside», unless a fresh, working scan did not
+// hear the office at that reading.
+
+/// the same radius as the server (ECHO_RADIUS_M)
+const double echoRadiusM = 150;
+
+/// is this point one of the office's echo points? (pure — unit tested)
+bool atEcho(double lat, double lng, List<Map<String, dynamic>> echoes, {double radiusM = echoRadiusM}) => echoes.any((e) {
+      final la = (e['lat'] as num?)?.toDouble(), lo = (e['lng'] as num?)?.toDouble();
+      return la != null && lo != null && haversineM(lat, lng, la, lo) <= radiusM;
+    });
+
+/// the GPS-provider fix only when it is independent of the network location (not on an echo point)
+GnssFix? independentGnss(GnssFix? g, List<Map<String, dynamic>> echoes) =>
+    g == null || atEcho(g.lat, g.lng, echoes) ? null : g;
+
+/// an «outside» reading on an echo point says nothing — unless the scan worked, fresh, and did not hear the office
+Evidence echoGuard(Evidence ev, {required bool onEcho, required ScanStatus? scan, required WifiPresence presence}) =>
+    ev == Evidence.outside && onEcho && !(scan == ScanStatus.ok && presence == WifiPresence.absent) ? Evidence.none : ev;
+
+/// the echo points as /tracking/config gives them (`networkEchoes`) or as the offline cache keeps them
+List<Map<String, dynamic>> echoesOf(Object? raw) => raw is List
+    ? [for (final e in raw.whereType<Map>()) if (e['lat'] is num && e['lng'] is num) {'lat': e['lat'], 'lng': e['lng']}]
+    : [];
+
+/// The phone's office evidence for one reading — the same chain in the background service and the in-app tracker
+/// (pure — unit tested): the GPS check (office_geofence.dart) → corrected by the office Wi-Fi (a GPS-provider fix
+/// counts against the Wi-Fi only when it is independent of the network location) → the echo guard.
+/// [strong] = a strong outside reading that may confirm an exit at once (never on an echo point).
+({Evidence evidence, bool strong}) officeExitEvidence(double lat, double lng, double? accuracyM,
+    List<Map<String, dynamic>> offices,
+    {required double marginM, bool frozen = false, ({double lat, double lng, DateTime at})? prev, DateTime? at,
+    required bool mocked, String? connected, List<WifiSighting> seen = const [], ScanStatus? scan, GnssFix? gnss,
+    List<Map<String, dynamic>> echoes = const []}) {
+  final strong0 = strongOutside(lat, lng, accuracyM, offices, marginM: marginM);
+  final presence = OfficeWifi.presence(connected, seen, offices);
+  var ev = OfficeWifi.withWifi(
+      exitEvidence(lat, lng, accuracyM, offices, marginM: marginM, frozen: frozen, prev: prev, at: at),
+      presence, mocked: mocked, strongGpsOutside: strong0,
+      gpsConflict: gnssContradictsWifi(independentGnss(gnss, echoes), offices));
+  if (!mocked) ev = echoGuard(ev, onEcho: atEcho(lat, lng, echoes), scan: scan, presence: presence);
+  return (evidence: ev, strong: strong0 && ev == Evidence.outside);
+}

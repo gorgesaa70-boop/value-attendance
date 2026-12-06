@@ -33,6 +33,7 @@ class ShiftTracker {
   List<Map<String, dynamic>> _offices = [];
   double _marginM = 0;
   double _weakFixM = defaultWeakFixM;
+  List<Map<String, dynamic>> _echoes = []; // 2026-12-06: the office's network echo points (/tracking/config networkEchoes)
   bool _ringedOutside = false;
 
   /// The approved permission / visit right now (kept on the phone so it also works offline).
@@ -71,12 +72,11 @@ class ShiftTracker {
     _recent = remember(_recent, pos.latitude, pos.longitude);
     // + the office Wi-Fi (connected, or heard in a scan): loud = in the office whatever the GPS says indoors; faint =
     // near it, so only a strong GPS reading is an exit; not heard = the GPS decides (a fake location never counts)
-    final strong = strongOutside(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM);
-    final ev = OfficeWifi.withWifi(
-        exitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen, prev: _trusted, at: now),
-        OfficeWifi.presence(_wifi?.bssid, _seen, _offices),
-        mocked: pos.isMocked, strongGpsOutside: strong,
-        gpsConflict: gnssContradictsWifi(_gnss, _offices));
+    // + 2026-12-06: a reading on the office's network echo point says nothing (pure: officeExitEvidence)
+    final o = officeExitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen,
+        prev: _trusted, at: now, mocked: pos.isMocked, connected: _wifi?.bssid, seen: _seen, scan: _scanStatus,
+        gnss: _gnss, echoes: _echoes);
+    final ev = o.evidence, strong = o.strong;
     if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
     final c = confirmExit(ev, now, _pendingOut, strong: strong);
     _pendingOut = c.pendingSince;
@@ -123,7 +123,9 @@ class ShiftTracker {
       _offices = (cfg['offices'] as List).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       _marginM = ((cfg['awayMarginM'] ?? 0) as num).toDouble();
       _weakFixM = ((cfg['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
-      await p.setString('offices_cache', jsonEncode({'offices': _offices, 'margin': _marginM, 'weakFixM': _weakFixM}));
+      _echoes = echoesOf(cfg['networkEchoes']);
+      await p.setString('offices_cache',
+          jsonEncode({'offices': _offices, 'margin': _marginM, 'weakFixM': _weakFixM, 'networkEchoes': _echoes}));
     } else {
       final c = p.getString('offices_cache');
       if (c != null) {
@@ -131,6 +133,7 @@ class ShiftTracker {
         _offices = ((j['offices'] as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
         _marginM = ((j['margin'] ?? 0) as num).toDouble();
         _weakFixM = ((j['weakFixM'] ?? defaultWeakFixM) as num).toDouble();
+        _echoes = echoesOf(j['networkEchoes']);
       }
     }
   }
