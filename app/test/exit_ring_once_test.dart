@@ -3,6 +3,8 @@
 // genuine exit after a confirmed return rings again; other critical alerts are untouched.
 // Drives the real pushBackgroundHandler / RingAlert.show / ExitAlarm against a fake Android notification shade (the
 // flutter_local_notifications method channel), counting every posted ringing notification.
+import 'dart:io';
+
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -17,13 +19,16 @@ void main() {
   const channel = MethodChannel('dexterous.com/flutter/local_notifications');
   final shade = <int, String>{}; // id → payload: what is showing (and ringing) now
   var posts = <int>[]; // every `show` = the sound (re)starts
+  final calls = <MethodCall>[]; // everything the app asked of the notification plugin
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     AndroidFlutterLocalNotificationsPlugin.registerWith();
     shade.clear();
     posts = [];
+    calls.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
       final a = call.arguments;
       switch (call.method) {
         case 'show':
@@ -54,6 +59,17 @@ void main() {
   }
 
   Future<void> backInside() async => ExitAlarm.clear(await SharedPreferences.getInstance());
+
+  test('ringtone: a new ringing channel with the tone; the old one removed; the general channel unchanged', () async {
+    // first in this file: RingAlert creates its channels once per process
+    await RingAlert.init(background: true);
+    expect(calls.where((c) => c.method == 'deleteNotificationChannel').map((c) => c.arguments), ['ring_channel_v1']);
+    final created = {for (final c in calls.where((c) => c.method == 'createNotificationChannel')) (c.arguments as Map)['id']: c.arguments as Map};
+    expect(created['ring_channel_v2']!['sound'], 'ring_work');
+    expect(created['ring_channel_v2']!['playSound'], isTrue);
+    expect(created.containsKey('general_channel'), isTrue);
+    expect(created['general_channel']!['sound'], isNull, reason: 'ordinary notifications keep the system sound');
+  });
 
   test('one genuine exit: the local ring, then the server push of the same exit → one ring', () async {
     await localRing();
@@ -114,5 +130,42 @@ void main() {
     await p.setString(ExitAlarm.dayKey, ExitAlarm.day(day.subtract(const Duration(days: 1))));
     expect(ExitAlarm.latched(p, day), isFalse);
     expect(await ExitAlarm.claim(p, day), isTrue);
+  });
+
+  // ------------------------------------------------------------------------------------------- the ringing tone (Work.mp3)
+  test('ringtone: the bundled file is the owner\'s MP3 and is listed as an asset', () {
+    final f = File('assets/sounds/ring_work.mp3');
+    expect(f.existsSync(), isTrue);
+    final b = f.readAsBytesSync();
+    expect(b.length, 139642);
+    expect(String.fromCharCodes(b.sublist(0, 3)), 'ID3', reason: 'an MP3 with an ID3v2 tag');
+    expect(File('pubspec.yaml').readAsStringSync(), contains('assets/sounds/ring_work.mp3'));
+    // the Android build copies it into res/raw and keeps it from resource shrinking
+    final patch = File('tool/patch_android.dart').readAsStringSync();
+    expect(patch, contains("res/raw/ring_work.mp3"));
+    expect(patch, contains('@raw/notification,@raw/ring_work'));
+    expect(RingAlert.ringAsset, 'sounds/ring_work.mp3');
+    expect(File('assets/${RingAlert.ringAsset}').existsSync(), isTrue);
+  });
+
+  test('ringtone: every ringing post (exit call, check-in call, other ringing alerts) uses it on the v2 channel', () async {
+    await RingAlert.show(id: 1, title: 't', body: 'b', payload: 'outing_overdue|x');
+    await RingAlert.show(id: 2, title: 't', body: 'b', payload: 'unauthorized_exit_self');
+    await RingAlert.show(id: 3, title: 't', body: 'b', payload: 'checkin_other_phone');
+    final shown = calls.where((c) => c.method == 'show').map((c) => (c.arguments as Map)['platformSpecifics'] as Map).toList();
+    expect(shown.length, 3);
+    for (final p in shown) {
+      expect([p['channelId'], p['sound']], ['ring_channel_v2', 'ring_work']);
+    }
+  });
+
+  test('ringtone: ordinary notifications keep their own sound (not the ringing tone)', () {
+    final src = File('lib/jph/services/notification_service.dart').readAsStringSync();
+    expect(src, contains("RawResourceAndroidNotificationSound('notification')"));
+    expect(src, isNot(contains('ring_work')));
+    // the in-app players: the call screen and the ringing-alert player use the tone; nothing else does
+    final users = Directory('lib').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart'))
+        .where((f) => f.readAsStringSync().contains('RingAlert.ringAsset')).map((f) => f.path.split('/').last).toSet();
+    expect(users, {'incoming_call.dart', 'alert_center.dart'});
   });
 }

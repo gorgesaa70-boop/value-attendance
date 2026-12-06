@@ -424,19 +424,26 @@ class AlertCenter with WidgetsBindingObserver {
   }
 
   Future<void> _alert(Map<String, dynamic> n) async {
+    // 2026-12-06: an exit this phone already rang for (its own tracker or the push) sounds no second time (one exit,
+    // one ring: exit_alarm.dart). Claimed only where THIS code sounds — never on a path that leaves it to the push.
+    final call = RingAlert.callKind('${n['type']}');
+    Future<bool> rungAlready() async {
+      if (call != 'exit' || await ExitAlarm.claim(await SharedPreferences.getInstance(), DateTime.now())) return false;
+      try { await JphBridge.api.post('/notifications/${n['id']}/read', {}); } catch (_) {}
+      return true;
+    }
     if (!_foreground) {
       if (Push.active) return; // the phone push already rang for this one
+      if (await rungAlready()) return;
       // app in the background (Android shift service keeps it alive): system notification with sound
       await NotificationService().showCustomNotification(title: '${n['title']}', body: '${n['body'] ?? ''}', type: '${n['type']}');
       return;
     }
     // left the office with no permission, app open: the «Valunivo Call» screen («خرجت بدون إذن»)
-    final call = RingAlert.callKind('${n['type']}');
     final nav = _nav;
     if (call != null && nav != null) {
-      // 2026-12-06: an exit this phone already rang for (its tracker or the push) is not called a second time
-      final again = call == 'exit' && !await ExitAlarm.claim(await SharedPreferences.getInstance(), DateTime.now());
-      if (!again) await IncomingCall.show(nav, call);
+      if (await rungAlready()) return;
+      await IncomingCall.show(nav, call);
       try { await JphBridge.api.post('/notifications/${n['id']}/read', {}); } catch (_) {}
       return;
     }

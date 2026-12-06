@@ -133,7 +133,7 @@ test('an uncertain location after the shift (weak fix, the office heard faintly)
   assert.equal((await autoAudits('e1', '2026-03-12')).length, 0);
 });
 
-test('Wi-Fi unavailable (stale scan, Wi-Fi off, no scan report): never a check-out; once proven, at the time he left', async () => {
+test('Wi-Fi unavailable (stale scan, Wi-Fi off, no scan report, failed scan): never a check-out; once proven, at the time he left', async () => {
   at('2026-03-12T16:10:00Z');
   const first = await ok('e2', FAR, 10, stale);
   assert.equal(first.tracking, true);
@@ -141,6 +141,8 @@ test('Wi-Fi unavailable (stale scan, Wi-Fi off, no scan report): never a check-o
   assert.equal((await ok('e2', FAR, 10, wifiOff)).tracking, true);
   at('2026-03-12T16:20:00Z');
   assert.equal((await ok('e2', FAR, 10)).tracking, true, 'an older app: no scan report');
+  at('2026-03-12T16:22:00Z');
+  assert.equal((await ok('e2', FAR, 10, { wifiScan: { status: 'failed' } })).tracking, true, 'Android refused the scan');
   assert.equal(await outAt('e2', '2026-03-12'), null, 'kept open while uncertain');
   at('2026-03-12T16:25:00Z');
   assert.equal((await ok('e2', FAR, 10, gone)).reason, 'auto_checked_out');
