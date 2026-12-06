@@ -226,10 +226,13 @@ jobs:
           done
           # nothing development-only is bundled (the editor's tests)
           ! grep -q "flutter_assets/web_editor/test/" apk-files.txt || { echo "::error::web_editor/test is bundled"; exit 1; }
-          # the WebView plugin's Android side is compiled into the app (its classes in the dex files)
-          N=$(for d in $(grep -o 'classes[0-9]*\.dex' apk-files.txt | sort -u); do unzip -p "$APK" "$d" | grep -ac 'io/flutter/plugins/webviewflutter' || true; done | awk '{s+=$1} END {print s+0}')
-          [ "${N:-0}" -gt 0 ] || { echo "::error::webview_flutter's Android plugin is not in the APK"; exit 1; }
-          echo "webview_flutter Android classes: present"
+          # the WebView plugin's Android side is compiled into the app: R8 renames its classes, so look for its message
+          # channels (string constants R8 keeps); image_picker's are checked the same way so the check itself is proven
+          dexhits() { for d in $(grep -o 'classes[0-9]*\.dex' apk-files.txt | sort -u); do unzip -p "$APK" "$d" | grep -ac "$1" || true; done | awk '{s+=$1} END {print s+0}'; }
+          [ "$(dexhits 'dev.flutter.pigeon.image_picker_android')" -gt 0 ] || { echo "::error::the check cannot see a known plugin (image_picker)"; exit 1; }
+          [ "$(dexhits 'dev.flutter.pigeon.webview_flutter_android.WebView')" -gt 0 ] || { echo "::error::webview_flutter's Android plugin is not in the APK"; exit 1; }
+          [ "$(dexhits 'dev.flutter.pigeon.webview_flutter_android.JavaScriptChannel')" -gt 0 ] || { echo "::error::the WebView JavaScript channel (the editor's bridge) is not in the APK"; exit 1; }
+          echo "webview_flutter Android plugin (WebView + JavaScriptChannel): present"
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)"
           ls -l "$APK" | awk '{print "APK size: " $5 " bytes"}'
