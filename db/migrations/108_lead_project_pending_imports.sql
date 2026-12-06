@@ -31,7 +31,7 @@ CREATE TRIGGER leads_project_pending_clear BEFORE INSERT OR UPDATE OF project_id
 -- nothing. The result holds counts and row numbers with reasons only (no names or phone numbers).
 CREATE TABLE IF NOT EXISTS lead_imports (
   import_key  uuid PRIMARY KEY,
-  actor_id    uuid NOT NULL REFERENCES employees(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  actor_id    uuid NOT NULL REFERENCES employees(id) ON DELETE NO ACTION ON UPDATE CASCADE,
   file_name   text NOT NULL DEFAULT '',
   row_count   integer NOT NULL,
   result      jsonb NOT NULL,

@@ -140,7 +140,8 @@ test('clean-up 2026-11-23 with the forms / document-template tables (107, 109): 
     const dv = (await h.db.query(`INSERT INTO app_doc_template_versions (doc_type, version_no, html, created_by) VALUES ('payslip', 1, '<p>v1</p>', $1) RETURNING id`, [gone])).rows[0].id;
     await h.db.query(`INSERT INTO app_doc_issues (doc_type, source_key, values_hash, template_version_id, field_values, issued_by)
       VALUES ('payslip', 'payslip:x', 'h', $1, '{}', $2)`, [dv, gone]);
-    const kept = ['project_form_template_versions', 'project_form_documents', 'app_doc_template_versions', 'app_doc_issues'];
+    await h.db.query(`INSERT INTO lead_imports (import_key, actor_id, file_name, row_count, result) VALUES ($1, $2, 'leads.xlsx', 1, '{}')`, [randomUUID(), gone]);
+    const kept = ['lead_imports', 'project_form_template_versions', 'project_form_documents', 'app_doc_template_versions', 'app_doc_issues'];
     const before = await Promise.all(kept.map((t) => count(h, t)));
 
     const report = await runScript(h);   // runs through (no «append-only» abort)

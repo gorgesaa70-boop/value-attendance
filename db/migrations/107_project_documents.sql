@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS project_form_template_versions (
   html        text NOT NULL,
   page        jsonb NOT NULL DEFAULT '{}'::jsonb,
   note        text NOT NULL DEFAULT '',
-  created_by  uuid REFERENCES employees(id) ON DELETE RESTRICT ON UPDATE CASCADE,  -- RESTRICT, not SET NULL: this row's guard refuses the change; a removed employee stays a stub
+  created_by  uuid REFERENCES employees(id) ON DELETE NO ACTION ON UPDATE CASCADE,  -- NO ACTION (23503, which the clean-up scripts catch), not SET NULL (the guard refuses it) nor RESTRICT (23001 on PG 18)
   created_at  timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT project_form_template_versions_no CHECK (version_no >= 1),
   CONSTRAINT project_form_template_versions_unique UNIQUE (template_id, version_no)
@@ -81,11 +81,11 @@ CREATE TABLE IF NOT EXISTS project_form_documents (
   restricted          boolean NOT NULL DEFAULT false,
   status              text NOT NULL DEFAULT 'draft',
   rev                 integer NOT NULL DEFAULT 1,
-  created_by          uuid REFERENCES employees(id) ON DELETE RESTRICT ON UPDATE CASCADE,  -- RESTRICT, not SET NULL: this row's guard refuses the change; a removed employee stays a stub
+  created_by          uuid REFERENCES employees(id) ON DELETE NO ACTION ON UPDATE CASCADE,  -- NO ACTION (23503, which the clean-up scripts catch), not SET NULL (the guard refuses it) nor RESTRICT (23001 on PG 18)
   created_at          timestamptz NOT NULL DEFAULT now(),
-  updated_by          uuid REFERENCES employees(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  updated_by          uuid REFERENCES employees(id) ON DELETE NO ACTION ON UPDATE CASCADE,
   updated_at          timestamptz NOT NULL DEFAULT now(),
-  finalized_by        uuid REFERENCES employees(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  finalized_by        uuid REFERENCES employees(id) ON DELETE NO ACTION ON UPDATE CASCADE,
   finalized_at        timestamptz,
   superseded_at       timestamptz,
   CONSTRAINT project_form_documents_kind CHECK (kind IN ('booking', 'contract')),
