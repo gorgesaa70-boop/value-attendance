@@ -375,3 +375,42 @@ export function departureProof(e: { mocked: boolean; evidence: 'inside' | 'outsi
   const g = e.gnss;
   return g && g.acc <= PROOF_GNSS_ACC_M && g.distanceM !== null && g.distanceM > e.marginM + g.acc ? 'gnss' : null;
 }
+
+// ------------------------------------------------------------------------------------------------ 2026-12-07
+// The employee's ring (owner, 2026-12-07): the phone rings ONLY for an unauthorized departure, and the departure is
+// established Wi-Fi FIRST. Per reading of one phone, the office Wi-Fi is:
+//  • present     — connected to a registered office access point, or a fresh scan heard one (loud or faint);
+//  • absent      — a fresh, SUCCESSFUL scan (status ok, it heard other networks) heard none of the registered ones;
+//  • unavailable — anything else: a failed / stale / missing scan, Wi-Fi off, no permission, location off, an older app,
+//                  a GPS-provider fix that contradicts the Wi-Fi (a travelling access point). NEVER a disappearance.
+// A departure is confirmed when
+//  • 'wifi_absent_twice': two successful scans at least WIFI_DEPARTURE_GAP_S apart heard none of the office's access
+//    points, with no scan hearing one in between (unavailable readings in between neither count nor break the run); or
+//  • 'wifi_absent_gps':   a successful scan heard none AND the location says outside (GPS supports, never decides).
+// GPS alone, a fake location alone, or an office with no registered access point never rings.
+export const WIFI_DEPARTURE_GAP_S = 60;
+export const WIFI_DEPARTURE_RUN_MAX_MIN = 20;
+export type WifiRingSide = 'present' | 'absent' | 'unavailable';
+
+/** the office Wi-Fi at one reading, for the ring (from wifiSide() and the phone's scan status) */
+export function wifiRingSide(side: string, scanStatus: string): WifiRingSide {
+  if (side === 'connected' || side === 'strong' || side === 'weak') return 'present';
+  if (side === 'absent' && scanStatus === 'ok') return 'absent';
+  return 'unavailable';
+}
+
+export function wifiFirstDeparture(e: { officeHasWifi: boolean; wifi: WifiRingSide; gpsOutside: boolean;
+  absentSince: Date | null; at: Date }): 'wifi_absent_twice' | 'wifi_absent_gps' | null {
+  if (!e.officeHasWifi || e.wifi !== 'absent') return null;
+  if (e.gpsOutside) return 'wifi_absent_gps';
+  const since = e.absentSince;
+  if (!since) return null;
+  const s = (e.at.getTime() - since.getTime()) / 1000;
+  return s >= WIFI_DEPARTURE_GAP_S && s <= WIFI_DEPARTURE_RUN_MAX_MIN * 60 ? 'wifi_absent_twice' : null;
+}
+
+/** an approved permission / visit covers a departure that started at [runStart]: no ring (an overdue return is the
+ *  managers' «outing_overdue_watch», never a ring on the employee's phone) */
+export function departureAuthorized(outing: { expected_return_at: Date | string } | null | undefined, runStart: Date): boolean {
+  return !!outing && runStart.getTime() <= new Date(outing.expected_return_at).getTime();
+}

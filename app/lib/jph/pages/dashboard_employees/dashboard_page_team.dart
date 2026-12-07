@@ -88,7 +88,6 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
   Timer? _updateTimer;
   Timer? _breakAlertTimer;
   bool _showBreakAlert = false;
-  bool _hasPlayedSound = false;
   final GlobalKey<RefreshIndicatorState> _refreshIndicatorKey = GlobalKey<RefreshIndicatorState>();
 
   late AnimationController _loadingAnimationController;
@@ -385,11 +384,11 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
       if (state.onBreak && mounted) {
         liveBreakTimeN.value = _calcBreakTime();
       }
-      // approved return time passed: ring once and ask for an action
+      // approved return time passed: ask for an action once (2026-12-07: no sound — the employee's phone rings only for
+      // an unauthorized departure)
       final a = _outingActive;
       if (mounted && a != null && _outingOverdue && _overdueRungFor != a['id'] && !_outingDialogOpen) {
         _overdueRungFor = a['id']?.toString();
-        _playBellSound();
         _openOutingActions(overdue: true);
       }
     });
@@ -403,10 +402,8 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
           _showBreakAlert = true;
         });
 
-        if (!_hasPlayedSound) {
-          _playBellSound();
-          _hasPlayedSound = true;
-        }
+        // 2026-12-07: the break-over banner shows without a bell (the phone rings only for an unauthorized departure);
+        // its speaker button still plays the bell when the employee taps it
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) {
@@ -441,7 +438,6 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
 
   Future<void> _stopSound() async {
     await _audioPlayer.stop();
-    _hasPlayedSound = false;
   }
 
   String _calcWorkTime() {
@@ -1010,7 +1006,6 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
                         await _stopSound();
                         setState(() {
                           _showBreakAlert = false;
-                          _hasPlayedSound = false;
                         });
                       },
                     ),

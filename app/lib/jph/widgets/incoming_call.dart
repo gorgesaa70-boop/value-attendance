@@ -7,6 +7,9 @@ import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/exit_alarm.dart';
 import '../../core/ring_alert.dart';
 
 /// «Valunivo Call» — an alert that looks like an incoming call, over the lock screen:
@@ -62,7 +65,7 @@ class IncomingCallPage extends StatefulWidget {
 class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerProviderStateMixin {
   final AudioPlayer _player = AudioPlayer();
   late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
-  Timer? _buzz;
+  Timer? _buzz, _returned;
   bool _done = false;
 
   @override
@@ -71,6 +74,17 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
     // the notification stops ringing; the screen rings instead until it is answered
     RingAlert.endCalls();
     _ring();
+    // 2026-12-07: the exit call stops by itself once the return is confirmed — the tracker (background service or app)
+    // closes the exit episode when the office Wi-Fi is heard again (ExitAlarm.clear)
+    if (widget.kind == 'exit') {
+      _returned = Timer.periodic(const Duration(seconds: 4), (_) async {
+        try {
+          final p = await SharedPreferences.getInstance();
+          await p.reload();
+          if (!ExitAlarm.latched(p, DateTime.now())) await _answer();
+        } catch (_) {}
+      });
+    }
   }
 
   Future<void> _ring() async {
@@ -85,6 +99,7 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
     if (_done) return;
     _done = true;
     _buzz?.cancel();
+    _returned?.cancel();
     try { await _player.stop(); } catch (_) {}
     await RingAlert.endCalls();
     if (mounted) Navigator.of(context).pop();
@@ -93,6 +108,7 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
   @override
   void dispose() {
     _buzz?.cancel();
+    _returned?.cancel();
     _pulse.dispose();
     _player.dispose();
     super.dispose();

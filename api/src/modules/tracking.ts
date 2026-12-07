@@ -11,7 +11,7 @@ import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { atEcho, attendanceState, departureProof, ECHO_RADIUS_M, gnssFixOf, officeEchoes, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
+import { atEcho, attendanceState, departureAuthorized, departureProof, wifiFirstDeparture, wifiRingSide, WIFI_DEPARTURE_RUN_MAX_MIN, ECHO_RADIUS_M, gnssFixOf, officeEchoes, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -486,6 +486,9 @@ export const trackingModule: Module = (r, { db, clock }) => {
         wifi = null;
       }
       wifiNow = conflict ? 'conflict' : wifiSide(wp, b.wifiScan);
+      // 2026-12-07: a fake location never makes the Wi-Fi «absent» — the office access points it heard are read as usual
+      // (for the employee's ring and the reading's history; the GPS side of a fake reading still counts for nothing)
+      if (mocked) wifiNow = wifiSide(await officeWifiPresence(q, b.wifiBssid, b.wifiSeen, now), b.wifiScan);
       const viaWifi = wifi === 'connected' || wifi === 'strong';
       let ev = mocked ? { evidence: 'outside' as Evidence, why: 'mocked' as string | null }
         : viaWifi ? { evidence: 'inside' as Evidence, why: wifi === 'connected' ? 'office_wifi' : 'office_wifi_scan' }
@@ -564,12 +567,10 @@ export const trackingModule: Module = (r, { db, clock }) => {
             sent.push(await notify(q, { to: r, type: 'unauthorized_exit', title: `خروج غير مصرح: ${a.fullName}${onPhone}`, body: `${why}. ${where}.`,
               entity: 'employee', entityId: a.id, dedupeKey: `unauthorized_exit:${event}` }));
           }
-          const self = await notify(q, { to: a.id, type: 'unauthorized_exit_self', title: 'إنت برة المكتب من غير إذن معتمد',
-            body: `لو خارج لشغل أو مشوار اطلب «معاينة» أو «إذن ساعات» من التطبيق.${onPhone}`, entity: 'employee', entityId: a.id,
-            dedupeKey: `unauthorized_exit_self:${event}` });
+          // 2026-12-07: the employee's own ring is no longer sent here — it follows the Wi-Fi-first rule below
           // dispatched → what each push service said (accepted ≠ shown ≠ heard: those happen on the phone)
           await audit(q, a.id, 'tracking.alert_dispatch', 'employee', a.id, undefined,
-            { event, recipients: to.length, employee: pushSum([self]), others: pushSum(sent) });
+            { event, recipients: to.length, others: pushSum(sent) });
         }
       } else if (evidence === 'outside' && wasInside === false && outing && !authorized) {
         // 2026-11-26: he left on an approved permission / visit and its return time passed while he is still outside →
@@ -590,6 +591,33 @@ export const trackingModule: Module = (r, { db, clock }) => {
         awayMinutes += mins; awaySince = null;
         await tellWatchers(q, a.id, 'back_in_office', `${a.fullName} رجع المكتب${onPhone}`, `كان برة ${mins} دقيقة.`,
           `back_in_office:${a.id}:${deviceKey}:${now.getTime()}`, now);
+      }
+      // 2026-12-07 (owner) — THE EMPLOYEE'S RING: only an unauthorized departure, established Wi-Fi first
+      // (lib/office-wifi.ts wifiFirstDeparture): the registered office access points gone from two successful scans a
+      // minute apart, or from one successful scan with the location outside. A failed / stale / missing / switched-off
+      // scan is never a disappearance; GPS alone, a fake location alone, an office with no registered access point never
+      // ring. One ring per departure (the run of «absent» readings, keyed by its first one; a scan that hears the office
+      // ends it), on every phone of the account; the phone's own alarm and this push share one ring (ExitAlarm).
+      const ringSide = wifiRingSide(wifiNow, scanStatus);
+      if (!afterShift && ringSide === 'absent') {
+        const officeHasWifi = (await activeOffices(q)).some((o) => trustedBssids(o.wifi_networks, now).length > 0);
+        const run = diag ? await one(q, `
+          SELECT min(at) AS since FROM tracking_pings x
+           WHERE x.employee_id = $1 AND x.device_key = $2 AND x.wifi_side = 'absent' AND x.at < $3
+             AND x.at > $3::timestamptz - make_interval(mins => $4)
+             AND x.at > COALESCE((SELECT max(at) FROM tracking_pings y WHERE y.employee_id = $1 AND y.device_key = $2 AND y.at < $3
+                                    AND y.wifi_side IN ('connected', 'strong', 'weak', 'conflict')), '-infinity')`,
+          [a.id, deviceKey, now, WIFI_DEPARTURE_RUN_MAX_MIN]) : null;
+        const absentSince = run?.since ? new Date(run.since) : null;
+        const ringWhy = wifiFirstDeparture({ officeHasWifi, wifi: ringSide, gpsOutside: !mocked && !echoReading && ev.evidence === 'outside',
+          absentSince, at: now });
+        const runStart = absentSince ?? now;
+        if (ringWhy && !departureAuthorized(outing, runStart)) {
+          const self = await notify(q, { to: a.id, type: 'unauthorized_exit_self', title: 'إنت برة المكتب من غير إذن معتمد',
+            body: `لو خارج لشغل أو مشوار اطلب «معاينة» أو «إذن ساعات» من التطبيق.${onPhone}`, entity: 'employee', entityId: a.id,
+            dedupeKey: `unauthorized_exit_self:${a.id}:${runStart.getTime()}` });
+          if (self) await audit(q, a.id, 'tracking.exit_ring', 'employee', a.id, undefined, { why: ringWhy, localAlarm, device: deviceLabel, employee: pushSum([self]) });
+        }
       }
       // back inside while out on a permission / visit → it is closed automatically — unless another of his
       // phones is still outside right now (a tablet left at the desk must not end a visit)

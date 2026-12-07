@@ -275,3 +275,62 @@ List<Map<String, dynamic>> echoesOf(Object? raw) => raw is List
   if (!mocked) ev = echoGuard(ev, onEcho: atEcho(lat, lng, echoes), scan: scan, presence: presence);
   return (evidence: ev, strong: strong0 && ev == Evidence.outside);
 }
+
+// ------------------------------------------------------------------------------------------------ 2026-12-07
+// THE EMPLOYEE'S RING (owner, 2026-12-07): the phone rings ONLY for an unauthorized departure, established Wi-Fi FIRST —
+// the same rules as the server (api/src/lib/office-wifi.ts wifiRingSide / wifiFirstDeparture). Per reading:
+//  • present     — connected to a registered office access point, or a fresh scan heard one (loud or faint);
+//  • absent      — a fresh, SUCCESSFUL scan (status ok, it heard other networks) heard none of the registered ones;
+//  • unavailable — a failed / stale / missing scan, Wi-Fi off, no permission, location off, no registered office access
+//                  point at all: NEVER a disappearance.
+// A fresh GPS-provider fix that contradicts the office Wi-Fi (a travelling access point, heard far from the office)
+// makes the reading say nothing either way, and ends a run of «absent» readings (the office access point WAS heard).
+// The departure is confirmed by two «absent» readings at least [wifiDepartureGap] apart with no «present» between them,
+// or by one «absent» reading with the location outside (GPS supports, never decides alone).
+
+enum WifiRing { present, absent, unavailable }
+
+const Duration wifiDepartureGap = Duration(seconds: 60), wifiDepartureRunMax = Duration(minutes: 20);
+
+/// the office Wi-Fi at one reading, for the ring (pure — unit tested). [conflict]: the office Wi-Fi was heard but a
+/// fresh, independent GPS-provider fix far away contradicts it.
+WifiRing wifiRingOf({String? connected, required List<WifiSighting> seen, required ScanStatus? scan,
+    required List<Map<String, dynamic>> offices, bool conflict = false}) {
+  if (OfficeWifi.officeAps(offices).isEmpty || conflict) return WifiRing.unavailable;
+  if (OfficeWifi.onOffice(connected, offices)) return WifiRing.present;
+  if (scan != ScanStatus.ok) return WifiRing.unavailable;
+  if (OfficeWifi.officeSightings(seen, offices).isNotEmpty) return WifiRing.present;
+  return seen.any((s) => s.ageSec <= maxScanAgeSec) ? WifiRing.absent : WifiRing.unavailable;
+}
+
+/// One reading through the departure rules (pure — unit tested). [absentSince]: the first «absent» reading of the
+/// current run (null = none); [breaksRun]: the office access point was heard (present, or a contradicted reading).
+/// Returns the run's new start and, when the departure is confirmed now, why ('wifi_absent_twice' / 'wifi_absent_gps').
+({DateTime? absentSince, String? confirmed}) wifiDepartureStep(WifiRing w,
+    {required DateTime at, DateTime? absentSince, required bool gpsOutside, bool breaksRun = false}) {
+  if (w == WifiRing.present || breaksRun) return (absentSince: null, confirmed: null);
+  if (w == WifiRing.unavailable) return (absentSince: absentSince, confirmed: null);
+  final since = absentSince != null && !at.isBefore(absentSince) && at.difference(absentSince) <= wifiDepartureRunMax ? absentSince : null;
+  if (gpsOutside) return (absentSince: since ?? at, confirmed: 'wifi_absent_gps');
+  if (since != null && at.difference(since) >= wifiDepartureGap) return (absentSince: since, confirmed: 'wifi_absent_twice');
+  return (absentSince: since ?? at, confirmed: null);
+}
+
+/// The phone's reading for the ring, from what the trackers already hold (pure — unit tested): the Wi-Fi side, whether
+/// it ends a run, and whether the location supports a departure (outside, not a fake location — officeExitEvidence).
+({WifiRing wifi, bool breaksRun, bool gpsOutside}) ringReading({String? connected, required List<WifiSighting> seen,
+    required ScanStatus? scan, required List<Map<String, dynamic>> offices, GnssFix? gnss,
+    List<Map<String, dynamic>> echoes = const [], required Evidence gpsEvidence, required bool mocked}) {
+  final heard = OfficeWifi.presence(connected, seen, offices) != WifiPresence.absent;
+  final conflict = heard && gnssContradictsWifi(independentGnss(gnss, echoes), offices);
+  final w = wifiRingOf(connected: connected, seen: seen, scan: scan, offices: offices, conflict: conflict);
+  return (wifi: w, breaksRun: conflict, gpsOutside: !mocked && gpsEvidence == Evidence.outside);
+}
+
+/// An approved permission / visit covers the departure when its expected return is not before the run's first «absent»
+/// reading (the same rule as the server's departureAuthorized): leaving on a permission never rings, even once it runs
+/// late (the managers' overdue alert handles that, not the employee's ring).
+bool outingCovers(DateTime? until, DateTime runStart) => until != null && !runStart.isAfter(until);
+
+/// where the trackers keep the first «absent» reading of the current run (the background service and the app share it)
+const wifiAbsentSinceKey = 'bg_wifi_absent_since';

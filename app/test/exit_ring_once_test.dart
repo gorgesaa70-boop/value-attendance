@@ -115,12 +115,12 @@ void main() {
     expect(posts.length, 1);
   });
 
-  test('other critical alerts are not suppressed by an exit episode', () async {
+  test('a manager\'s ringing alert is not suppressed by an exit episode; non-departure alerts never ring', () async {
     await localRing();
-    await pushBackgroundHandler(push('outing_overdue', 'n3'));
+    await pushBackgroundHandler(push('outing_overdue', 'n3')); // 2026-12-07: the employee rings only for a departure
     await pushBackgroundHandler(push('unauthorized_exit', 'n4')); // a manager's alert about someone else
     await pushBackgroundHandler(push('checkin_other_phone', 'n5'));
-    expect(posts.length, 4);
+    expect(posts, [RingAlert.callExit, 'n4'.hashCode & 0x7fffffff]);
   });
 
   test('an episode never carries over to the next day; one from an older app (no day) counts as today\'s', () async {

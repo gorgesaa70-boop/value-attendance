@@ -41,7 +41,9 @@ class AlertCenter with WidgetsBindingObserver {
   AlertCenter._();
   static final AlertCenter instance = AlertCenter._();
 
-  /// Only these ring (full-screen + sound). Everything else is a normal notification.
+  /// These open their dialog / call screen at once while the app is open. 2026-12-07 (owner): of them, only
+  /// [RingAlert.rings] play the ring tone (the employee's own unauthorized exit; the approver's alerts) — the answer to
+  /// the employee's request and their overdue-return reminder open quietly.
   static const _ringing = {
     'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue', 'outing_overdue_watch',
     'outing_approved', 'outing_rejected', 'unauthorized_exit', 'unauthorized_exit_self',
@@ -447,7 +449,7 @@ class AlertCenter with WidgetsBindingObserver {
       try { await JphBridge.api.post('/notifications/${n['id']}/read', {}); } catch (_) {}
       return;
     }
-    await _ring();
+    if (RingAlert.rings('${n['type']}')) await _ring();
     final ctx = _nav?.currentContext;
     if (ctx == null || _showing) return;
     _showing = true;

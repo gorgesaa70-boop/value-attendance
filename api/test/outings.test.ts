@@ -58,14 +58,16 @@ test('geofence: approved visit is not a violation; back inside closes it', async
   assert.ok(today.body.history.find((x: any) => x.status === 'approved').returned_at);
 });
 
-test('unauthorized exit alerts HR, the manager and the employee; weak GPS never does', async () => {
+test('unauthorized exit alerts HR and the manager; weak GPS never does; GPS alone never rings the employee (2026-12-07)', async () => {
   at('2026-03-10T10:00:00Z');
   await h.call(c.t.e1, 'POST', '/tracking/ping', { lat: OFFICE.lat + 0.01, lng: OFFICE.lng, accuracyM: 900 });
   assert.ok(!(await types(c.t.sm1)).includes('unauthorized_exit'), 'weak GPS');
   await h.call(c.t.e1, 'POST', '/tracking/ping', { lat: OFFICE.lat + 0.01, lng: OFFICE.lng, accuracyM: 10 });
   assert.ok((await types(c.t.sm1)).includes('unauthorized_exit'));
   assert.ok((await types(c.t.hr)).includes('unauthorized_exit'));
-  assert.ok((await types(c.t.e1)).includes('unauthorized_exit_self'));
+  // 2026-12-07 (owner): the employee's ring is Wi-Fi first — this office has no registered access point, so his phone
+  // never rings on GPS alone (test/exit-ring-wifi-first-2026-12-07.test.ts)
+  assert.ok(!(await types(c.t.e1)).includes('unauthorized_exit_self'));
   at('2026-03-10T10:05:00Z');
   await h.call(c.t.e1, 'POST', '/tracking/ping', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10 });
 });
