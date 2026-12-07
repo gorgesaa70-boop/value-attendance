@@ -14,6 +14,7 @@ import '../cash/cash_page.dart';
 import '../../widgets/glass_ui.dart';
 import '../exclusive/exclusive_projects_page.dart' show ExclusiveUnitPage;
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// المبيعات والأقساط — the operational page for HR and the manager (the Projects page stays as it is):
 ///  • الأقساط المستحقة: كل المفتوح | المتأخر | النهارده (swipe), period filter icon top-left, search by buyer.
@@ -193,16 +194,7 @@ class _DueListState extends State<_DueList> {
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 100), children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: JphUi.box(isDark),
-          child: TextField(
-            controller: _q,
-            onSubmitted: (_) => _load(),
-            decoration: InputDecoration(hintText: txs('ابحث باسم المشتري'), border: InputBorder.none,
-                prefixIcon: Icon(Icons.search_rounded, color: JphUi.primary(isDark))),
-          ),
-        ),
+        AppSearchField(isDark: isDark, controller: _q, onSubmitted: (_) => _load(), hint: 'ابحث باسم المشتري'),
         const SizedBox(height: 10),
         Row(children: [
           Expanded(child: JphUi.stat(isDark, 'الباقي', JphUi.money(totals['remaining']), Icons.hourglass_bottom_rounded, Ar.amber)),
@@ -288,16 +280,7 @@ class _ClientsTabState extends State<_ClientsTab> {
       onRefresh: _load,
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 100), children: [
         // البيع والحجز من «المشاريع ← المبيعات» بس
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: JphUi.box(isDark),
-          child: TextField(
-            controller: _q,
-            onSubmitted: (_) => _load(),
-            decoration: InputDecoration(hintText: txs('ابحث باسم العميل أو الموبايل أو الوحدة'), border: InputBorder.none,
-                prefixIcon: Icon(Icons.search_rounded, color: JphUi.primary(isDark))),
-          ),
-        ),
+        AppSearchField(isDark: isDark, controller: _q, onSubmitted: (_) => _load(), hint: 'ابحث باسم العميل أو الموبايل أو الوحدة'),
         const SizedBox(height: 10),
         if (_loading) const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator())),
         if (!_loading && _error != null)

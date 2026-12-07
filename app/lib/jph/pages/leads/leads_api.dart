@@ -12,6 +12,7 @@ import '../../widgets/jph_form_ui.dart';
 import '../../widgets/side_sheet.dart';
 import 'leads_tr.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// The language of the leads pages (set with the app's language in main.dart): ar / en / hi / ur.
 class LeadsTr {
@@ -253,12 +254,7 @@ Future<List<String>?> pickPeople(BuildContext context, bool isDark, String title
             if (multi)
               Text(tr('لو اخترت أكتر من واحد الليدز بتتوزع عليهم بالدور'), style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
             const SizedBox(height: 8),
-            TextField(
-              controller: search,
-              onChanged: (_) => set(() {}),
-              decoration: InputDecoration(hintText: tr('دوّر بالاسم'), prefixIcon: const Icon(Icons.search_rounded),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)), isDense: true),
-            ),
+            AppSearchField(isDark: isDark, controller: search, onChanged: (_) => set(() {}), hint: 'دوّر بالاسم'),
             const SizedBox(height: 8),
             if (multi)
               Row(children: [

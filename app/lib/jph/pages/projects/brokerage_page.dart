@@ -18,6 +18,7 @@ import '../../widgets/jph_form_ui.dart';
 import '../../widgets/side_sheet.dart';
 import '../../forms/unit_quote_pdf.dart' show printListingQuote;
 import '../../widgets/lead_client_picker.dart';
+import '../../widgets/app_search_field.dart';
 
 /// «التسويق» → إعادة بيع / إيجار (server: /brokerage — 087 deals, 088 listings).
 ///  - Any salesperson / employee lists a property: photos, name / type, address, area, price, finishing, description.
@@ -430,7 +431,7 @@ Future<bool> sellListingToLead(BuildContext context, bool isDark, Map<String, dy
               onTap: (i) => set(() => kind = i == 0 ? 'resale' : 'rental'),
             ),
             const SizedBox(height: 10),
-            JphUi.input(isDark: isDark, label: 'دوّر على عقار أو عنوان', controller: q, icon: Icons.search_rounded, big: false, onChanged: (_) => set(() {})),
+            AppSearchField(isDark: isDark, hint: 'دوّر على عقار أو عنوان', controller: q, onChanged: (_) => set(() {})),
             const SizedBox(height: 10),
             Flexible(
               child: shown.isEmpty
@@ -1548,7 +1549,7 @@ class _PropertyOwnersViewState extends State<PropertyOwnersView> {
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 100), children: [
-        JphUi.input(isDark: isDark, label: 'دوّر باسم المالك أو تليفونه', controller: _q, icon: Icons.search_rounded, onChanged: (_) => setState(() {})),
+        AppSearchField(isDark: isDark, hint: 'دوّر باسم المالك أو تليفونه', controller: _q, onChanged: (_) => setState(() {})),
         const SizedBox(height: 12),
         if (_d!['installed'] == false)
           Padding(padding: const EdgeInsets.all(30), child: Text('عروض العقارات لسه متفعلتش', textAlign: TextAlign.center, style: TextStyle(color: JphUi.sub(isDark))))

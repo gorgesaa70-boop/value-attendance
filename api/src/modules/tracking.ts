@@ -339,7 +339,7 @@ export async function autoCheckOut(q: Q, x: { employeeId: string; attendanceId: 
 
 /** 106 installed (the reading's diagnosis columns) — checked once per process, then cached */
 let diagCache: boolean | null = null;
-async function pingDiagnosisInstalled(q: Q): Promise<boolean> {
+export async function pingDiagnosisInstalled(q: Q): Promise<boolean> {
   if (diagCache === true) return true;
   const r = await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tracking_pings' AND column_name = 'presence'`);
   diagCache = !!r;

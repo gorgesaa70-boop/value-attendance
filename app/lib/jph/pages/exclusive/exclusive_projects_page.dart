@@ -18,6 +18,7 @@ import '../../widgets/app_background.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/doc_logos.dart';
 import '../../widgets/glass_ui.dart';
+import '../../widgets/app_search_field.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../widgets/lead_client_picker.dart';
 import '../commissions/commission_project_page.dart';

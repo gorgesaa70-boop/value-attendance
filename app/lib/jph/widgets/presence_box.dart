@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart' hide Text;
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
@@ -22,11 +24,21 @@ class PresenceBox extends StatefulWidget {
 class _PresenceBoxState extends State<PresenceBox> {
   Map<String, dynamic>? _p;
   Map<String, String> _photos = const {};
+  bool _offline = false;
+  Timer? _tick;
 
   @override
   void initState() {
     super.initState();
     _load();
+    // 2026-12-07: where people are changes while the dashboard stays open — read again every minute
+    _tick = Timer.periodic(const Duration(minutes: 1), (_) { if (mounted) _load(); });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -39,7 +51,7 @@ class _PresenceBoxState extends State<PresenceBox> {
     if (!mounted || r['success'] == false || r['hr'] != true) return;
     if (widget.adminOfficerOnly && r['adminOfficer'] != true) return;
     final p = lm(r['presence']);
-    setState(() => _p = p);
+    setState(() { _p = p; _offline = r['_offline'] == true; });
     final ids = ll(p['rows']).map((x) => '${x['id']}').where((x) => x.isNotEmpty).toList();
     if (ids.isNotEmpty) {
       final ph = await JphRouter.photosOf(ids);
@@ -111,7 +123,8 @@ class _PresenceBoxState extends State<PresenceBox> {
             child: Text('${p['title'] ?? 'الموظفين دلوقتي'}',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Glass.ink(d))),
           ),
-          Text('${p['sub'] ?? ''}', style: TextStyle(fontSize: 13, color: Glass.muted(d))),
+          // no connection: the phone's last copy — said so, it is not «now»
+          Text(_offline ? 'آخر نسخة محفوظة' : '${p['sub'] ?? ''}', style: TextStyle(fontSize: 13, color: Glass.muted(d))),
           IconButton(onPressed: _load, icon: Icon(Icons.refresh_rounded, color: Glass.muted(d), size: 20)),
         ]),
         const SizedBox(height: 8),

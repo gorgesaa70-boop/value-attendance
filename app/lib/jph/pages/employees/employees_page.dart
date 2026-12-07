@@ -14,6 +14,7 @@ import '../../widgets/glass_bottom_nav.dart'; // سنحتاج لإنشاء هذ�
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 class EmployeesPage extends StatefulWidget {
   final String currentUserId;
@@ -35,6 +36,7 @@ class _EmployeesPageState extends State<EmployeesPage> {
   List<Map<String, dynamic>> _employees = [];
   bool _loading = true;
   String _searchQuery = '';
+  final _searchCtl = TextEditingController();
   String _selectedFilter = 'الكل'; // قيمة افتراضية للفلتر
 
   // قائمة خيارات الفلتر
@@ -330,21 +332,10 @@ class _EmployeesPageState extends State<EmployeesPage> {
                       child: Column(
                         children: [
                           // شريط البحث
-                          TextField(
-                            decoration: InputDecoration(
-                              hintText: txs(AppLocalizations.of(context, 'search_employees') ?? 'ابحث عن موظف'),
-                              prefixIcon: Icon(Icons.search),
-                              filled: true,
-                              fillColor: isDark ? Colors.white.withOpacity(0.1) : Colors.white.withOpacity(0.3),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide.none,
-                              ),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 14,
-                              ),
-                            ),
+                          AppSearchField(
+                            isDark: isDark,
+                            controller: _searchCtl,
+                            hint: AppLocalizations.of(context, 'search_employees') ?? 'ابحث عن موظف',
                             onChanged: (value) {
                               setState(() {
                                 _searchQuery = value;
@@ -461,6 +452,7 @@ class _EmployeesPageState extends State<EmployeesPage> {
                                 onPressed: () {
                                   setState(() {
                                     _searchQuery = '';
+                                    _searchCtl.clear(); // the bar shows the cleared search too
                                     _selectedFilter = 'الكل';
                                   });
                                 },

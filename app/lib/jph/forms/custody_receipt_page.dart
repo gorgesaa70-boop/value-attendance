@@ -12,6 +12,7 @@ import '../widgets/app_background.dart';
 import '../widgets/jph_form_ui.dart';
 import '../widgets/swipe_tabs.dart';
 import 'custody_receipt_pdf.dart';
+import 'form_doc_templates.dart';
 import 'form_delete.dart';
 import '../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
@@ -227,7 +228,9 @@ class _NewReceiptState extends State<_NewReceipt> {
         _items = [];
         _itemId = null;
       });
-      await Navigator.push(context, MaterialPageRoute(builder: (_) => CustodyReceiptPreview(receipt: rec)));
+      if (!await printCustodyWithTemplate(context, rec) && mounted) {
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => CustodyReceiptPreview(receipt: rec)));
+      }
     }
   }
 
@@ -401,7 +404,11 @@ class _HistoryState extends State<_History> {
           Padding(padding: const EdgeInsets.all(30), child: Text('لسه مفيش استمارات', textAlign: TextAlign.center, style: TextStyle(color: JphUi.sub(isDark)))),
         for (final x in _items)
           GestureDetector(
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CustodyReceiptPreview(receipt: x))),
+            onTap: () async {
+              if (!await printCustodyWithTemplate(context, x) && context.mounted) {
+                await Navigator.push(context, MaterialPageRoute(builder: (_) => CustodyReceiptPreview(receipt: x)));
+              }
+            },
             child: Container(
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.all(14),

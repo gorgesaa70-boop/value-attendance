@@ -6,13 +6,15 @@ import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../services/app_controller.dart';
 import '../../widgets/app_background.dart';
+import '../../widgets/app_search_field.dart';
+import '../form_templates/forms_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../project_forms/pf_editor_page.dart';
 import '../project_forms/pf_preview.dart';
 import 'doc_templates_api.dart';
 
-/// «قوالب مستندات التطبيق»: the documents the app prints (إيصالات الصرف / التحويل، بيان الراتب …) by category, each
+/// «قوالب الاستمارات ← استمارات ومستندات التطبيق» (قوالب مستندات التطبيق): the documents the app prints (إيصالات الصرف / التحويل، بيان الراتب …) by category, each
 /// with its status (التصميم الأساسي / قالب مخصص — إصدار n), edit, preview with sample data, versions (restore), and
 /// «رجوع للتصميم الأساسي». The documents not in the library yet are listed with the reason.
 class DocTemplatesPage extends StatefulWidget {
@@ -30,6 +32,13 @@ class _DocTemplatesPageState extends State<DocTemplatesPage> {
   List<Map<String, dynamic>> _types = [];
   List<Map<String, dynamic>> _notIn = [];
   Map<String, dynamic> _can = {};
+  final _q = TextEditingController();
+
+  @override
+  void dispose() {
+    _q.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -178,10 +187,13 @@ class _DocTemplatesPageState extends State<DocTemplatesPage> {
   @override
   Widget build(BuildContext context) {
     final isDark = context.watch<AppController>().isDark;
+    final q = _q.text.trim();
+    bool hit(Map<String, dynamic> t) => q.isEmpty || '${t['nameAr']} ${t['nameEn'] ?? ''} ${t['printedFrom'] ?? ''} ${t['categoryAr'] ?? ''}'.toLowerCase().contains(q.toLowerCase());
     final cats = <String, List<Map<String, dynamic>>>{};
-    for (final t in _types) {
+    for (final t in _types.where(hit)) {
       cats.putIfAbsent('${t['categoryAr']}', () => []).add(t);
     }
+    final notIn = _notIn.where(hit).toList();
     return AppBackground(
       child: Directionality(
         textDirection: ui.TextDirection.rtl,
@@ -189,55 +201,47 @@ class _DocTemplatesPageState extends State<DocTemplatesPage> {
           backgroundColor: Colors.transparent,
           body: SafeArea(
             child: Column(children: [
-              JphUi.header(context, isDark: isDark, isRTL: true, title: 'قوالب مستندات التطبيق'),
-              if (_error != null)
-                Expanded(child: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center))))
-              else if (_loading)
-                const Expanded(child: Center(child: CircularProgressIndicator()))
-              else
-                Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: _load,
-                    child: ListView(padding: const EdgeInsets.all(12), children: [
+              JphUi.header(context, isDark: isDark, isRTL: true, title: 'استمارات ومستندات التطبيق'),
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView(padding: formsListPadding, children: [
+                    AppSearchField(controller: _q, isDark: isDark, hint: 'دوّر على مستند', onChanged: (_) => setState(() {})),
+                    const SizedBox(height: 10),
+                    if (_error != null)
+                      formsNote(isDark, _error!)
+                    else if (_loading)
+                      const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
+                    else ...[
                       Text('كل مستند بيتطبع بالتصميم الأساسي لحد ما تعتمد له إصدار. الأرقام والبيانات بتيجي من نفس السجلات اللي بيطبع منها التطبيق — القالب بيغيّر الشكل بس.',
                           style: TextStyle(color: JphUi.sub(isDark), fontSize: 12.5)),
+                      if (cats.isEmpty && notIn.isEmpty) formsNote(isDark, 'مفيش مستند بالاسم ده'),
                       for (final e in cats.entries) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 14, bottom: 4),
-                          child: Text(e.key, style: TextStyle(fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
-                        ),
+                        formsSection(isDark, e.key),
                         for (final t in e.value)
-                          Card(
-                            child: ListTile(
-                              leading: JphUi.iconTile(isDark, Icons.receipt_long_rounded, t['status'] == 'template' ? JphUi.primary(isDark) : Colors.blueGrey),
-                              title: Text('${t['nameAr']}', style: const TextStyle(fontWeight: FontWeight.w800)),
-                              subtitle: Text([
-                                t['status'] == 'template' ? 'قالب مخصص — إصدار ${t['currentVersionNo']}' : 'التصميم الأساسي',
-                                if (t['unpublishedChanges'] == true) 'في مسودة لسه متعمدتش',
-                                '${t['printedFrom']}',
-                              ].join(' · ')),
-                              trailing: const Icon(Icons.chevron_left_rounded),
-                              onTap: () => _menu(t),
-                            ),
+                          FormsCard(
+                            isDark: isDark, icon: Icons.receipt_long_rounded,
+                            color: t['status'] == 'template' ? JphUi.primary(isDark) : Colors.blueGrey,
+                            title: '${t['nameAr']}',
+                            subtitle: [
+                              t['status'] == 'template' ? 'قالب مخصص — إصدار ${t['currentVersionNo']}' : 'التصميم الأساسي',
+                              if (t['unpublishedChanges'] == true) 'في مسودة لسه متعمدتش',
+                              '${t['printedFrom']}',
+                            ].join(' • '),
+                            trailing: Icon(Icons.chevron_left_rounded, color: JphUi.sub(isDark)),
+                            onTap: () => _menu(t),
                           ),
                       ],
-                      if (_notIn.isNotEmpty)
-                        ExpansionTile(
-                          tilePadding: EdgeInsets.zero,
-                          title: Text('مستندات تانية في التطبيق (مش في المكتبة)', style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
-                          children: [
-                            for (final n in _notIn)
-                              ListTile(
-                                dense: true,
-                                leading: const Icon(Icons.info_outline_rounded),
-                                title: Text('${n['nameAr']}'),
-                                subtitle: Text('${n['printedFrom']} — ${n['reasonAr']}'),
-                              ),
-                          ],
-                        ),
-                    ]),
-                  ),
+                      if (notIn.isNotEmpty) ...[
+                        formsSection(isDark, 'مستندات تانية في التطبيق (مش في المكتبة)'),
+                        for (final n in notIn)
+                          FormsCard(isDark: isDark, icon: Icons.info_outline_rounded, color: Colors.grey, title: '${n['nameAr']}',
+                              subtitle: '${n['printedFrom']} — ${n['reasonAr']}'),
+                      ],
+                    ],
+                  ]),
                 ),
+              ),
             ]),
           ),
         ),

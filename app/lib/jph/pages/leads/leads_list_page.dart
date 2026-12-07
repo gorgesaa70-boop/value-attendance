@@ -12,6 +12,7 @@ import 'leads_api.dart';
 import 'leads_extra.dart';
 import 'leads_import.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// الليدز: the tabs (الكل / فريش / كولد / متأخر / مستني / مكرر / مش متوزع), the stages bar, the search and the filters;
 /// a salesman sees his leads ordered by the nearest follow-up; the distributor / manager select several to give them out.
@@ -164,21 +165,14 @@ class _LeadsListPageState extends State<LeadsListPage> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 Row(children: [
                   Expanded(
-                    child: TextField(
+                    child: AppSearchField(
+                      isDark: isDark,
                       controller: _q,
+                      hint: 'دوّر بالاسم أو الرقم أو التعليق',
                       onChanged: (_) {
                         _debounce?.cancel();
                         _debounce = Timer(const Duration(milliseconds: 400), _load);
                       },
-                      decoration: InputDecoration(
-                        hintText: tr('دوّر بالاسم أو الرقم أو التعليق'),
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        isDense: true,
-                        filled: true,
-                        fillColor: isDark ? Colors.white.withOpacity(0.06) : const Color(0xFFF4F3F1),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: isDark ? Colors.white12 : const Color(0xFFE4E2DE))),
-                        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: isDark ? Colors.white12 : const Color(0xFFE4E2DE))),
-                      ),
                     ),
                   ),
                   const SizedBox(width: 8),

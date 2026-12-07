@@ -266,21 +266,12 @@ class _ProjectsListState extends State<ProjectsList> {
               onTap: (i) => setState(() => _section = i),
             )
           : null;
-      final search = Container(
-        height: 44,
-        decoration: Glass.tile(isDark, r: 99),
-        child: TextField(
-          controller: _q,
-          onChanged: (_) => setState(() {}),
-          style: TextStyle(fontSize: 16, color: Glass.ink(isDark)),
-          decoration: InputDecoration(
-            border: InputBorder.none,
-            hintText: txs(_brokerage && _section != 0 ? 'دوّر على عقار أو عنوان' : 'دوّر على مشروع أو مطور'),
-            hintStyle: TextStyle(color: Glass.muted(isDark)),
-            prefixIcon: Icon(Icons.search_rounded, size: 19, color: Glass.muted(isDark)),
-            contentPadding: const EdgeInsets.symmetric(vertical: 12),
-          ),
-        ),
+      // the reference design of every search bar in the app (AppSearchField)
+      final search = AppSearchField(
+        isDark: isDark,
+        controller: _q,
+        onChanged: (_) => setState(() {}),
+        hint: _brokerage && _section != 0 ? 'دوّر على عقار أو عنوان' : 'دوّر على مشروع أو مطور',
       );
       final sortBar = GlassSegments(
         isDark: isDark,
@@ -1068,7 +1059,7 @@ class _ClientsPageState extends State<ClientsPage> {
                           (i) => setState(() => _stage = i)),
                     ],
                     const SizedBox(height: 10),
-                    JphUi.input(isDark: isDark, label: 'دوّر باسم العميل أو تليفونه', controller: _q, icon: Icons.search_rounded, onChanged: (_) => setState(() {})),
+                    AppSearchField(isDark: isDark, hint: 'دوّر باسم العميل أو تليفونه', controller: _q, onChanged: (_) => setState(() {})),
                     if (filtered)
                       Padding(
                         padding: const EdgeInsets.only(top: 10),

@@ -7,6 +7,7 @@ import '../../widgets/jph_form_ui.dart';
 import 'lead_page.dart' show openLead;
 import 'leads_api.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// الصفقات (like Elite): a board of three columns — مفتوحة / ناجحة / خاسرة. Drag a card to another column
 /// (or between two cards) to move it; on the phone a long press drags too, or the card's menu moves it.
@@ -122,16 +123,7 @@ class _DealsPageState extends State<DealsPage> {
                     Text(tr('مراحل الصفقات'), style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
                     Text(tr('اسحب الصفقة لعمود تاني عشان تنقلها.'), style: TextStyle(color: JphUi.sub(isDark))),
                     const SizedBox(height: 10),
-                    TextField(
-                      controller: _q,
-                      onSubmitted: (_) => _load(),
-                      decoration: InputDecoration(
-                        hintText: tr('دوّر باسم الصفقة أو العميل أو الرقم'),
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        isDense: true,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                    ),
+                    AppSearchField(isDark: isDark, controller: _q, onSubmitted: (_) => _load(), hint: 'دوّر باسم الصفقة أو العميل أو الرقم'),
                     const SizedBox(height: 12),
                     LayoutBuilder(builder: (context, box) {
                       final wide = box.maxWidth >= 860;

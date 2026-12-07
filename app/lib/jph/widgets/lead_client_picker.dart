@@ -6,6 +6,7 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../pages/leads/leads_api.dart' show lget, ll;
 import 'jph_form_ui.dart';
 import 'side_sheet.dart';
+import 'app_search_field.dart';
 
 /// «اختيار عميل»: a sale, a rental, a reservation or a contract is always made for an EXISTING client of the sales board —
 /// the client's name and phone are never typed by hand (the server refuses a deal without a lead, whoever makes it).
@@ -106,8 +107,7 @@ class _LeadClientSheetState extends State<_LeadClientSheet> {
             IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(context)),
           ]),
           const SizedBox(height: 8),
-          JphUi.input(isDark: isDark, label: 'بحث بالاسم أو رقم الموبايل', controller: _q, icon: Icons.search_rounded,
-              big: false, onChanged: _changed, onSubmitted: (v) => _search(v.trim())),
+          AppSearchField(isDark: isDark, hint: 'بحث بالاسم أو رقم الموبايل', controller: _q, onChanged: _changed, onSubmitted: (v) => _search(v.trim())),
           const SizedBox(height: 8),
           Text('العميل لازم يكون موجود في الليدز — مينفعش تكتب بيانات عميل جديد هنا',
               style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),

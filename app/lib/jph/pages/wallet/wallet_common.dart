@@ -17,6 +17,7 @@ import '../../widgets/jph_form_ui.dart';
 import '../../widgets/side_sheet.dart';
 import '../exclusive/unit_files.dart' show PickedUnitFile, pickUnitFile;
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// المحفظة الداخلية (Internal Wallet): shared helpers of the wallet screens.
 ///
@@ -316,11 +317,7 @@ Future<Map<String, dynamic>?> pickWalletPerson(BuildContext context, bool isDark
               const SizedBox(height: 12),
               Text(title, textAlign: TextAlign.center, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
               const SizedBox(height: 10),
-              TextField(
-                controller: q,
-                onChanged: (_) => set(() {}),
-                decoration: InputDecoration(prefixIcon: const Icon(Icons.search_rounded), hintText: txs('دوّر بالاسم')),
-              ),
+              AppSearchField(isDark: isDark, controller: q, onChanged: (_) => set(() {}), hint: 'دوّر بالاسم'),
               const SizedBox(height: 8),
               if (list.isEmpty)
                 walletEmpty(isDark, all.isEmpty ? 'مفيش أشخاص متاحين دلوقتي' : 'مفيش اسم بالشكل ده', icon: Icons.person_search_rounded)

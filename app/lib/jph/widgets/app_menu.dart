@@ -14,8 +14,7 @@ import '../pages/closing/year_closing_page.dart';
 import '../pages/commissions/commissions_page.dart';
 import '../pages/custody/custody_assets_page.dart';
 import '../pages/exclusive/exclusive_projects_page.dart';
-import '../pages/project_forms/project_forms_page.dart';
-import '../pages/doc_templates/doc_templates_page.dart';
+import '../pages/form_templates/form_templates_page.dart';
 import '../pages/leave_summary.dart';
 import '../pages/multi_company/company_info_page.dart';
 import '../pages/multi_company/company_logo_page.dart';
@@ -102,12 +101,11 @@ class AppMenu {
           MenuEntry('holidays', 'العطلات الرسمية', Icons.event_note, page: () => PublicHolidaysPage(uid: uid, name: name, role: role)),
       ];
 
-  /// «استمارات — Forms»: the one place for forms and document templates — استمارات مشاريع (each project's booking /
-  /// contract templates; a unit's own forms open from the unit) and قوالب مستندات التطبيق (the layouts of the documents
-  /// the app prints), then the forms filled in the app.
+  /// «استمارات — Forms»: قوالب الاستمارات (every template: استمارات مشاريع — each project's booking / contract
+  /// templates — and استمارات ومستندات التطبيق — the layouts of the documents the app prints), then the forms filled
+  /// in the app.
   static List<MenuEntry> formItems() => [
-        if (ProjectFormsPage.canOpen) MenuEntry('project_forms', 'استمارات مشاريع', Icons.description_rounded, page: () => const ProjectFormsPage()),
-        if (DocTemplatesPage.canOpen) MenuEntry('doc_templates', 'قوالب مستندات التطبيق', Icons.receipt_long_rounded, page: () => const DocTemplatesPage()),
+        if (FormTemplatesPage.canOpen) MenuEntry('form_templates', 'قوالب الاستمارات', Icons.description_rounded, page: () => const FormTemplatesPage()),
         if (CustodyReceiptPage.canUse || ApiService.can('documents.read') || ApiService.can('employee.read_all')) ...[
           MenuEntry('form_mobile', 'عهدة موبايل', Icons.phone_android_rounded, page: () => const CustodyReceiptPage()),
           MenuEntry('form_laptop', 'عهدة كمبيوتر محمول', Icons.laptop_rounded, page: () => const CustodyReceiptPage(device: 'laptop')),

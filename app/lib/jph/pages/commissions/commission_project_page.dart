@@ -11,6 +11,7 @@ import 'project_form_page.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// One project: its split, the totals and the sold units (approved deals only). Company figures arrive from the
 /// API only for the owner / المدير; the sales manager gets only his team's units.
@@ -126,16 +127,8 @@ class _CommissionProjectPageState extends State<CommissionProjectPage> {
                                       Text('${shown.length} وحدة', style: TextStyle(color: JphUi.sub(isDark), fontWeight: FontWeight.w700)),
                                     ]),
                                     const SizedBox(height: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                                      decoration: JphUi.box(isDark),
-                                      child: TextField(
-                                        controller: _q,
-                                        onChanged: (_) => setState(() {}),
-                                        decoration: InputDecoration(hintText: txs('ابحث برقم الوحدة أو اسم البائع'), border: InputBorder.none,
-                                            prefixIcon: Icon(Icons.search_rounded, color: JphUi.primary(isDark))),
-                                      ),
-                                    ),
+                                    AppSearchField(isDark: isDark, controller: _q, onChanged: (_) => setState(() {}),
+                                        hint: 'ابحث برقم الوحدة أو اسم البائع'),
                                     const SizedBox(height: 12),
                                     if (shown.isEmpty)
                                       Padding(padding: const EdgeInsets.all(30), child: Text('مفيش وحدات معتمدة', textAlign: TextAlign.center, style: TextStyle(color: JphUi.sub(isDark))))
