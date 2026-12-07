@@ -11,7 +11,7 @@ import { appUserAgent, appVersionOf, isBrowserRequest, notAPhone } from '../lib/
 import { activeOffices } from './attendance-location.ts';
 import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
-import { atEcho, attendanceState, departureAuthorized, departureProof, wifiFirstDeparture, wifiRingSide, WIFI_DEPARTURE_RUN_MAX_MIN, ECHO_RADIUS_M, gnssFixOf, officeEchoes, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
+import { agoSec, atEcho, attendanceState, departureAuthorized, lockExitEpisodes, openExitEpisode, departureProof, wifiFirstDeparture, wifiRingSide, WIFI_DEPARTURE_RUN_MAX_MIN, ECHO_RADIUS_M, gnssFixOf, officeEchoes, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
 import { generalManagerOf, holdersOf, notify } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
@@ -432,6 +432,10 @@ export const trackingModule: Module = (r, { db, clock }) => {
     const deviceLabel: string | null = dv?.label ?? null;
     const onPhone = (dv?.phones ?? 0) > 1 && deviceLabel ? ` (من جهاز: ${deviceLabel})` : '';
     let departure = false; // this ping opened a new «left the office» event (its record already says localAlarm)
+    // 2026-12-07 (2): the phone's departure claim — a phone that confirmed the employee's departure asks before it rings
+    // (`exitClaim: true`); a current phone always says whether it asks (`exitClaim: false`), an older one says nothing
+    const claimCapable = typeof b.exitClaim === 'boolean', claim = b.exitClaim === true;
+    let exitRing: boolean | null = null, exitReason: string | null = null;
     let inside: boolean | null = null, evidence: Evidence = null, evidenceWhy: string | null = null, recheckSeconds: number | null = null;
     let wifiNow: string = 'unavailable', pendingOut = false, source: string = 'none';
     let attState: ReturnType<typeof attendanceState> | null = null, officeAps = 0;
@@ -592,13 +596,19 @@ export const trackingModule: Module = (r, { db, clock }) => {
         await tellWatchers(q, a.id, 'back_in_office', `${a.fullName} رجع المكتب${onPhone}`, `كان برة ${mins} دقيقة.`,
           `back_in_office:${a.id}:${deviceKey}:${now.getTime()}`, now);
       }
-      // 2026-12-07 (owner) — THE EMPLOYEE'S RING: only an unauthorized departure, established Wi-Fi first
+      // 2026-12-07 (owner) — THE EMPLOYEE'S RING: only an unauthorized departure, established Wi-Fi FIRST
       // (lib/office-wifi.ts wifiFirstDeparture): the registered office access points gone from two successful scans a
       // minute apart, or from one successful scan with the location outside. A failed / stale / missing / switched-off
       // scan is never a disappearance; GPS alone, a fake location alone, an office with no registered access point never
-      // ring. One ring per departure (the run of «absent» readings, keyed by its first one; a scan that hears the office
-      // ends it), on every phone of the account; the phone's own alarm and this push share one ring (ExitAlarm).
-      const ringSide = wifiRingSide(wifiNow, scanStatus);
+      // ring.
+      // 2026-12-07 (2) — ONE RING PER DEPARTURE FOR THE EMPLOYEE, HOWEVER MANY PHONES (lib/office-wifi.ts openExitEpisode):
+      // the departure is the employee's, decided here under a per-employee lock; only the first phone to confirm it gets
+      // «ring» — every other phone, later reading, replay or the 20-minute window sliding on gets «already rung».
+      //  • a current phone rings by itself only once this answer says so (`exitRing`), and is never pushed the ring;
+      //  • an older phone (no `exitClaim`): the server decides; the ring is pushed to THAT phone only (none when it
+      //    already rang by itself, `localAlarm`) — never to every phone of the account nor to a browser.
+      const scanRadioOff = (b.wifiScan as Record<string, unknown> | undefined)?.radioOff === true;
+      const ringSide = wifiRingSide(wifiNow, scanStatus, scanRadioOff);
       if (!afterShift && ringSide === 'absent') {
         const officeHasWifi = (await activeOffices(q)).some((o) => trustedBssids(o.wifi_networks, now).length > 0);
         const run = diag ? await one(q, `
@@ -609,14 +619,33 @@ export const trackingModule: Module = (r, { db, clock }) => {
                                     AND y.wifi_side IN ('connected', 'strong', 'weak', 'conflict')), '-infinity')`,
           [a.id, deviceKey, now, WIFI_DEPARTURE_RUN_MAX_MIN]) : null;
         const absentSince = run?.since ? new Date(run.since) : null;
-        const ringWhy = wifiFirstDeparture({ officeHasWifi, wifi: ringSide, gpsOutside: !mocked && !echoReading && ev.evidence === 'outside',
+        const serverWhy = wifiFirstDeparture({ officeHasWifi, wifi: ringSide, gpsOutside: !mocked && !echoReading && ev.evidence === 'outside',
           absentSince, at: now });
-        const runStart = absentSince ?? now;
-        if (ringWhy && !departureAuthorized(outing, runStart)) {
-          const self = await notify(q, { to: a.id, type: 'unauthorized_exit_self', title: 'إنت برة المكتب من غير إذن معتمد',
-            body: `لو خارج لشغل أو مشوار اطلب «معاينة» أو «إذن ساعات» من التطبيق.${onPhone}`, entity: 'employee', entityId: a.id,
-            dedupeKey: `unauthorized_exit_self:${a.id}:${runStart.getTime()}` });
-          if (self) await audit(q, a.id, 'tracking.exit_ring', 'employee', a.id, undefined, { why: ringWhy, localAlarm, device: deviceLabel, employee: pushSum([self]) });
+        // a current phone's own confirmation counts (it saw every reading; the server only the ones sent) — on this very
+        // reading being a fresh, successful scan without the office; without its claim a current phone is never rung
+        const ringWhy = claimCapable ? (claim && officeHasWifi ? serverWhy ?? 'phone_confirmed' : null) : serverWhy;
+        const claimAgo = agoSec(b.exitRunStartAgoSec, WIFI_DEPARTURE_RUN_MAX_MIN * 60);
+        const runStart = absentSince ?? (claim && claimAgo !== null ? new Date(now.getTime() - claimAgo * 1000) : now);
+        if (ringWhy && departureAuthorized(outing, runStart)) {
+          exitReason = 'authorized';
+        } else if (ringWhy) {
+          await lockExitEpisodes(q, a.id);
+          const open = await openExitEpisode(q, { employeeId: a.id, deviceKey, now, sameDay: (d) => local(d).date === l.date,
+            presentAgoSec: agoSec(b.wifiPresentAgoSec, 24 * 3600), diag });
+          if (open) {
+            exitReason = 'rung';
+            if (claim || localAlarm) await audit(q, a.id, 'tracking.exit_ring_dup', 'employee', a.id, undefined,
+              { why: ringWhy, episode: open.toISOString(), claim, localAlarm, device: deviceLabel });
+          } else {
+            const self = await notify(q, { to: a.id, type: 'unauthorized_exit_self', title: 'إنت برة المكتب من غير إذن معتمد',
+              body: `لو خارج لشغل أو مشوار اطلب «معاينة» أو «إذن ساعات» من التطبيق.${onPhone}`, entity: 'employee', entityId: a.id,
+              dedupeKey: `unauthorized_exit_self:${a.id}:${runStart.getTime()}`,
+              push: claimCapable || localAlarm ? false : { sessionIds: [a.sessionId] } });
+            exitRing = claim;
+            exitReason = 'opened';
+            await audit(q, a.id, 'tracking.exit_ring', 'employee', a.id, undefined,
+              { why: ringWhy, by: claimCapable ? 'phone' : localAlarm ? 'phone_local' : 'push', localAlarm, device: deviceLabel, employee: self ? pushSum([self]) : null });
+          }
         }
       }
       // back inside while out on a permission / visit → it is closed automatically — unless another of his
@@ -663,6 +692,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
       presence: presenceOf(inside, evidence, pendingOut, wifiNow), wifi: wifiNow,
       ...((st) => st ? { attendanceState: st.state, stateQualifiers: st.qualifiers, officeAps } : {})(attState as ReturnType<typeof attendanceState> | null),
       intervalMinutes: cfg.tracking_interval_minutes,
+      // 2026-12-07 (2): the answer to the phone's departure claim — ring (this phone, and no other, rings), or why not
+      ...(claim ? { exitRing: exitRing === true, exitReason: exitReason ?? 'not_confirmed' } : {}),
       // an outside reading not confirmed yet: send the next one soon (the exit is confirmed or dropped quickly)
       ...(recheckSeconds ? { recheckSeconds } : {}) });
   });

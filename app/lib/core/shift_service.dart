@@ -121,7 +121,11 @@ class _Worker {
   bool _urgent = false;
   // 2026-12-06: one fix at a time — the position stream and the 2-minute watchdog could run two at once (two rings)
   bool _inFix = false;
-  bool _rangNow = false; // this fix rang the exit alarm (the server is told at once)
+  // 2026-12-07 (2): this fix confirmed a departure — the reading goes to the server at once as a claim, and the phone
+  // rings only on its answer (one ring for the employee across all phones: exit_alarm.dart claimOutcome)
+  bool _claimNow = false;
+  DateTime? _claimRunStart;
+  bool _radioOff = false; // the scan was made with the Wi-Fi switched off
   DateTime? _recheckAt;
   ({String bssid, String? ssid})? _wifi;
   List<WifiSighting> _seen = const [];
@@ -189,32 +193,35 @@ class _Worker {
     final scan = await OfficeWifi.scan();
     _seen = scan.seen;
     _scanStatus = scan.status;
+    _radioOff = scan.radioOff;
     // 2026-12-05: only a GPS-provider fix can contradict the office Wi-Fi (the fused one indoors comes from the Wi-Fi)
     _gnss = await OfficeWifi.gnss();
-    _rangNow = false;
+    _claimNow = false;
     final outside = await _checkOffice(p, pos);
     if (_done) return; // switched off for this employee: stopped, nothing sent
-    // the phone rang just now: tell the server at once (it alerts the managers), not at the next interval
-    final rang = _rangNow;
+    // a departure confirmed just now: the server is asked at once (it decides which phone rings), not at the next interval
+    final claiming = _claimNow;
     _status(outside);
     final every = Duration(minutes: p.getInt('bg_tracking_interval') ?? 5) - const Duration(seconds: 20);
     // an unconfirmed outside reading, or the server asked for the next reading soon: sent now (at most every 50 s)
     final soon = (_urgent || (_recheckAt != null && !DateTime.now().isBefore(_recheckAt!))) &&
         (_lastSent == null || DateTime.now().difference(_lastSent!) >= const Duration(seconds: 50));
     _urgent = false;
-    if (!rang && !soon && _lastSent != null && DateTime.now().difference(_lastSent!) < every) return;
+    if (!claiming && !soon && _lastSent != null && DateTime.now().difference(_lastSent!) < every) return;
     _recheckAt = null;
     _lastSent = DateTime.now();
     await _flush(p);
     final ver = await AppVersion.get();
-    final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, if (rang) 'localAlarm': true, if (pos.isMocked) 'mocked': true,
+    final body = {'lat': pos.latitude, 'lng': pos.longitude, 'accuracyM': pos.accuracy, 'exitClaim': claiming,
+      if (claiming) ...claimFields(p, DateTime.now(), runStart: _claimRunStart), if (pos.isMocked) 'mocked': true,
       'platform': 'android', if (ver != null) 'app': ver,
       if (_wifi != null) 'wifiBssid': _wifi!.bssid,
       if (OfficeWifi.officeSightings(_seen, _offices).isNotEmpty)
         'wifiSeen': [for (final s in OfficeWifi.officeSightings(_seen, _offices)) s.toJson()],
-      'wifiScan': scanSummary(_seen, status: _scanStatus), if (_gnss != null) 'gnss': _gnss!.toJson()};
+      'wifiScan': scanSummary(_seen, status: _scanStatus, radioOff: _radioOff), if (_gnss != null) 'gnss': _gnss!.toJson()};
     try {
       final r = await api.post('/tracking/ping', body);
+      if (claiming) await _afterClaim(p, claimOutcome(r));
       if (r['recheckSeconds'] is num) _recheckAt = DateTime.now().add(Duration(seconds: (r['recheckSeconds'] as num).toInt()));
       // following was turned off for this employee (or the company): the service stops
       if (r['tracking'] == false) {
@@ -224,14 +231,23 @@ class _Worker {
     } on ApiException catch (e) {
       if (e.isNetwork) {
         // no internet: kept with its time and sent later (offline tracking)
-        final q = _read(p)..add({...body, 'offlineAt': DateTime.now().toUtc().toIso8601String(), 'tt': ApiClient.tokenTag(api.token)});
+        // (a departure claim that could not be asked rings here — the queued reading says so: localAlarm)
+        final q = _read(p)..add({...body, if (claiming) 'localAlarm': true, 'offlineAt': DateTime.now().toUtc().toIso8601String(), 'tt': ApiClient.tokenTag(api.token)});
         await p.setString(_queueKey, jsonEncode(q.length > 300 ? q.sublist(q.length - 300) : q));
       } else if (e.status == 409 || e.status == 401) {
         // 409 = not in a shift any more (checked out); 401 = signed out → stop
         await finish();
       }
-    } catch (_) {}
+      if (claiming) await _afterClaim(p, claimOutcome(null, status: e.status));
+    } catch (_) {
+      if (claiming) await _afterClaim(p, ClaimOutcome.ring);
+    }
   }
+
+  /// the answer to this phone's departure claim: ring here (once — [ExitAlarm.claim]), or stay silent because another
+  /// phone of the account already rang it (the episode is kept open here too, so nothing rings it later)
+  Future<void> _afterClaim(SharedPreferences p, ClaimOutcome o) => ringForClaim(p, o);
+
 
   List<Map<String, dynamic>> _read(SharedPreferences p) {
     try {
@@ -303,7 +319,7 @@ class _Worker {
     // access points missing from two fresh, successful scans a minute apart, or from one with the location outside. A
     // failed / stale / missing scan, Wi-Fi off, no permission or an office with no registered access point never rings.
     final rr = ringReading(connected: _wifi?.bssid, seen: _seen, scan: _scanStatus, offices: offices, gnss: _gnss,
-        echoes: echoes, gpsEvidence: ev, mocked: pos.isMocked);
+        echoes: echoes, gpsEvidence: ev, mocked: pos.isMocked, radioOff: _radioOff);
     final sinceMs = p.getInt(wifiAbsentSinceKey);
     final step = wifiDepartureStep(rr.wifi, at: now, gpsOutside: rr.gpsOutside, breaksRun: rr.breaksRun,
         absentSince: sinceMs == null ? null : DateTime.fromMillisecondsSinceEpoch(sinceMs));
@@ -315,6 +331,10 @@ class _Worker {
     await p.remove('bg_out_pending'); // the GPS-only confirmation of older versions: no longer used for the ring
     if (rr.wifi == WifiRing.present) {
       // the office Wi-Fi is heard again: the return is confirmed — the episode is over and the exit call stops ringing
+      // (2026-12-07 (2): kept as «heard at», and a return from a departure is told to the server soon — it ends the
+      // employee's departure there too, so the next departure rings again)
+      await p.setInt(wifiPresentAtKey, now.millisecondsSinceEpoch);
+      if (ExitAlarm.latched(p, now)) _urgent = true;
       await ExitAlarm.clear(p);
       await RingAlert.endExitCall();
       return false;
@@ -337,13 +357,10 @@ class _Worker {
       _urgent = true; // tell the server now: his exit is his check-out
       return true;
     }
-    // this exit rings once: not again if the server's push (or another fix) already rang it
-    if (!await ExitAlarm.claim(p, now)) return true;
-    _rangNow = true;
-    try {
-      await RingAlert.show(id: 7001, title: 'إنت برّه نطاق المكتب ⚠️',
-          body: 'ارجع المكتب، أو اطلب إذن / معاينة من التطبيق.', payload: 'unauthorized_exit_self');
-    } catch (_) {}
+    // 2026-12-07 (2): not rung here yet — the server is asked first (one ring for the employee across all phones);
+    // the episode is opened on this phone by the answer ([_afterClaim])
+    _claimNow = true;
+    _claimRunStart = runStart;
     return true;
   }
 

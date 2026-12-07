@@ -31,6 +31,9 @@ export async function suppressedFor(q: Q, to: string, category: Category): Promi
 /** Insert a notification exactly once per (recipient, dedupeKey). Returns what the push did (null: a duplicate). */
 export async function notify(q: Q, n: {
   to: string; type: string; title: string; body?: string; entity?: string; entityId?: string; dedupeKey: string;
+  /** 2026-12-07: who is pushed — default every live device; `false` = none (kept in the inbox only); `sessionIds` =
+   *  just those signed-in phones (never a browser) */
+  push?: false | { sessionIds: string[] };
 }): Promise<PushResult | null> {
   // the recipient's own preference may silence a category (never a mandatory one); it never adds anyone
   const cat = categoryOf(n.type);
@@ -43,7 +46,9 @@ export async function notify(q: Q, n: {
     [n.to, n.type, n.title, n.body ?? '', n.entity ?? null, n.entityId ?? null, n.dedupeKey]);
   // new notification → phone push (rings even when the app is closed); a duplicate never re-rings
   if (!r.rows[0]) return null;
-  return pushTo(q, n.to, { id: r.rows[0].id, type: n.type, title: n.title, body: n.body ?? '', entity: n.entity ?? null, entityId: n.entityId ?? null });
+  if (n.push === false) return { fcm: { devices: 0, sent: 0, failed: 0, removed: 0 }, web: { devices: 0, sent: 0, failed: 0, removed: 0 } };
+  return pushTo(q, n.to, { id: r.rows[0].id, type: n.type, title: n.title, body: n.body ?? '', entity: n.entity ?? null, entityId: n.entityId ?? null },
+    n.push ? { sessionIds: n.push.sessionIds } : undefined);
 }
 
 /** Active holders of a permission (e.g. every HR approver). */

@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'ring_alert.dart';
+
 /// 2026-12-06 — ONE confirmed exit rings ONCE on this phone, whoever learns of it first: the phone's own tracker (background
 /// service or in-app), the server's push (data-only, background isolate) or the in-app poll of the same notification.
 ///
@@ -49,4 +51,63 @@ class ExitAlarm {
     await p.remove(latchKey);
     await p.remove(dayKey);
   }
+}
+
+/// 2026-12-07 (2) — ONE DEPARTURE, ONE RING FOR THE EMPLOYEE, HOWEVER MANY PHONES: the departure is the employee's and
+/// the server owns it. A phone that confirms a departure does not ring at once: it asks the server (its reading is sent
+/// at once with `exitClaim: true`) and rings only when the answer says this phone rings — every other phone of the
+/// account is told the departure already rang (it stays silent and keeps the episode open on itself, [ExitAlarm.claim]).
+/// With no answer at all (no internet, the server unreachable) it rings by itself, as before: the alarm never depends on
+/// the network. A server too old to answer claims is treated the same way (its phones always rang by themselves).
+enum ClaimOutcome {
+  /// this phone rings (the server's «yes», or no answer)
+  ring,
+  /// another phone (or an earlier reading) already rang this departure: silent, the episode kept open here
+  alreadyRung,
+  /// no ring: authorized, not confirmed on the server, not in a shift any more
+  none,
+}
+
+/// What the phone does with the answer to its departure claim (pure — unit tested). [reply]: the server's answer
+/// (`{'queued': true}` = not sent: no internet); [status]: the HTTP status of a refusal (0 = the network failed).
+ClaimOutcome claimOutcome(Map<String, dynamic>? reply, {int? status}) {
+  if (status != null) {
+    // a refusal from the server itself (checked out 409, signed out 401, …): no ring; no answer / a server error: ring
+    return status == 0 || status >= 500 ? ClaimOutcome.ring : ClaimOutcome.none;
+  }
+  if (reply == null || reply['queued'] == true) return ClaimOutcome.ring;
+  if (reply['tracking'] == false) return ClaimOutcome.none;
+  if (!reply.containsKey('exitReason')) return ClaimOutcome.ring; // a server that does not answer claims
+  if (reply['exitRing'] == true) return ClaimOutcome.ring;
+  return reply['exitReason'] == 'rung' ? ClaimOutcome.alreadyRung : ClaimOutcome.none;
+}
+
+/// where the trackers keep the last time this phone heard the office Wi-Fi (sent with a claim as «N seconds ago»: the
+/// server then knows the phone came back even when that reading never reached it)
+const wifiPresentAtKey = 'bg_wifi_present_at';
+
+/// the claim's extra fields: [runStart] the first «absent» reading of the departure; the last office Wi-Fi heard
+Map<String, dynamic> claimFields(SharedPreferences p, DateTime now, {DateTime? runStart}) {
+  final presentMs = p.getInt(wifiPresentAtKey);
+  final presentAgo = presentMs == null ? null : now.difference(DateTime.fromMillisecondsSinceEpoch(presentMs)).inSeconds;
+  final runAgo = runStart == null ? null : now.difference(runStart).inSeconds;
+  return {
+    if (runAgo != null && runAgo >= 0 && runAgo <= 1200) 'exitRunStartAgoSec': runAgo,
+    if (presentAgo != null && presentAgo >= 0 && presentAgo <= 86400) 'wifiPresentAgoSec': presentAgo,
+  };
+}
+
+/// The answer to this phone's departure claim, acted on (both trackers): ring here ONCE ([ExitAlarm.claim] — not again if
+/// this phone already rang it), or stay silent because another phone of the account already rang it (the episode is kept
+/// open here too, so nothing rings it later on this phone). Returns true when this phone rang.
+Future<bool> ringForClaim(SharedPreferences p, ClaimOutcome o, {DateTime? now}) async {
+  if (o == ClaimOutcome.none) return false;
+  if (!await ExitAlarm.claim(p, now ?? DateTime.now())) return false;
+  if (o == ClaimOutcome.alreadyRung) return false;
+  try {
+    await RingAlert.init();
+    await RingAlert.show(id: RingAlert.callExit, title: 'إنت برّه نطاق المكتب ⚠️',
+        body: 'ارجع المكتب، أو اطلب إذن / معاينة من التطبيق.', payload: 'unauthorized_exit_self');
+  } catch (_) {}
+  return true;
 }
