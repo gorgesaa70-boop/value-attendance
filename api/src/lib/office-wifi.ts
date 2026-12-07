@@ -393,9 +393,11 @@ export const WIFI_DEPARTURE_RUN_MAX_MIN = 20;
 export type WifiRingSide = 'present' | 'absent' | 'unavailable';
 
 /** the office Wi-Fi at one reading, for the ring (from wifiSide() and the phone's scan status) */
-export function wifiRingSide(side: string, scanStatus: string): WifiRingSide {
+export function wifiRingSide(side: string, scanStatus: string, radioOff = false): WifiRingSide {
   if (side === 'connected' || side === 'strong' || side === 'weak') return 'present';
-  if (side === 'absent' && scanStatus === 'ok') return 'absent';
+  // 2026-12-07: a scan made with the Wi-Fi switched off («scanning always available») still proves the office is heard,
+  // but never that it is gone — Wi-Fi off is no departure evidence
+  if (side === 'absent' && scanStatus === 'ok' && !radioOff) return 'absent';
   return 'unavailable';
 }
 
@@ -413,4 +415,44 @@ export function wifiFirstDeparture(e: { officeHasWifi: boolean; wifi: WifiRingSi
  *  managers' «outing_overdue_watch», never a ring on the employee's phone) */
 export function departureAuthorized(outing: { expected_return_at: Date | string } | null | undefined, runStart: Date): boolean {
   return !!outing && runStart.getTime() <= new Date(outing.expected_return_at).getTime();
+}
+
+// ------------------------------------------------------------------------------------------------ 2026-12-07 (2)
+// ONE DEPARTURE = ONE RING FOR THE EMPLOYEE, HOWEVER MANY PHONES. The departure belongs to the employee, not to a phone:
+// the server owns it. A «departure episode» opens with the employee's ring (its `unauthorized_exit_self` notification,
+// keyed `unauthorized_exit_self:<employee>:<run start ms>`) and stays open the rest of that day until the phone asking
+// for a new one has heard the office Wi-Fi since (it came back) — so a second phone, a sliding 20-minute window, a
+// replayed or late reading never open a second one. Decided under a per-employee transaction lock: two phones asking at
+// the same moment get one «yes».
+
+export const EXIT_RING_KEY = /^unauthorized_exit_self:[^:]+:([0-9]+)$/;
+
+/** a per-employee lock held until the transaction ends (two phones' readings are decided one after the other) */
+export async function lockExitEpisodes(q: Q, employeeId: string): Promise<void> {
+  await q.query(`SELECT pg_advisory_xact_lock(hashtext('exit_ring:' || $1::text))`, [employeeId]);
+}
+
+/**
+ * The start of the employee's open departure episode — the latest ring of [sameDay] — unless the phone [deviceKey] heard
+ * the office Wi-Fi after it (returned: its reading «connected / strong / weak», or the phone's own word that it heard it
+ * [presentAgoSec] seconds ago). null = no open episode for this phone: a confirmed departure of it is a new one.
+ */
+export async function openExitEpisode(q: Q, e: { employeeId: string; deviceKey: string; now: Date; sameDay: (d: Date) => boolean;
+  presentAgoSec: number | null; diag: boolean }): Promise<Date | null> {
+  const r = await one(q, `SELECT max(substring(dedupe_key from '^unauthorized_exit_self:[^:]+:([0-9]+)$')::bigint) AS t
+                            FROM notifications WHERE recipient_id = $1 AND type = 'unauthorized_exit_self'`, [e.employeeId]);
+  const t = r?.t == null ? null : new Date(Number(r.t));
+  if (!t || !e.sameDay(t) || t.getTime() > e.now.getTime()) return null;
+  if (e.presentAgoSec !== null && e.now.getTime() - e.presentAgoSec * 1000 > t.getTime()) return null;
+  if (e.diag) {
+    const back = await one(q, `SELECT 1 FROM tracking_pings WHERE employee_id = $1 AND device_key = $2 AND at > $3 AND at <= $4
+                                  AND wifi_side IN ('connected', 'strong', 'weak') LIMIT 1`, [e.employeeId, e.deviceKey, t, e.now]);
+    if (back) return null;
+  }
+  return t;
+}
+
+/** the phone's «N seconds ago» numbers (a claim's run start, its last office Wi-Fi): a whole number in range, else null */
+export function agoSec(v: unknown, max: number): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? Math.round(v) : null;
 }

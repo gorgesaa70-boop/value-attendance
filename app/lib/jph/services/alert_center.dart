@@ -44,9 +44,12 @@ class AlertCenter with WidgetsBindingObserver {
   /// These open their dialog / call screen at once while the app is open. 2026-12-07 (owner): of them, only
   /// [RingAlert.rings] play the ring tone (the employee's own unauthorized exit; the approver's alerts) — the answer to
   /// the employee's request and their overdue-return reminder open quietly.
+  /// 2026-12-07 (2): the employee's own departure (`unauthorized_exit_self`) is NOT here — its one ring belongs to the
+  /// phone the server chose (the tracker's claim, or a push to that phone only); in the list it is a quiet banner, so a
+  /// second phone of the account (or this one, reopened) never rings it again.
   static const _ringing = {
     'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue', 'outing_overdue_watch',
-    'outing_approved', 'outing_rejected', 'unauthorized_exit', 'unauthorized_exit_self',
+    'outing_approved', 'outing_rejected', 'unauthorized_exit',
   };
 
   /// notification id → related record id (filled when the notifications list loads)

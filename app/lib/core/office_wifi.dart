@@ -85,11 +85,12 @@ ScanStatus scanStatusOf({required bool android, required bool locationPermitted,
 /// How many access points a fresh scan heard (any network — only the count is sent, never the neighbours' names /
 /// addresses): lets the server tell «the office is not heard» from «no scan» (Wi-Fi off / throttled). + [status]
 /// (2026-12-05): why there is no usable scan, when there is none.
-Map<String, dynamic> scanSummary(List<WifiSighting> seen, {ScanStatus? status}) {
+Map<String, dynamic> scanSummary(List<WifiSighting> seen, {ScanStatus? status, bool radioOff = false}) {
   final fresh = seen.where((s) => s.ageSec <= maxScanAgeSec).toList();
   // + the age of the newest reading the phone had at all (how fresh the scan was) — a number, never a network
   final newest = seen.isEmpty ? null : seen.map((s) => s.ageSec).reduce((a, b) => a < b ? a : b);
-  return {if (status != null) 'status': status.wire, 'fresh': fresh.length, if (newest != null) 'ageSec': newest};
+  // + 2026-12-07: the scan was made with the Wi-Fi switched off («scanning always available») — never a departure proof
+  return {if (status != null) 'status': status.wire, 'fresh': fresh.length, if (newest != null) 'ageSec': newest, if (radioOff) 'radioOff': true};
 }
 
 /// [scanSummary] [late] seconds later (a report reused after the selfie): its newest reading aged with it — once that is
@@ -143,8 +144,8 @@ class OfficeWifi {
 
   /// The access points around the phone AND what happened to the scan (2026-12-05): a failed scan, Wi-Fi off, no
   /// permission or stale results are reported as such — never as «the office is not heard».
-  static Future<({ScanStatus status, List<WifiSighting> seen})> scan({bool request = true}) async {
-    if (!_android) return (status: ScanStatus.unavailable, seen: const <WifiSighting>[]);
+  static Future<({ScanStatus status, List<WifiSighting> seen, bool radioOff})> scan({bool request = true}) async {
+    if (!_android) return (status: ScanStatus.unavailable, seen: const <WifiSighting>[], radioOff: false);
     List<WifiSighting>? out;
     try {
       final raw = await ValunivoWifi.scan(request: request);
@@ -175,7 +176,7 @@ class OfficeWifi {
     } catch (_) {}
     final status = scanStatusOf(android: true, locationPermitted: permitted, locationOn: locationOn, wifiOn: wifiOn,
         scanAlways: scanAlways, raw: out);
-    return (status: status, seen: out ?? const <WifiSighting>[]);
+    return (status: status, seen: out ?? const <WifiSighting>[], radioOff: wifiOn == false);
   }
 
   /// The phone's latest GPS-provider fix (not proven satellite) while it is fresh enough to judge with, else null (Android only).
@@ -295,11 +296,14 @@ const Duration wifiDepartureGap = Duration(seconds: 60), wifiDepartureRunMax = D
 /// the office Wi-Fi at one reading, for the ring (pure — unit tested). [conflict]: the office Wi-Fi was heard but a
 /// fresh, independent GPS-provider fix far away contradicts it.
 WifiRing wifiRingOf({String? connected, required List<WifiSighting> seen, required ScanStatus? scan,
-    required List<Map<String, dynamic>> offices, bool conflict = false}) {
+    required List<Map<String, dynamic>> offices, bool conflict = false, bool radioOff = false}) {
   if (OfficeWifi.officeAps(offices).isEmpty || conflict) return WifiRing.unavailable;
   if (OfficeWifi.onOffice(connected, offices)) return WifiRing.present;
   if (scan != ScanStatus.ok) return WifiRing.unavailable;
   if (OfficeWifi.officeSightings(seen, offices).isNotEmpty) return WifiRing.present;
+  // 2026-12-07 (2): a scan made with the Wi-Fi switched off («scanning always available») proves the office is heard,
+  // never that it is gone — Wi-Fi off is no departure evidence
+  if (radioOff) return WifiRing.unavailable;
   return seen.any((s) => s.ageSec <= maxScanAgeSec) ? WifiRing.absent : WifiRing.unavailable;
 }
 
@@ -320,10 +324,10 @@ WifiRing wifiRingOf({String? connected, required List<WifiSighting> seen, requir
 /// it ends a run, and whether the location supports a departure (outside, not a fake location — officeExitEvidence).
 ({WifiRing wifi, bool breaksRun, bool gpsOutside}) ringReading({String? connected, required List<WifiSighting> seen,
     required ScanStatus? scan, required List<Map<String, dynamic>> offices, GnssFix? gnss,
-    List<Map<String, dynamic>> echoes = const [], required Evidence gpsEvidence, required bool mocked}) {
+    List<Map<String, dynamic>> echoes = const [], required Evidence gpsEvidence, required bool mocked, bool radioOff = false}) {
   final heard = OfficeWifi.presence(connected, seen, offices) != WifiPresence.absent;
   final conflict = heard && gnssContradictsWifi(independentGnss(gnss, echoes), offices);
-  final w = wifiRingOf(connected: connected, seen: seen, scan: scan, offices: offices, conflict: conflict);
+  final w = wifiRingOf(connected: connected, seen: seen, scan: scan, offices: offices, conflict: conflict, radioOff: radioOff);
   return (wifi: w, breaksRun: conflict, gpsOutside: !mocked && gpsEvidence == Evidence.outside);
 }
 
