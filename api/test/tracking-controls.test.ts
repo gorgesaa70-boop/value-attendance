@@ -70,7 +70,8 @@ test('unauthorized exit: the employee, his general manager and the administrativ
   at('2026-03-10T08:30:00Z');
   const r = await h.call(c.t.e1, 'POST', '/tracking/ping', { ...AWAY, localAlarm: true });
   assert.equal(r.body.inside, false);
-  assert.equal(await count(c.ids.e1, 'unauthorized_exit_self'), 1, 'the employee');
+  // 2026-12-07 (owner): the employee's own ring is Wi-Fi first — no registered office access point here, GPS alone: no ring
+  assert.equal(await count(c.ids.e1, 'unauthorized_exit_self'), 0, 'the employee is not rung on GPS alone');
   assert.equal(await count(gm, 'unauthorized_exit'), 1, 'his general manager');
   assert.equal(await count(ao, 'unauthorized_exit'), 1, 'the administrative officer');
   assert.equal(await count(c.ids.sm2, 'unauthorized_exit'), 0, 'another team\'s sales manager is not told');
@@ -99,7 +100,7 @@ test('back in the office, then out again: a new event alerts again', async () =>
   at('2026-03-10T09:00:00Z');
   await h.call(c.t.e1, 'POST', '/tracking/ping', AWAY);
   assert.equal(await count(gm, 'unauthorized_exit'), 2);
-  assert.equal(await count(c.ids.e1, 'unauthorized_exit_self'), 2);
+  assert.equal(await count(c.ids.e1, 'unauthorized_exit_self'), 0, 'GPS alone never rings the employee (2026-12-07)');
 });
 
 test('an approved visit: no alarm', async () => {

@@ -18,7 +18,7 @@ const _projectId = String.fromEnvironment('FIREBASE_PROJECT_ID');
 /// App closed / in the background: a "ring" push becomes a full-screen ringing alert.
 @pragma('vm:entry-point')
 Future<void> pushBackgroundHandler(RemoteMessage m) async {
-  if (m.data['ring'] != '1') return;
+  if (m.data['ring'] != '1' || !RingAlert.rings('${m.data['type'] ?? ''}')) return;
   try {
     // 2026-12-06: the server's push of an exit this phone already rang for (its own tracker, or an earlier push) rings
     // no second time — one exit, one ring (exit_alarm.dart). A new exit after a confirmed return still rings.

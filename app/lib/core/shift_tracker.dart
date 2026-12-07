@@ -38,25 +38,24 @@ class ShiftTracker {
   bool _sending = false; // 2026-12-06: one reading at a time (overlapping readings could ring twice)
 
   /// The approved permission / visit right now (kept on the phone so it also works offline).
-  Future<bool> _allowedOut() async {
+  Future<bool> _allowedOut(DateTime runStart) async {
     try {
       final t = await _api?.get('/outings/today');
       final a = (t?['active'] as Map?);
       final until = DateTime.tryParse('${a?['expected_return_at']}');
       final p = await SharedPreferences.getInstance();
       await p.setString('outing_until', until?.toIso8601String() ?? '');
-      return until != null && until.isAfter(DateTime.now());
+      return outingCovers(until, runStart);
     } catch (_) {
       final p = await SharedPreferences.getInstance();
       final until = DateTime.tryParse(p.getString('outing_until') ?? '');
-      return until != null && until.isAfter(DateTime.now());
+      return outingCovers(until, runStart);
     }
   }
 
   /// true when the phone just rang for leaving the office (the server is told at once, not at the next interval).
   List<String> _recent = const [];
   ({double lat, double lng, DateTime at})? _trusted;
-  DateTime? _pendingOut;
   bool _urgent = false;
   ({String bssid, String? ssid})? _wifi;
   List<WifiSighting> _seen = const [];
@@ -77,20 +76,31 @@ class ShiftTracker {
     final o = officeExitEvidence(pos.latitude, pos.longitude, pos.accuracy, _offices, marginM: _marginM, frozen: frozen,
         prev: _trusted, at: now, mocked: pos.isMocked, connected: _wifi?.bssid, seen: _seen, scan: _scanStatus,
         gnss: _gnss, echoes: _echoes);
-    final ev = o.evidence, strong = o.strong;
+    final ev = o.evidence;
     if (ev != Evidence.none) _trusted = (lat: pos.latitude, lng: pos.longitude, at: now);
-    final c = confirmExit(ev, now, _pendingOut, strong: strong);
-    _pendingOut = c.pendingSince;
-    if (ev == Evidence.none) return false;
-    if (ev == Evidence.inside) {
-      await ExitAlarm.clear(await SharedPreferences.getInstance()); // back inside: a new exit rings again
+    // 2026-12-07 — the employee's ring is decided Wi-Fi FIRST (office_wifi.dart wifiDepartureStep), as in the background
+    // service; the run of «absent» readings is kept where the service keeps it, so the two never count it twice
+    final p0 = await SharedPreferences.getInstance();
+    final rr = ringReading(connected: _wifi?.bssid, seen: _seen, scan: _scanStatus, offices: _offices, gnss: _gnss,
+        echoes: _echoes, gpsEvidence: ev, mocked: pos.isMocked);
+    final sinceMs = p0.getInt(wifiAbsentSinceKey);
+    final step = wifiDepartureStep(rr.wifi, at: now, gpsOutside: rr.gpsOutside, breaksRun: rr.breaksRun,
+        absentSince: sinceMs == null ? null : DateTime.fromMillisecondsSinceEpoch(sinceMs));
+    if (step.absentSince == null) {
+      await p0.remove(wifiAbsentSinceKey);
+    } else {
+      await p0.setInt(wifiAbsentSinceKey, step.absentSince!.millisecondsSinceEpoch);
+    }
+    if (rr.wifi == WifiRing.present) {
+      await ExitAlarm.clear(p0); // the office Wi-Fi is heard again: the return is confirmed, a new exit rings again
+      await RingAlert.endExitCall();
       return false;
     }
-    if (!c.confirmed) {
-      _urgent = true;
+    if (step.confirmed == null) {
+      if (rr.wifi == WifiRing.absent || ev == Evidence.outside) _urgent = true;
       return false;
     }
-    if (ExitAlarm.latched(await SharedPreferences.getInstance(), now) || await _allowedOut()) return false;
+    if (ExitAlarm.latched(p0, now) || await _allowedOut(step.absentSince ?? now)) return false;
     // «تتبع أثناء العمل» / «حضور وانصراف» switched off since the shift started: no ring, stop
     // (asked at the moment of leaving; with no internet the phone rings on its last known settings)
     Map<String, dynamic>? cfg;

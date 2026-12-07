@@ -44,11 +44,18 @@ async function accessToken(a: ServiceAccount): Promise<string> {
   return j.access_token;
 }
 
-/** Alerts that ring (full-screen, insistent) instead of a normal notification. */
-export const RING_TYPES = new Set([
-  'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue', 'outing_overdue_watch',
-  'outing_approved', 'outing_rejected', 'unauthorized_exit', 'unauthorized_exit_self', 'tracking_phone_off', 'checkin_other_phone',
+/**
+ * Alerts that ring (full-screen, insistent) instead of a normal notification.
+ * 2026-12-07 (owner): an employee's phone rings ONLY for their own unauthorized departure (`unauthorized_exit_self`,
+ * confirmed Wi-Fi first — tracking.ts). The approver's alerts about their staff keep ringing (a request waiting for
+ * them, an overdue return, a staff member's unauthorized exit). Everything else — the answer to the employee's own
+ * request, their overdue-return reminder, the «start your work» calls — is a normal notification.
+ */
+export const SELF_RING_TYPES: ReadonlySet<string> = new Set(['unauthorized_exit_self']);
+export const MANAGER_RING_TYPES: ReadonlySet<string> = new Set([
+  'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue_watch', 'unauthorized_exit',
 ]);
+export const RING_TYPES: ReadonlySet<string> = new Set([...SELF_RING_TYPES, ...MANAGER_RING_TYPES]);
 
 /** What a push did, device by device (diagnostics: dispatch ≠ delivery ≠ sound). */
 export interface PushResult {

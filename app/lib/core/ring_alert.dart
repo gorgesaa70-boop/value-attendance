@@ -18,6 +18,15 @@ class RingAlert {
   static const ringTone = 'ring_work';
   static const ringAsset = 'sounds/ring_work.mp3';
   static const generalChannel = 'general_channel';
+
+  /// 2026-12-07 (owner): the ONLY alert that rings the employee's own phone — their unauthorized departure (confirmed
+  /// Wi-Fi first: office_wifi.dart wifiDepartureStep, and the server's lib/office-wifi.ts wifiFirstDeparture).
+  static const selfRingTypes = {'unauthorized_exit_self'};
+  /// the approver's alerts about their staff keep ringing (owner's choice): a request waiting for them, an overdue
+  /// return, a staff member's unauthorized exit
+  static const managerRingTypes = {'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue_watch', 'unauthorized_exit'};
+  /// what may ring at all (the server's RING_TYPES, lib/fcm.ts) — everything else is a normal notification
+  static bool rings(String? type) => selfRingTypes.contains(type) || managerRingTypes.contains(type);
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _channels = false;
 
@@ -90,6 +99,14 @@ class RingAlert {
   }
 
   static bool _answeredLaunch = false;
+
+  /// 2026-12-07: back in the office (confirmed by the office Wi-Fi) — the exit call stops ringing
+  static Future<void> endExitCall() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _plugin.cancel(id: callExit);
+    } catch (_) {}
+  }
 
   /// the call was answered: its notification (and its ringing) goes
   static Future<void> endCalls() async {

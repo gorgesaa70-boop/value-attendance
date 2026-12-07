@@ -293,30 +293,39 @@ class _Worker {
     final o = officeExitEvidence(pos.latitude, pos.longitude, pos.accuracy, offices, marginM: margin, frozen: frozen,
         prev: prev, at: now, mocked: pos.isMocked, connected: _wifi?.bssid, seen: _seen, scan: _scanStatus,
         gnss: _gnss, echoes: echoes);
-    final ev = o.evidence, strong = o.strong;
+    final ev = o.evidence;
     if (ev != Evidence.none) {
       await p.setDouble('bg_trusted_lat', pos.latitude);
       await p.setDouble('bg_trusted_lng', pos.longitude);
       await p.setInt('bg_trusted_at', now.millisecondsSinceEpoch);
     }
-    final pendingMs = p.getInt('bg_out_pending');
-    final c = confirmExit(ev, now, pendingMs == null ? null : DateTime.fromMillisecondsSinceEpoch(pendingMs), strong: strong);
-    if (c.pendingSince == null) {
-      await p.remove('bg_out_pending');
+    // 2026-12-07 — the employee's ring is decided Wi-Fi FIRST (office_wifi.dart wifiDepartureStep): the registered office
+    // access points missing from two fresh, successful scans a minute apart, or from one with the location outside. A
+    // failed / stale / missing scan, Wi-Fi off, no permission or an office with no registered access point never rings.
+    final rr = ringReading(connected: _wifi?.bssid, seen: _seen, scan: _scanStatus, offices: offices, gnss: _gnss,
+        echoes: echoes, gpsEvidence: ev, mocked: pos.isMocked);
+    final sinceMs = p.getInt(wifiAbsentSinceKey);
+    final step = wifiDepartureStep(rr.wifi, at: now, gpsOutside: rr.gpsOutside, breaksRun: rr.breaksRun,
+        absentSince: sinceMs == null ? null : DateTime.fromMillisecondsSinceEpoch(sinceMs));
+    if (step.absentSince == null) {
+      await p.remove(wifiAbsentSinceKey);
     } else {
-      await p.setInt('bg_out_pending', c.pendingSince!.millisecondsSinceEpoch);
+      await p.setInt(wifiAbsentSinceKey, step.absentSince!.millisecondsSinceEpoch);
     }
-    if (ev == Evidence.none) return null;
-    if (ev == Evidence.inside) {
-      await ExitAlarm.clear(p); // back inside: the exit episode is over (a new exit rings again)
+    await p.remove('bg_out_pending'); // the GPS-only confirmation of older versions: no longer used for the ring
+    if (rr.wifi == WifiRing.present) {
+      // the office Wi-Fi is heard again: the return is confirmed — the episode is over and the exit call stops ringing
+      await ExitAlarm.clear(p);
+      await RingAlert.endExitCall();
       return false;
     }
-    // an outside reading not confirmed yet: tell the server now (it asks for the next one soon), no ring yet
-    if (!c.confirmed) {
-      _urgent = true;
-      return null;
+    if (step.confirmed == null) {
+      // an «absent» or outside reading not confirmed yet: tell the server now (it asks for the next one soon), no ring
+      if (rr.wifi == WifiRing.absent || ev == Evidence.outside) _urgent = true;
+      return ev == Evidence.none ? null : ev == Evidence.outside;
     }
-    if (ExitAlarm.latched(p, now) || await _allowedOut(p)) return true;
+    final runStart = step.absentSince ?? now;
+    if (ExitAlarm.latched(p, now) || await _allowedOut(p, runStart)) return true;
     // «تتبع أثناء العمل» / «حضور وانصراف» switched off since the shift started: no ring, the service stops
     // (asked at the moment of leaving; with no internet the phone rings on its last known settings)
     if (!await _stillFollowed(p)) {
@@ -355,7 +364,7 @@ class _Worker {
   }
 
   /// An approved permission / visit right now (asked from the server, else the last answer kept on the phone).
-  Future<bool> _allowedOut(SharedPreferences p) async {
+  Future<bool> _allowedOut(SharedPreferences p, DateTime runStart) async {
     DateTime? until;
     try {
       final t = await api.get('/outings/today');
@@ -364,7 +373,7 @@ class _Worker {
     } catch (_) {
       until = DateTime.tryParse(p.getString('outing_until') ?? '');
     }
-    return until != null && until.isAfter(DateTime.now());
+    return outingCovers(until, runStart);
   }
 
   void _status(bool? outside) {
