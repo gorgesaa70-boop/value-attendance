@@ -6,13 +6,18 @@ import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
 import '../../services/app_controller.dart';
 import '../../widgets/app_background.dart';
+import '../../widgets/app_search_field.dart';
+import '../../widgets/glass_ui.dart';
+import '../../widgets/swipe_tabs.dart';
+import '../form_templates/forms_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import 'pf_api.dart';
 import 'pf_editor_page.dart';
 import 'pf_preview.dart';
 
-/// «استمارات مشاريع»: every project with its two forms (استمارة حجز / استمارة تعاقد) and any copies of them.
+/// «قوالب الاستمارات ← استمارات مشاريع»: every project with its two forms (استمارة حجز / استمارة تعاقد) and any copies
+/// of them. The look of «استمارة تعارف» (forms_ui.dart) and the app's search bar (AppSearchField).
 class ProjectFormsPage extends StatefulWidget {
   const ProjectFormsPage({super.key});
 
@@ -81,47 +86,43 @@ class _ProjectFormsPageState extends State<ProjectFormsPage> {
           body: SafeArea(
             child: Column(children: [
               JphUi.header(context, isDark: isDark, isRTL: true, title: 'استمارات مشاريع'),
-              if (_error != null)
-                Expanded(child: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center))))
-              else if (_loading)
-                const Expanded(child: Center(child: CircularProgressIndicator()))
-              else
-                Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: _load,
-                    child: ListView(padding: const EdgeInsets.all(12), children: [
-                      TextField(
-                        controller: _q,
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: 'دوّر على مشروع'),
-                      ),
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView(padding: formsListPadding, children: [
+                    AppSearchField(controller: _q, isDark: isDark, hint: 'دوّر على مشروع أو مطوّر', onChanged: (_) => setState(() {})),
+                    const SizedBox(height: 12),
+                    if (_error != null)
+                      formsNote(isDark, _error!)
+                    else if (_loading)
+                      const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
+                    else ...[
                       if (missing > 0 && _can['edit'] == true)
-                        Card(
-                          child: ListTile(
-                            leading: const Icon(Icons.auto_fix_high_rounded),
-                            title: Text('$missing مشروع لسه قوالبهم متجهزتش'),
-                            subtitle: const Text('بيتعمل لكل مشروع استمارة حجز واستمارة تعاقد افتراضية — مرة واحدة، ومن غير ما يتغير أي حاجة تانية'),
-                            trailing: FilledButton(onPressed: _initialize, child: const Text('تجهيز')),
-                          ),
+                        FormsCard(
+                          isDark: isDark, icon: Icons.auto_fix_high_rounded, color: Ar.accent,
+                          title: '$missing مشروع لسه قوالبهم متجهزتش',
+                          subtitle: 'بيتعمل لكل مشروع استمارة حجز واستمارة تعاقد افتراضية — مرة واحدة، ومن غير ما يتغير أي حاجة تانية',
+                          trailing: FilledButton(onPressed: _initialize, child: const Text('تجهيز')),
                         ),
+                      if (list.isEmpty) formsNote(isDark, _projects.isEmpty ? 'لسه مفيش مشاريع' : 'مفيش مشروع بالاسم ده'),
                       for (final p in list)
-                        Card(
-                          child: ListTile(
-                            leading: JphUi.iconTile(isDark, Icons.description_rounded, p['status'] == 'active' ? JphUi.primary(isDark) : Colors.grey),
-                            title: Text('${p['name']}', style: const TextStyle(fontWeight: FontWeight.w800)),
-                            subtitle: Text([
-                              if ((p['developerName'] ?? '').toString().isNotEmpty) '${p['developerName']}',
-                              p['initialized'] == true ? '${p['activeTemplates']} قالب' : 'القوالب هتتجهز أول ما تفتحه',
-                              if ((p['archivedTemplates'] ?? 0) > 0) '${p['archivedTemplates']} مؤرشف',
-                            ].join(' · ')),
-                            trailing: const Icon(Icons.chevron_left_rounded),
-                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectTemplatesPage(projectId: '${p['id']}', projectName: '${p['name']}')))
-                                .then((_) => _load()),
-                          ),
+                        FormsCard(
+                          isDark: isDark, icon: Icons.apartment_rounded,
+                          color: p['status'] == 'active' ? JphUi.primary(isDark) : Colors.grey,
+                          title: '${p['name']}',
+                          subtitle: [
+                            if ((p['developerName'] ?? '').toString().isNotEmpty) '${p['developerName']}',
+                            p['initialized'] == true ? '${p['activeTemplates']} قالب' : 'القوالب هتتجهز أول ما تفتحه',
+                            if ((p['archivedTemplates'] ?? 0) > 0) '${p['archivedTemplates']} مؤرشف',
+                          ].join(' • '),
+                          trailing: Icon(Icons.chevron_left_rounded, color: JphUi.sub(isDark)),
+                          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProjectTemplatesPage(projectId: '${p['id']}', projectName: '${p['name']}')))
+                              .then((_) => _load()),
                         ),
-                    ]),
-                  ),
+                    ],
+                  ]),
                 ),
+              ),
             ]),
           ),
         ),
@@ -145,7 +146,6 @@ class _ProjectTemplatesPageState extends State<ProjectTemplatesPage> {
   String? _error;
   List<Map<String, dynamic>> _templates = [];
   Map<String, dynamic> _can = {};
-  bool _archived = false;
 
   @override
   void initState() {
@@ -316,28 +316,44 @@ class _ProjectTemplatesPageState extends State<ProjectTemplatesPage> {
   @override
   Widget build(BuildContext context) {
     final isDark = context.watch<AppController>().isDark;
-    final shown = _templates.where((t) => _archived ? t['status'] == 'archived' : t['status'] == 'active').toList();
-    Widget section(String kind, String title) {
-      final xs = shown.where((t) => t['kind'] == kind).toList();
-      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Padding(padding: const EdgeInsets.fromLTRB(4, 14, 4, 6), child: Text(title, style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: JphUi.text(isDark)))),
-        if (xs.isEmpty) Padding(padding: const EdgeInsets.all(8), child: Text('مفيش', style: TextStyle(color: JphUi.sub(isDark)))),
-        for (final t in xs)
-          Card(
-            child: ListTile(
-              leading: Icon(kind == 'booking' ? Icons.bookmark_added_rounded : Icons.handshake_rounded, color: JphUi.primary(isDark)),
-              title: Text('${t['name']}', style: const TextStyle(fontWeight: FontWeight.w800)),
-              subtitle: Text([
+    Widget list(bool archived) {
+      final shown = _templates.where((t) => archived ? t['status'] == 'archived' : t['status'] == 'active').toList();
+      Widget section(String kind, String title) {
+        final xs = shown.where((t) => t['kind'] == kind).toList();
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          formsSection(isDark, title),
+          if (xs.isEmpty) Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 10), child: Text('مفيش', style: TextStyle(color: JphUi.sub(isDark)))),
+          for (final t in xs)
+            FormsCard(
+              isDark: isDark,
+              icon: kind == 'booking' ? Icons.bookmark_added_rounded : Icons.handshake_rounded,
+              color: t['status'] == 'archived' ? Colors.grey : kind == 'booking' ? JphUi.primary(isDark) : Ar.accent,
+              title: '${t['name']}',
+              subtitle: [
                 if (t['isDefault'] == true) 'الافتراضي',
                 'إصدار ${t['currentVersionNo'] ?? '—'}',
                 if (t['unpublishedChanges'] == true) 'مسودة فيها تعديلات لسه متعمدتش',
                 if (t['status'] == 'archived') 'مؤرشف',
-              ].join(' · ')),
-              trailing: const Icon(Icons.more_vert_rounded),
+              ].join(' • '),
+              trailing: Icon(Icons.more_vert_rounded, color: JphUi.sub(isDark)),
               onTap: () => _menu(t),
             ),
-          ),
-      ]);
+        ]);
+      }
+
+      return RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(padding: formsListPadding, children: [
+          if (_error != null)
+            formsNote(isDark, _error!)
+          else if (_loading)
+            const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
+          else ...[
+            section('booking', 'استمارة حجز'),
+            section('contract', 'استمارة تعاقد'),
+          ],
+        ]),
+      );
     }
 
     return AppBackground(
@@ -348,25 +364,13 @@ class _ProjectTemplatesPageState extends State<ProjectTemplatesPage> {
           body: SafeArea(
             child: Column(children: [
               JphUi.header(context, isDark: isDark, isRTL: true, title: 'استمارات ${widget.projectName}'),
-              if (_error != null)
-                Expanded(child: Center(child: Text(_error!, textAlign: TextAlign.center)))
-              else if (_loading)
-                const Expanded(child: Center(child: CircularProgressIndicator()))
-              else
-                Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: _load,
-                    child: ListView(padding: const EdgeInsets.all(12), children: [
-                      SegmentedButton<bool>(
-                        segments: const [ButtonSegment(value: false, label: Text('النشطة')), ButtonSegment(value: true, label: Text('المؤرشفة'))],
-                        selected: {_archived},
-                        onSelectionChanged: (s) => setState(() => _archived = s.first),
-                      ),
-                      section('booking', 'استمارة حجز'),
-                      section('contract', 'استمارة تعاقد'),
-                    ]),
-                  ),
+              Expanded(
+                child: SwipeTabs(
+                  isDark: isDark,
+                  tabs: const [('القوالب النشطة', Icons.description_rounded), ('المؤرشفة', Icons.archive_rounded)],
+                  pages: [list(false), list(true)],
                 ),
+              ),
             ]),
           ),
         ),

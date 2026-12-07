@@ -13,6 +13,7 @@ import '../widgets/app_background.dart';
 import '../widgets/jph_form_ui.dart';
 import '../widgets/swipe_tabs.dart';
 import 'custody_receipt_pdf.dart';
+import 'form_doc_templates.dart';
 import 'form_delete.dart';
 import '../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
@@ -63,6 +64,7 @@ const clientPropertyTypes = {
 String _iso(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
 Future<void> _print(BuildContext context, Map<String, dynamic> f) async {
+  if (await printClientIntroWithTemplate(context, f) || !context.mounted) return;
   final data = ((f['data'] as Map?) ?? const {}).cast<String, dynamic>();
   await Navigator.push(
     context,

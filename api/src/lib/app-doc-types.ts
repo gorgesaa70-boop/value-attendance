@@ -118,6 +118,168 @@ const slip = (title: string, signatures: boolean) =>
   (signatures ? `<table style="width:100%;border-collapse:collapse;margin-top:30px"><tbody><tr>${['توقيع الموظف', 'الموارد البشرية', 'الحسابات'].map((s) =>
     `<td class="va-signature" style="text-align:center;padding:0 10px"><div style="border-top:0.8px solid #555;margin:0 20px"></div><span style="font-size:10px">${s}</span></td>`).join('')}</tr></tbody></table>` : '');
 
+// ------------------------------------------------------------------ price quote (app/lib/jph/forms/unit_quote_pdf.dart)
+// One A4 page: the logo · «عرض سعر» and the project (or إعادة بيع / إيجار) · the property's badge, an orange rule, the
+// property at a glance, then ONE of three plans — installments (المقدم، الدفعة التانية، المتبقي، خطة التقسيط، القسط
+// الشهري), cash (السعر بالكامل) or a rental (شروط التأجير) — and the footer. Every figure is computed on the phone by
+// UnitQuote from what the person typed in the quote dialog (exactly what the built-in quote prints) and handed over
+// already written («6,739,200 مليون»): the template places them, it never computes or changes one.
+const QUOTE_ORANGE = '#d97706', QUOTE_MUTED = '#6b7280', QUOTE_LINE = '#e5e7eb', QUOTE_SOFT = '#f8fafc', QUOTE_PURPLE = '#7e22ce';
+const qSection = (title: string) =>
+  `<p style="margin:18px 0 8px 0;font-size:12.5px;font-weight:bold;border-right:3px solid ${QUOTE_ORANGE};padding-right:6px">${title}</p>`;
+const qTable = (rows: [string, string, string?, string?][], head?: string) =>
+  `<table style="width:100%;border-collapse:collapse;table-layout:fixed"><tbody>` +
+  (head ? `<tr style="background-color:${QUOTE_SOFT}"><td style="border:1px solid ${QUOTE_LINE};padding:9px 10px;font-size:11px;font-weight:bold">البيان</td>` +
+    `<td style="border:1px solid ${QUOTE_LINE};padding:9px 10px;text-align:left;font-size:10px;color:${QUOTE_MUTED};font-weight:bold">${head}</td></tr>` : '') +
+  rows.map(([k, v, color, cond]) => `<tr${cond ? ` class="va-if" data-if="${cond}"` : ''}><td style="border:1px solid ${QUOTE_LINE};padding:9px 10px;font-size:11px;font-weight:bold">${k}</td>` +
+    `<td style="border:1px solid ${QUOTE_LINE};padding:9px 10px;text-align:left;font-size:12.5px;font-weight:bold${color ? `;color:${color}` : ''}">${v}</td></tr>`).join('') +
+  `</tbody></table>`;
+const qGlance = (label: string, value: string, cond?: string) =>
+  `<td${cond ? ` class="va-if" data-if="${cond}"` : ''} style="text-align:center;vertical-align:top;padding:0 4px">` +
+  `<span style="font-size:9px;color:${QUOTE_MUTED}">${label}</span><br><b style="font-size:13px">${value}</b></td>`;
+const qBox = (label: string, value: string, size = 13) =>
+  `<td style="background-color:#ffffff;border:1px solid #f3e8ff;padding:8px 12px;vertical-align:top"><span style="font-size:9px;color:${QUOTE_PURPLE}">${label}</span><br>` +
+  `<b style="font-size:${size}px;color:${QUOTE_PURPLE}">${value}</b></td>`;
+const QUOTE_HTML =
+  `<table style="width:100%;border-collapse:collapse"><tbody><tr>` +
+  `<td style="width:140px;vertical-align:middle"><img class="va-field-img" data-field="company_logo" alt="لوجو الشركة" style="height:40px;object-fit:contain" src="${PH}"><br>` +
+  `<b style="font-size:11px">${f('company_name', 'اسم الشركة')}</b></td>` +
+  `<td style="text-align:center;vertical-align:middle"><b style="font-size:18px">عرض سعر</b><br><b class="va-if" data-if="quote_subtitle" style="font-size:11.5px;color:${QUOTE_ORANGE}">${f('quote_subtitle', 'المشروع / إعادة بيع / إيجار')}</b></td>` +
+  `<td style="width:140px;text-align:left;vertical-align:middle"><span style="display:inline-block;background-color:#fef3c7;border:1px solid #fcd34d;border-radius:12px;padding:5px 12px;font-size:9.5px;font-weight:bold;color:#b45309">${f('unit_name', 'الوحدة / العقار')}</span></td>` +
+  `</tr></tbody></table>` +
+  `<div style="height:2.5px;background-color:${QUOTE_ORANGE};margin:10px 0 16px 0"></div>` +
+  `<table style="width:100%;border-collapse:collapse;background-color:${QUOTE_SOFT};border:1px solid ${QUOTE_LINE}"><tbody><tr>` +
+  qGlance(f('unit_label', 'بيان الوحدة / العقار'), f('unit_name', 'الوحدة / العقار')) +
+  qGlance('إجمالي المساحة', f('area', 'المساحة'), 'area') + qGlance('التشطيب', f('finishing', 'التشطيب'), 'finishing') +
+  qGlance('سعر المتر', `<span style="color:#b45309">${f('meter_price', 'سعر المتر')}</span>`, 'meter_price') +
+  qGlance(f('price_label', 'عنوان السعر'), `<span style="color:#b45309">${f('price', 'السعر')}</span>`) +
+  `</tr></tbody></table>` +
+  `<p class="va-if" data-if="address" style="margin:6px 0 0 0;font-size:10px;color:${QUOTE_MUTED}">العنوان: ${f('address', 'العنوان')}</p>` +
+  // a rental
+  `<div class="va-if" data-if="plan_rental">` + qSection('شروط التأجير') + qTable([
+    ['إيجار شهري', f('monthly_rent', 'الإيجار الشهري')],
+    [f('rent_every_label', 'الدفع كل …'), f('rent_payment', 'قيمة الدفعة')],
+    [f('insurance_label', 'التأمين (… شهور)'), f('insurance', 'التأمين'), undefined, 'insurance'],
+    ['أول دفعة عند التعاقد', f('first_payment', 'أول دفعة'), '#dc2626'],
+    ['مدة العقد', f('contract_years', 'مدة العقد')],
+    ['إجمالي إيجار السنة', f('yearly_rent', 'إيجار السنة'), '#16a34a'],
+  ], 'القيمة') + `</div>` +
+  // cash
+  `<div class="va-if" data-if="plan_cash">` + qSection('طريقة السداد') +
+  qTable([['كاش — السعر بالكامل', f('cash_total', 'السعر بالكامل'), '#16a34a']], 'القيمة المدفوعة') + `</div>` +
+  // installments
+  `<div class="va-if" data-if="plan_installments">` + qSection('تفاصيل الدفعات والمقدم') + qTable([
+    [f('down_label', 'المقدم (…%)'), f('down', 'المقدم')],
+    [f('second_label', 'بعد … شهور (…%)'), f('second', 'الدفعة التانية'), undefined, 'second'],
+    ['المبلغ المتبقي', f('remaining', 'المبلغ المتبقي'), '#dc2626'],
+  ], 'القيمة المدفوعة') +
+  `<div style="background-color:#faf5ff;border:1px solid #e9d5ff;padding:12px;margin-top:16px">` +
+  `<p style="margin:0 0 8px 0;font-size:12px;font-weight:bold;color:${QUOTE_PURPLE}">${f('plan_title', 'خطة التقسيط (على … - عدد … قسط)')}</p>` +
+  `<table style="width:100%;border-collapse:separate;border-spacing:8px 0"><tbody><tr>${qBox('مدة التقسيط', f('plan_years', 'مدة التقسيط'))}${qBox('عدد الدفعات', f('plan_count', 'عدد الدفعات'))}</tr></tbody></table>` +
+  `<table style="width:100%;border-collapse:separate;border-spacing:8px 8px"><tbody><tr>${qBox(f('installment_label', 'القسط كل …'), f('installment', 'قيمة القسط'), 17)}</tr></tbody></table></div>` +
+  qSection('القسط الشهري') + qTable([['كل شهر', f('monthly', 'القسط الشهري'), '#16a34a']]) + `</div>` +
+  `<table style="width:100%;border-collapse:collapse;margin-top:40px;border-top:0.8px solid ${QUOTE_LINE}"><tbody><tr>` +
+  `<td style="padding-top:6px;font-size:8.5px;color:${QUOTE_MUTED}">عرض سعر ${f('unit_name', 'الوحدة / العقار')}</td>` +
+  `<td style="padding-top:6px;font-size:8.5px;color:${QUOTE_MUTED};text-align:left">صفحة 1 من 1</td></tr></tbody></table>`;
+const Q = (group: string, key: string, labelAr: string, description: string, format: FieldFormat = 'text') =>
+  D(group, key, labelAr, format, 'نافذة عرض السعر (UnitQuote)', description);
+
+// ------------------------------------------------------------------ custody receipts / client introduction
+// app/lib/jph/forms/custody_receipt_pdf.dart prints these on the approved original itself (an image of the Word file,
+// assets/forms/<form>/v1/template.png) with the entered data on its dotted lines. Their default layout here is the
+// approved original's own text, taken word for word from assets/forms/<form>/v1/original.docx (word/document.xml) —
+// not retyped from the image; the dotted lines are the fields. A tick box is a field holding ☑ or ☐, decided on the
+// phone from the saved receipt (the same choice the built-in ticks).
+const tick = (k: string, label: string) => `${f(k, '☐')} ${label}`;
+const line = (label: string, v: string) => `<p style="margin:2px 0">- ${label}: ${v}</p>`;
+const list = (items: string[]) => items.map((x, i) => `<p style="margin:2px 0">${i + 1}. ${x}</p>`).join('');
+const sec = (t: string) => `<p style="margin:10px 0 4px 0;font-weight:bold">${t}</p>`;
+const custodyHtml = (laptop: boolean) => {
+  const dev = laptop ? 'الكمبيوتر المحمول' : 'الهاتف المحمول';
+  const devShort = laptop ? 'الكمبيوتر محمول' : 'الهاتف';
+  return `<p style="text-align:center;font-size:15px;font-weight:bold;margin:0 0 10px 0">استمارة تسليم واستلام عهدة ${laptop ? 'كمبيوتر محمول' : 'هاتف محمول'}</p>` +
+  sec('أولًا: بيانات الموظف') +
+  line('اسم الموظف', f('employee_name', 'اسم الموظف')) +
+  `<p style="margin:2px 0">- الرقم الوظيفي: ${f('employee_code', 'الرقم الوظيفي')} &nbsp;&nbsp;&nbsp; - المسمى الوظيفي: ${f('job_title', 'المسمى الوظيفي')}</p>` +
+  line('القسم / الإدارة', f('department', 'القسم / الإدارة')) + line('المدير المباشر', f('direct_manager', 'المدير المباشر')) +
+  line('تاريخ استلام العهدة', f('receipt_date', 'تاريخ الاستلام')) +
+  sec(laptop ? 'ثانيًا: بيانات كمبيوتر محمول' : 'ثانيًا: بيانات الهاتف المحمول') +
+  (laptop
+    ? `<p style="margin:2px 0">- نوع / الماركة: ${f('brand', 'الماركة')} &nbsp;&nbsp;&nbsp; - سريل الجهاز / SN: ${f('serial_no', 'السريل')}</p>`
+    : `<p style="margin:2px 0">- نوع / الماركة: ${f('brand', 'الماركة')} &nbsp;&nbsp;&nbsp; - رقم الجهاز / IMEI: ${f('imei', 'IMEI')}</p>` + line('رقم الخط', f('line_number', 'رقم الخط'))) +
+  `<p style="margin:2px 0">- حالة الجهاز عند التسليم: ${tick('cond_new', 'جديد')} ${tick('cond_used_good', 'مستعمل بحالة جيدة')} ${tick('cond_other', 'أخرى')}: ${f('condition_other', 'أخرى')}</p>` +
+  `<p style="margin:2px 0">- الملحقات المسلمة:</p>` +
+  `<p style="margin:2px 0 2px 0;padding-right:14px">- ${tick('acc_charger', 'الشاحن')} &nbsp;&nbsp;&nbsp; - ${tick('acc_cable', 'كابل الشحن')}</p>` +
+  (laptop ? '' : `<p style="margin:2px 0;padding-right:14px">- ${tick('acc_case', 'جراب')} &nbsp;&nbsp;&nbsp; - ${tick('acc_headset', 'سماعة')}</p>`) +
+  `<p style="margin:2px 0;padding-right:14px">- ${tick('acc_other', 'أخرى')}: ${f('accessories_other', 'ملحقات أخرى')}</p>` +
+  sec('ثالثًا: الغرض من التسليم') +
+  `<p style="margin:2px 0">تم تسليم ${laptop ? 'كمبيوتر محمول' : 'الهاتف المحمول'} للموظف لاستخدامه في أغراض العمل والمهام الوظيفية، بما يساعده على أداء مهامه والتواصل مع العملاء والزملاء والجهات المتعلقة بالعمل، وفقًا لطبيعة وظيفته وسياسات الشركة.</p>` +
+  sec('رابعًا: التزامات الموظف') + `<p style="margin:2px 0">يلتزم الموظف بما يلي:</p>` +
+  list([`المحافظة على ${dev} والعناية به واستخدامه بطريقة سليمة.`,
+    `استخدام ${laptop ? 'الكمبيوتر المحمول' : 'الهاتف'} في إطار أغراض العمل المصرح بها.`,
+    `عدم تسليم ${devShort} أو السماح باستخدامه من قِبل أي شخص آخر دون موافقة الشركة.`,
+    'المحافظة على بيانات ومعلومات الشركة الموجودة على الجهاز وعدم مشاركتها مع أي جهة غير مصرح لها.',
+    'عدم تحميل أو تثبيت برامج أو تطبيقات قد تعرض الجهاز أو بيانات الشركة للخطر، وفقًا لسياسات الشركة.',
+    `إبلاغ المسؤول المختص فورًا في حالة فقد ${devShort} أو سرقته أو تعرضه للتلف أو العطل.`,
+    'عدم إجراء أي تعديل جوهري على الجهاز أو أنظمة الحماية الخاصة به دون موافقة الشركة.',
+    `رد ${laptop ? 'الكمبيوتر المحمول' : 'الهاتف'} وجميع ملحقاته عند طلب الشركة أو عند انتهاء علاقة العمل، وفقًا لإجراءات التسليم والاستلام المعمول بها.`]) +
+  sec('خامسًا: الأحكام العامة') +
+  list([`تظل ملكية ${dev} وجميع ملحقاته للشركة، ولا تنتقل ملكيتها إلى الموظف.`,
+    'يقر الموظف بأنه استلم العهدة الموضحة أعلاه بالحالة المبينة في الاستمارة.',
+    'يلتزم الموظف بالمحافظة على سرية أي بيانات أو معلومات تخص الشركة تكون موجودة على الجهاز.',
+    'يعتبر هذا العقد بمثابة إقرار باستلام عهدة شخصية ، ويعمل به من تاريخ التوقيع .']) +
+  sec('سادسًا: الإقرار والتوقيعات') +
+  `<p style="margin:2px 0">أقر أنا الموقع أدناه بأنني استلمت العهدة الموضحة في هذه الاستمارة، وأتعهد بالمحافظة عليها واستخدامها وفقًا لسياسات الشركة، وردها عند طلبها أو عند انتهاء علاقة العمل.</p>` +
+  `<p style="margin:6px 0 2px 0">اسم الموظف: ${f('sign_employee_name', 'اسم الموظف (التوقيع)')}</p>` +
+  `<p class="va-signature" style="margin:2px 0">توقيع الموظف: ....................................................</p>` +
+  `<p style="margin:2px 0">التاريخ: ${f('sign_date', 'تاريخ التوقيع')}</p>` +
+  `<p style="margin:8px 0 2px 0">مسؤول العهدة / IT: ${f('custodian_name', 'مسؤول العهدة')}</p>` +
+  `<p class="va-signature" style="margin:2px 0">التوقيع: ...........................................................</p>` +
+  `<p style="margin:8px 0 2px 0">HR: ${f('hr_name', 'HR')}</p>` +
+  `<p class="va-signature" style="margin:2px 0">التوقيع: ...........................................................</p>`;
+};
+const C = (group: string, key: string, labelAr: string, description: string, format: FieldFormat = 'text') =>
+  D(group, key, labelAr, format, 'الاستمارة المحفوظة', description);
+const TICK = (group: string, key: string, labelAr: string) => C(group, key, labelAr, `☑ لو متعلم عليها في الاستمارة، وإلا ☐`);
+const custodyFields = (laptop: boolean) => [
+  C('employee', 'employee_name', 'اسم الموظف', 'الموظف اللي استلم العهدة'),
+  C('employee', 'employee_code', 'الرقم الوظيفي', 'الرقم الوظيفي'),
+  C('employee', 'job_title', 'المسمى الوظيفي', 'المسمى الوظيفي'),
+  C('employee', 'department', 'القسم / الإدارة', 'القسم / الإدارة'),
+  C('employee', 'direct_manager', 'المدير المباشر', 'المدير المباشر'),
+  C('employee', 'receipt_date', 'تاريخ استلام العهدة', 'تاريخ الاستلام', 'date'),
+  C('device', 'brand', 'نوع / الماركة', 'نوع الجهاز / الماركة'),
+  ...(laptop ? [C('device', 'serial_no', 'سريل الجهاز / SN', 'سريل الجهاز')]
+    : [C('device', 'imei', 'رقم الجهاز / IMEI', 'IMEI'), C('device', 'line_number', 'رقم الخط', 'رقم الخط')]),
+  TICK('device', 'cond_new', 'حالة الجهاز: جديد'), TICK('device', 'cond_used_good', 'حالة الجهاز: مستعمل بحالة جيدة'),
+  TICK('device', 'cond_other', 'حالة الجهاز: أخرى'), C('device', 'condition_other', 'حالة أخرى', 'وصف الحالة لو «أخرى»'),
+  TICK('device', 'acc_charger', 'الشاحن'), TICK('device', 'acc_cable', 'كابل الشحن'),
+  ...(laptop ? [] : [TICK('device', 'acc_case', 'جراب'), TICK('device', 'acc_headset', 'سماعة')]),
+  TICK('device', 'acc_other', 'ملحقات أخرى'), C('device', 'accessories_other', 'ملحقات أخرى', 'الملحقات الأخرى لو موجودة'),
+  C('signatures', 'sign_employee_name', 'اسم الموظف (الإقرار)', 'الاسم في خانة الإقرار'),
+  C('signatures', 'sign_date', 'تاريخ التوقيع', 'تاريخ التوقيع', 'date'),
+  C('signatures', 'custodian_name', 'مسؤول العهدة / IT', 'مسؤول العهدة'),
+  C('signatures', 'hr_name', 'HR', 'الموارد البشرية'),
+];
+const CUSTODY_GROUPS = [{ key: 'employee', nameAr: 'بيانات الموظف' }, { key: 'device', nameAr: 'بيانات الجهاز' }, { key: 'signatures', nameAr: 'الإقرار والتوقيعات' }];
+const CUSTODY_SAMPLE = { employee_name: 'أحمد عبد الله', employee_code: '1024', job_title: 'مسؤول مبيعات', department: 'المبيعات', direct_manager: 'سامي حسن',
+  receipt_date: '2026-12-01', brand: 'Samsung A55', cond_new: '☑', cond_used_good: '☐', cond_other: '☐', acc_charger: '☑', acc_cable: '☑', acc_other: '☐',
+  sign_employee_name: 'أحمد عبد الله', sign_date: '2026-12-01', custodian_name: 'منى علي', hr_name: 'هبة محمود' };
+// assets/forms/client_intro/v1/original.docx, word for word (the date and phone samples «00\00\0000» / «00000000000» are the fields;
+// the original's repeated «☐سكني» box is kept as it is printed — an empty box, the tick goes on the first one)
+const CLIENT_INTRO_HTML =
+  `<p style="margin:0 0 10px 0">التاريخ: ${f('date', 'التاريخ')} &nbsp;&nbsp;&nbsp;&nbsp; اسم مسؤول المبيعات: ${f('sales_name', 'مسؤول المبيعات')}</p>` +
+  `<p style="margin:10px 0 4px 0;font-weight:bold;text-decoration:underline">بيانات العميل :</p>` +
+  `<p style="margin:2px 0;padding-right:36px">اسم العميل : ${f('client_name', 'اسم العميل')}</p>` +
+  `<p style="margin:2px 0;padding-right:36px">رقم الهاتف : ${f('phone', 'رقم الهاتف')}</p>` +
+  `<p style="margin:2px 0;padding-right:36px">رقم الواتساب : ${f('whatsapp', 'رقم الواتساب')}</p>` +
+  `<p style="margin:2px 0;padding-right:36px">الوظيفة \\ مجال العمل: ${f('job', 'الوظيفة')}</p>` +
+  `<p style="margin:2px 0;padding-right:36px">محل الإقامة : ${f('residence', 'محل الإقامة')}</p>` +
+  `<p style="margin:10px 0 4px 0;font-weight:bold;text-decoration:underline">ما نوع العقار الذي تبحث عنه والغرض منه ؟</p>` +
+  `<p style="margin:2px 0;padding-right:36px">${tick('pt_residential', 'سكني')} &nbsp; ${tick('pt_commercial', 'تجاري')} &nbsp; ☐سكني</p>` +
+  `<p style="margin:2px 0;padding-right:36px">${tick('pt_administrative', 'إداري')} &nbsp; ${tick('pt_medical', 'طبي')} &nbsp; ${tick('pt_operational', 'تشغيل')}</p>` +
+  `<p style="margin:2px 0;padding-right:36px">${tick('pt_other', 'أخري')}: ${f('property_other', 'نوع آخر')}</p>`;
+
 export const APP_DOC_TYPES: AppDocType[] = [
   {
     key: 'voucher_expense', nameAr: 'إيصال صرف نقدية (مصروف)', nameEn: 'Cash payment voucher (expense)',
@@ -190,6 +352,54 @@ export const APP_DOC_TYPES: AppDocType[] = [
     page: PAGE(),
   },
   {
+    key: 'unit_quote', nameAr: 'عرض سعر وحدة / عقار (مشروع · إعادة بيع · إيجار)', nameEn: 'Unit / listing price quote',
+    categoryAr: 'المبيعات', categoryEn: 'Sales',
+    printedFrom: 'المشاريع الحصرية ← الوحدات ← عرض سعر · الوساطة ← العقار ← عرض سعر', printPerm: null,
+    groups: [{ key: 'company', nameAr: 'الشركة' }, { key: 'property', nameAr: 'الوحدة / العقار' }, { key: 'plan', nameAr: 'نوع العرض' },
+      { key: 'installments', nameAr: 'التقسيط' }, { key: 'cash', nameAr: 'الكاش' }, { key: 'rental', nameAr: 'الإيجار' }],
+    fields: [...COMPANY,
+      Q('property', 'quote_subtitle', 'تحت العنوان', 'اسم المشروع، أو «إعادة بيع» / «إيجار»'),
+      Q('property', 'unit_name', 'الوحدة / العقار', 'اسم الوحدة (النوع والدور والرقم) أو عنوان العقار'),
+      Q('property', 'unit_label', 'عنوان خانة الوحدة', '«بيان الوحدة» أو «بيان العقار»'),
+      Q('property', 'area', 'إجمالي المساحة', 'المساحة بالمتر (لو موجودة)'),
+      Q('property', 'finishing', 'التشطيب', 'التشطيب (عقار إعادة بيع / إيجار — لو موجود)'),
+      Q('property', 'meter_price', 'سعر المتر', 'سعر المتر مكتوب بالفواصل والكلمة (مش في الإيجار)'),
+      Q('property', 'price_label', 'عنوان السعر', '«إجمالي سعر الوحدة» / «السعر» / «إيجار شهري»'),
+      Q('property', 'price', 'السعر', 'السعر الإجمالي (أو الإيجار الشهري) مكتوب بالفواصل والكلمة'),
+      Q('property', 'address', 'العنوان', 'عنوان العقار (إعادة بيع / إيجار — لو موجود)'),
+      Q('plan', 'plan_installments', 'عرض تقسيط', 'فيه قيمة لما العرض تقسيط — الأجزاء الخاصة بالتقسيط بتظهر بيه'),
+      Q('plan', 'plan_cash', 'عرض كاش', 'فيه قيمة لما العرض كاش'),
+      Q('plan', 'plan_rental', 'عرض إيجار', 'فيه قيمة لما العرض إيجار'),
+      Q('installments', 'down_label', 'عنوان المقدم', '«المقدم (10%)»'),
+      Q('installments', 'down', 'المقدم', 'قيمة المقدم'),
+      Q('installments', 'second_label', 'عنوان الدفعة التانية', '«بعد 3 شهور (10%)»'),
+      Q('installments', 'second', 'الدفعة التانية', 'قيمة الدفعة التانية (لو موجودة)'),
+      Q('installments', 'remaining', 'المبلغ المتبقي', 'الباقي بعد المقدم والدفعة التانية'),
+      Q('installments', 'plan_title', 'عنوان خطة التقسيط', '«خطة التقسيط (على 3 سنوات - عدد 12 قسط)»'),
+      Q('installments', 'plan_years', 'مدة التقسيط', 'مدة التقسيط بالسنين'),
+      Q('installments', 'plan_count', 'عدد الدفعات', 'عدد الأقساط'),
+      Q('installments', 'installment_label', 'عنوان القسط', '«القسط كل 3 شهور (قسط ربع سنوي)»'),
+      Q('installments', 'installment', 'قيمة القسط', 'قيمة القسط الواحد'),
+      Q('installments', 'monthly', 'القسط الشهري', 'القسط مقسوم على الشهور'),
+      Q('cash', 'cash_total', 'السعر بالكامل', 'السعر كله مرة واحدة'),
+      Q('rental', 'monthly_rent', 'الإيجار الشهري', 'الإيجار الشهري'),
+      Q('rental', 'rent_every_label', 'عنوان الدفعة', '«الدفع كل 3 شهور»'),
+      Q('rental', 'rent_payment', 'قيمة الدفعة', 'الإيجار × عدد شهور الدفعة'),
+      Q('rental', 'insurance_label', 'عنوان التأمين', '«التأمين (شهرين)»'),
+      Q('rental', 'insurance', 'التأمين', 'التأمين (لو موجود)'),
+      Q('rental', 'first_payment', 'أول دفعة عند التعاقد', 'أول دفعة + التأمين'),
+      Q('rental', 'contract_years', 'مدة العقد', 'مدة العقد'),
+      Q('rental', 'yearly_rent', 'إجمالي إيجار السنة', 'الإيجار الشهري × 12')],
+    derived: {},
+    sample: { company_name: SAMPLE_COMPANY.company_name, quote_subtitle: 'مشروع النخيل', unit_name: 'شقة دور 3 A12', unit_label: 'بيان الوحدة',
+      area: '120 متر', meter_price: '45,000 ألف', price_label: 'إجمالي سعر الوحدة', price: '5,400,000 مليون', plan_installments: '1',
+      down_label: 'المقدم (10%)', down: '540,000 ألف', second_label: 'بعد 3 شهور (10%)', second: '540,000 ألف', remaining: '4,320,000 مليون',
+      plan_title: 'خطة التقسيط (على 3 سنوات - عدد 12 قسط)', plan_years: '3 سنوات', plan_count: '12 قسط',
+      installment_label: 'القسط كل 3 شهور (قسط ربع سنوي)', installment: '360,000 ألف', monthly: '120,000 ألف' },
+    html: QUOTE_HTML,
+    page: { ...PAGE(12, 13), fontSize: 11 },
+  },
+  {
     key: 'payslip', nameAr: 'بيان راتب', nameEn: 'Salary statement (payslip)',
     categoryAr: 'الموارد البشرية والرواتب', categoryEn: 'HR & payroll',
     printedFrom: 'تقرير الحضور الشهري ← طباعة بيان الراتب', printPerm: 'employee.salary_read',
@@ -209,6 +419,40 @@ export const APP_DOC_TYPES: AppDocType[] = [
       slip('بيان راتب — نسخة الموظف', false),
     page: PAGE(8, 8),
   },
+  {
+    key: 'custody_mobile', nameAr: 'استمارة تسليم واستلام عهدة هاتف محمول', nameEn: 'Mobile phone custody receipt',
+    categoryAr: 'الموارد البشرية', categoryEn: 'HR',
+    printedFrom: 'الاستمارات ← عهدة موبايل ← طباعة', printPerm: null,
+    groups: CUSTODY_GROUPS, fields: custodyFields(false), derived: {},
+    sample: { ...CUSTODY_SAMPLE, imei: '356789012345678', line_number: '01000000000', acc_case: '☐', acc_headset: '☐' },
+    html: custodyHtml(false), page: { ...PAGE(14, 16), fontSize: 10.5, lineHeight: 1.45 },
+  },
+  {
+    key: 'custody_laptop', nameAr: 'استمارة تسليم واستلام عهدة كمبيوتر محمول', nameEn: 'Laptop custody receipt',
+    categoryAr: 'الموارد البشرية', categoryEn: 'HR',
+    printedFrom: 'الاستمارات ← عهدة كمبيوتر محمول ← طباعة', printPerm: null,
+    groups: CUSTODY_GROUPS, fields: custodyFields(true), derived: {},
+    sample: { ...CUSTODY_SAMPLE, brand: 'Dell Latitude 5440', serial_no: 'SN-4F2K9' },
+    html: custodyHtml(true), page: { ...PAGE(14, 16), fontSize: 10.5, lineHeight: 1.45 },
+  },
+  {
+    key: 'client_intro', nameAr: 'استمارة بيانات وتعارف العميل', nameEn: 'Client introduction form',
+    categoryAr: 'المبيعات', categoryEn: 'Sales',
+    printedFrom: 'الاستمارات ← استمارة تعارف ← طباعة', printPerm: null,
+    groups: [{ key: 'form', nameAr: 'الاستمارة' }, { key: 'client', nameAr: 'بيانات العميل' }, { key: 'property', nameAr: 'نوع العقار' }],
+    fields: [
+      C('form', 'date', 'التاريخ', 'تاريخ الاستمارة', 'date'), C('form', 'sales_name', 'اسم مسؤول المبيعات', 'مسؤول المبيعات'),
+      C('client', 'client_name', 'اسم العميل', 'اسم العميل'), C('client', 'phone', 'رقم الهاتف', 'رقم الهاتف'),
+      C('client', 'whatsapp', 'رقم الواتساب', 'رقم الواتساب'), C('client', 'job', 'الوظيفة \\ مجال العمل', 'الوظيفة'),
+      C('client', 'residence', 'محل الإقامة', 'محل الإقامة'),
+      TICK('property', 'pt_residential', 'سكني'), TICK('property', 'pt_commercial', 'تجاري'), TICK('property', 'pt_administrative', 'إداري'),
+      TICK('property', 'pt_medical', 'طبي'), TICK('property', 'pt_operational', 'تشغيل'), TICK('property', 'pt_other', 'أخرى'),
+      C('property', 'property_other', 'نوع آخر', 'النوع لو «أخرى»')],
+    derived: {},
+    sample: { date: '2026-12-01', sales_name: 'محمود السيد', client_name: 'خالد إبراهيم', phone: '01000000000', whatsapp: '01000000000', job: 'مهندس',
+      residence: 'التجمع الخامس', pt_residential: '☑', pt_commercial: '☐', pt_administrative: '☐', pt_medical: '☐', pt_operational: '☐', pt_other: '☐' },
+    html: CLIENT_INTRO_HTML, page: { ...PAGE(18, 18), fontSize: 14, lineHeight: 1.7 },
+  },
 ];
 
 export const APP_DOC_BY_KEY = new Map(APP_DOC_TYPES.map((t) => [t.key, t]));
@@ -219,12 +463,6 @@ export const APP_DOC_BY_KEY = new Map(APP_DOC_TYPES.map((t) => [t.key, t]));
 export const NOT_IN_LIBRARY: { nameAr: string; nameEn: string; categoryAr: string; printedFrom: string; reasonAr: string }[] = [
   { nameAr: 'استمارة حجز / استمارة تعاقد', nameEn: 'Booking / contract form', categoryAr: 'المشاريع', printedFrom: 'الوحدات الحصرية',
     reasonAr: 'لها قوالب لكل مشروع في «استمارات مشاريع» (والطباعة القديمة للحجز باقية زي ما هي).' },
-  { nameAr: 'استمارة استلام عهدة', nameEn: 'Custody receipt', categoryAr: 'الموارد البشرية', printedFrom: 'الاستمارات ← استلام عهدة',
-    reasonAr: 'بتتطبع على الأصل المعتمد نفسه (صورة من ملف الوورد الأصلي) وكل إيصال فاكر نسخة القالب بتاعه؛ تحويلها لقالب قابل للتعديل محتاج النص المعتمد مكتوب — مش هيتكتب من الصورة عشان مايتغيرش حرف.' },
-  { nameAr: 'استمارة تعارف عميل', nameEn: 'Client introduction form', categoryAr: 'المبيعات', printedFrom: 'الاستمارات ← استمارة تعارف',
-    reasonAr: 'بتتطبع على الأصل المعتمد نفسه (صورة) — نفس السبب.' },
-  { nameAr: 'عرض سعر وحدة / عقار (إعادة بيع / إيجار)', nameEn: 'Unit / listing price quote', categoryAr: 'المبيعات', printedFrom: 'المشاريع الحصرية / الوساطة',
-    reasonAr: 'أرقامه بتتحسب وتتعدل قبل الطباعة مباشرة (مقدم، دفعات، أقساط، إيجار وتأمين) — لسه ماتحولش لحقول.' },
   { nameAr: 'عرض سعر لعميل', nameEn: 'Lead price quote', categoryAr: 'المبيعات', printedFrom: 'العميل المحتمل ← عرض سعر',
     reasonAr: 'جدول أقساط بيتحسب على الموبايل — لسه ماتحولش لحقول.' },
   { nameAr: 'التقرير السنوي (تقفيل السنة)', nameEn: 'Year closing report', categoryAr: 'الحسابات', printedFrom: 'الحسابات ← تقفيل السنة',

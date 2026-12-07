@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 
 import '../services/app_controller.dart';
 import '../widgets/app_background.dart';
+import '../pages/doc_templates/doc_print.dart';
 import '../widgets/doc_logos.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/glass_ui.dart';
@@ -83,6 +84,35 @@ class UnitQuote {
   num get insurance => total * insuranceMonths;
   num get firstRentPayment => rentPayment + insurance;
   num get yearlyRent => total * 12;
+
+  /// What the built-in quote prints, for its template (قوالب مستندات التطبيق → unit_quote): every figure computed here
+  /// and written exactly as the built-in PDF writes it («6,739,200 مليون»). Only the chosen plan's values are sent; the
+  /// template shows its other parts only when their value exists. [company] / [logo]: the header's name and logo.
+  Map<String, dynamic> templateValues({required String company, String? logo}) {
+    String a(num v) => '${quoteGroup(v)} ${quoteUnitWord(v)}';
+    final sub = rental ? 'إيجار' : resale ? 'إعادة بيع' : project;
+    return {
+      'company_name': company, 'company_logo': logo, 'quote_subtitle': sub, 'unit_name': unitName,
+      'unit_label': kind == 'unit' ? 'بيان الوحدة' : 'بيان العقار',
+      'area': area > 0 ? '${_num(area)} متر' : '', 'finishing': finishing,
+      'meter_price': !rental && meterPrice > 0 ? a(meterPrice) : '',
+      'price_label': rental ? 'إيجار شهري' : kind == 'unit' ? 'إجمالي سعر الوحدة' : 'السعر', 'price': a(total),
+      'address': address,
+      if (rental) ...{
+        'plan_rental': '1', 'monthly_rent': a(total), 'rent_every_label': 'الدفع ${_everyAr(rentEveryMonths)}', 'rent_payment': a(rentPayment),
+        'insurance_label': insuranceMonths > 0 ? 'التأمين (${_monthsAr(insuranceMonths)})' : '', 'insurance': insuranceMonths > 0 ? a(insurance) : '',
+        'first_payment': a(firstRentPayment), 'contract_years': _yearsAr(contractYears), 'yearly_rent': a(yearlyRent),
+      } else if (cash) ...{
+        'plan_cash': '1', 'cash_total': a(total),
+      } else ...{
+        'plan_installments': '1', 'down_label': 'المقدم (${_pct(downPct)})', 'down': a(down),
+        'second_label': secondPct > 0 ? 'بعد $secondMonths شهور (${_pct(secondPct)})' : '', 'second': secondPct > 0 ? a(second) : '',
+        'remaining': a(remaining), 'plan_title': 'خطة التقسيط (على ${_yearsAr(years)} - عدد $count قسط)', 'plan_years': _yearsAr(years),
+        'plan_count': '$count قسط', 'installment_label': 'القسط ${_everyAr(everyMonths)}${everyMonths == 3 ? ' (قسط ربع سنوي)' : ''}',
+        'installment': a(installment), 'monthly': a(monthly),
+      },
+    };
+  }
 
   /// the figures make a printable quote
   bool get valid => total > 0 && (rental ? rentEveryMonths > 0 && insuranceMonths >= 0 : cash || (count > 0 && remaining >= 0));
@@ -434,6 +464,21 @@ Future<void> _editAndPrint(BuildContext context, bool isDark, UnitQuote q) async
   );
   if (ok != true || !context.mounted) return;
   apply();
+  // its published template (قوالب مستندات التطبيق → عرض سعر), else the built-in quote exactly as before
+  if (docTemplatesPrintHere) {
+    var done = false;
+    try {
+      Uint8List? logoBytes = await DocLogos.company();
+      if (logoBytes == null && q.developerId != null) logoBytes = await DocLogos.developer(q.developerId!, at: q.developerLogoAt);
+      final company = await DocLogos.companyName();
+      if (!context.mounted) return;
+      done = await printWithTemplate(context, 'unit_quote', sourceKey: 'unit_quote:${q.kind}:${q.project}:${q.unitName}'.characters.take(200).toString(),
+          title: 'عرض سعر ${q.unitName}', values: q.templateValues(company: company, logo: imageDataUrl(logoBytes)));
+    } catch (_) {
+      done = false; // the built-in quote
+    }
+    if (done || !context.mounted) return;
+  }
   await Navigator.of(context).push(MaterialPageRoute(builder: (_) => UnitQuotePage(quote: q)));
 }
 
