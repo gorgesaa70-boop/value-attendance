@@ -4,6 +4,7 @@ import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import 'leads_api.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// توزيع الليدز اللي بتيجي لوحدها (فاليو عقار، فورم Meta، فورم الحملة): who gets them and how.
 ///   one    → سيلز واحد ثابت
@@ -87,10 +88,7 @@ Future<bool> editRoute(BuildContext context, bool isDark, String title, List<Map
         pill('${tr('متصل دلوقتي')}: $onlineCount', Ar.green),
       ]),
       if (people.length > 8)
-        TextField(
-          decoration: InputDecoration(hintText: tr('بحث بالاسم'), prefixIcon: const Icon(Icons.search_rounded), isDense: true, border: const OutlineInputBorder()),
-          onChanged: (v) => set(() => q = v.trim()),
-        ),
+        AppSearchField(isDark: isDark, hint: 'بحث بالاسم', onChanged: (v) => set(() => q = v.trim())),
       if (people.isEmpty) Text(tr('مفيش سيلز تقدر توزّع عليهم'), style: TextStyle(color: JphUi.sub(isDark))),
       for (final p in shown)
         CheckboxListTile(

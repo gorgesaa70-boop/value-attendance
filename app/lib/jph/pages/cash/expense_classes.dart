@@ -8,6 +8,7 @@ import '../../services/api_service.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../widgets/side_sheet.dart';
+import '../../widgets/app_search_field.dart';
 
 /// مجموعات وتصنيفات المصروفات — classification only (server: /cash/expense-classes, proposed migration 086).
 /// A group (تشغيل المكتب، تسويق…) offers categories (قهوة، كهربا، صيانة…); one category can sit in many groups.
@@ -68,7 +69,7 @@ Future<String?> pickFromList(BuildContext context, bool isDark, String title, Li
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text(title, textAlign: TextAlign.center, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
             const SizedBox(height: 12),
-            JphUi.input(isDark: isDark, label: 'بحث', controller: q, icon: Icons.search_rounded, big: false, onChanged: (_) => setS(() {})),
+            AppSearchField(isDark: isDark, hint: 'بحث', controller: q, onChanged: (_) => setS(() {})),
             const SizedBox(height: 8),
             Flexible(
               child: ListView(shrinkWrap: true, children: [
@@ -382,7 +383,7 @@ class _ExpenseClassesViewState extends State<ExpenseClassesView> {
       if (_tab == 2)
         _ReportView(isDark: isDark, range: _range)
       else ...[
-        JphUi.input(isDark: isDark, label: 'بحث', controller: _q, icon: Icons.search_rounded, big: false, onSubmitted: (_) => _load()),
+        AppSearchField(isDark: isDark, hint: 'بحث', controller: _q, onSubmitted: (_) => _load()),
         const SizedBox(height: 10),
         Wrap(spacing: 6, children: [
           for (final (k, l) in const [('active', 'نشط'), ('archived', 'مؤرشف'), ('all', 'الكل')])

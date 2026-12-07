@@ -9,6 +9,7 @@ import 'wallet_common.dart';
 import 'wallet_details.dart';
 import 'wallet_page.dart' show walletRepaymentCard;
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 const _filters = <(String, String)>[
   ('all', 'الكل'),
@@ -112,22 +113,8 @@ class _WalletTransactionsPageState extends State<WalletTransactionsPage> {
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
           child: Row(children: [
             Expanded(
-              child: TextField(
-                controller: _q,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => _load(),
-                decoration: InputDecoration(
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  hintText: txs('دوّر باسم الموظف أو الوصف'),
-                  suffixIcon: _q.text.isEmpty
-                      ? null
-                      : IconButton(onPressed: () {
-                          _q.clear();
-                          _load();
-                        }, icon: const Icon(Icons.close_rounded)),
-                ),
-              ),
+              // clearing reloads (onSubmitted('')), as its own × did
+              child: AppSearchField(isDark: isDark, controller: _q, onSubmitted: (_) => _load(), hint: 'دوّر باسم الموظف أو الوصف'),
             ),
             IconButton(
               tooltip: txs('النوع'),

@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../widgets/app_search_field.dart';
 
 class PublicHolidaysPage extends StatefulWidget {
   final String uid;
@@ -742,54 +743,20 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
   }
 
   Widget _buildSearchBar(bool isDark, Color textColor) {
+    // the app's search bar (AppSearchField); clearing re-applies the filters, as its own × did
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        decoration: Glass.panel(isDark, r: 16),
-        child: Row(
-          children: [
-            Icon(
-              Icons.search,
-              color: isDark ? Colors.white70 : Ar.grey.shade600,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: TextField(
-                controller: _searchController,
-                onChanged: (value) {
-                  _applyFilters();
-                },
-                decoration: InputDecoration(
-                  hintText: AppLocalizations.of(context, 'search_holidays'),
-                  hintStyle: TextStyle(
-                    color: isDark ? Colors.white60 : Ar.grey.shade600,
-                  ),
-                  border: InputBorder.none,
-                ),
-                style: TextStyle(
-                  color: textColor,
-                  fontSize: 14,
-                ),
-              ),
-            ),
-            if (_searchController.text.isNotEmpty)
-              IconButton(
-                onPressed: () {
-                  _searchController.clear();
-                  _applyFilters();
-                },
-                icon: Icon(
-                  Icons.clear,
-                  color: isDark ? Colors.white70 : Ar.grey.shade600,
-                  size: 20,
-                ),
-              ),
-          ],
-        ),
+      child: AppSearchField(
+        isDark: isDark,
+        controller: _searchController,
+        hint: AppLocalizations.of(context, 'search_holidays'),
+        onChanged: (value) {
+          _applyFilters();
+        },
       ),
     );
   }
+
 
   Widget _buildAddEditForm(bool isDark, bool isRTL, Color textColor, Color subduedTextColor, Color primaryColor) {
     return SingleChildScrollView(

@@ -12,6 +12,7 @@ import '../../widgets/app_nav.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../leads/leads_api.dart' show LeadsTr;
+import '../../widgets/app_search_field.dart';
 
 /// «سياسة الدعم» → الأسئلة الشائعة · دليل المستخدم · استكشاف الأخطاء · الإبلاغ عن مشكلة.
 /// The content is written in Arabic and English here (Hindi / Urdu read the English).
@@ -98,22 +99,7 @@ class _TopicsPageState extends State<_TopicsPage> {
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 40), children: [
         Text(_l(widget.introAr, widget.introEn), style: TextStyle(fontSize: 14, height: 1.6, color: Glass.muted(d))),
         const SizedBox(height: 12),
-        Container(
-          height: 46,
-          decoration: Glass.tile(d, r: 99),
-          child: TextField(
-            controller: _q,
-            onChanged: (_) => setState(() {}),
-            style: TextStyle(fontSize: 15, color: Glass.ink(d)),
-            decoration: InputDecoration(
-              border: InputBorder.none,
-              hintText: _l('دوّر في المواضيع', 'Search the topics'),
-              hintStyle: TextStyle(color: Glass.muted(d)),
-              prefixIcon: Icon(Icons.search_rounded, color: Glass.muted(d)),
-              contentPadding: const EdgeInsets.symmetric(vertical: 13),
-            ),
-          ),
-        ),
+        AppSearchField(isDark: d, controller: _q, onChanged: (_) => setState(() {}), hint: _l('دوّر في المواضيع', 'Search the topics')),
         const SizedBox(height: 12),
         if (shown.isEmpty)
           Padding(

@@ -14,6 +14,7 @@ import 'project_form_page.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// إدارة عمولات المشاريع — one place, tabs by permission:
 ///  مشاريع (owner / المدير / HR / sales manager) • الاعتماد (المدير / owner) • عمولات (عمولاتي — everyone).
@@ -162,19 +163,8 @@ class _ProjectsTabState extends State<_ProjectsTab> {
         // search + filter
         Row(children: [
           Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: JphUi.box(isDark),
-              child: TextField(
-                controller: _q,
-                onSubmitted: (_) => _load(),
-                decoration: InputDecoration(
-                  hintText: txs('ابحث باسم المشروع'), border: InputBorder.none,
-                  prefixIcon: Icon(Icons.search_rounded, color: JphUi.primary(isDark)),
-                  suffixIcon: IconButton(icon: const Icon(Icons.arrow_forward_rounded), onPressed: _load),
-                ),
-              ),
-            ),
+            child: AppSearchField(isDark: isDark, controller: _q, onSubmitted: (_) => _load(), hint: 'ابحث باسم المشروع',
+                action: IconButton(icon: const Icon(Icons.arrow_forward_rounded, size: 19), onPressed: _load, splashRadius: 18)),
           ),
           const SizedBox(width: 10),
           GestureDetector(

@@ -7,6 +7,7 @@ import '../../widgets/app_background.dart';
 import '../../widgets/glass_ui_widgets.dart';
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../widgets/app_search_field.dart';
 
 /// «إعدادات الشركة ← الصلاحيات»: the one place permissions are managed — job-title profiles, individual exceptions,
 /// comparing two profiles and the change history. Everything here is enforced by the server too (it refuses changing
@@ -167,10 +168,6 @@ class _PermissionsPageState extends State<PermissionsPage> with SingleTickerProv
   }
 }
 
-InputDecoration _search(String hint) => InputDecoration(
-    prefixIcon: const Icon(Icons.search), hintText: txs(hint), isDense: true,
-    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)));
-
 Widget _permTitle(_Perm p) => Row(children: [
       Flexible(child: Text(p.name)),
       if (p.sensitive) const Padding(padding: EdgeInsetsDirectional.only(start: 6), child: Icon(Icons.shield_outlined, size: 15, color: Ar.amber)),
@@ -263,7 +260,7 @@ class _RoleEditorState extends State<_RoleEditor> {
             Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(
                 widget.role['lockedReason'] == 'owner' ? 'صلاحيات المالك ثابتة: عنده كل الصلاحيات دايمًا.' : 'ده مسماك الوظيفي: مش ممكن تعدّل صلاحياتك بنفسك.',
                 style: const TextStyle(color: Ar.amber))),
-          TextField(decoration: _search('ابحث باسم الصلاحية أو القسم'), onChanged: (v) => setState(() => _q = v)),
+          AppSearchField(hint: 'ابحث باسم الصلاحية أو القسم', onChanged: (v) => setState(() => _q = v)),
           const SizedBox(height: 10),
           s.matrix(
             query: _q,
@@ -320,7 +317,7 @@ class _EmployeesTabState extends State<_EmployeesTab> {
   @override
   Widget build(BuildContext context) {
     return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 32), children: [
-      TextField(decoration: _search('ابحث باسم الموظف أو كوده'), onChanged: (v) { _q = v; _load(); }),
+      AppSearchField(hint: 'ابحث باسم الموظف أو كوده', onChanged: (v) { _q = v; _load(); }),
       const SizedBox(height: 10),
       if (_loading) const Center(child: CircularProgressIndicator()),
       for (final e in _list)
@@ -423,7 +420,7 @@ class _EmployeeEditorState extends State<_EmployeeEditor> {
                       _Legend(color: Ar.red, text: 'ممنوع فرديًا'),
                     ]),
                     const SizedBox(height: 8),
-                    TextField(decoration: _search('ابحث باسم الصلاحية أو القسم'), onChanged: (v) => setState(() => _q = v)),
+                    AppSearchField(hint: 'ابحث باسم الصلاحية أو القسم', onChanged: (v) => setState(() => _q = v)),
                     SwitchListTile(contentPadding: EdgeInsets.zero, value: _onlyEffective, title: const Text('اعرض الصلاحيات الفعلية بس'),
                         onChanged: (v) => setState(() => _onlyEffective = v)),
                     widget.state.matrix(

@@ -2635,6 +2635,7 @@ const Map<String, String> uiEn = {
   'غير متاح الآن': 'Not available now',
   'غير محدد': 'Not set',
   'غير معروف': 'Unknown',
+  'مسح البحث': 'Clear search',
   'غير مقروء': 'Unread',
   'غير مكتملة — الشهر لم ينتهِ بعد': 'Incomplete — the month isn\'t over yet',
   'غير موجود': 'Not found',
