@@ -7,6 +7,9 @@ import { adminOfficerSql, authenticate, can, notSettled, type Actor } from '../a
 import { cashSummary, canOffice, profitParts } from './cash.ts';
 import { computePayrollMany, loadRules } from './payroll-calc.ts';
 import { exclusiveTotals } from './exclusive.ts';
+import { WORK_TRACKING_SQL } from './employees.ts';
+import { pingDiagnosisInstalled } from './tracking.ts';
+import { checkedInPresence } from '../lib/presence-status.ts';
 import { LATE as LEAD_LATE, OPEN_SQL } from './leads.ts';
 
 /**
@@ -291,6 +294,7 @@ async function financeView(db: Db, a: any, t: string, range: number, from: strin
  * outside their work hours only متصل / مش متصل.
  */
 async function employeesPresence(db: Db, t: string, now: Date) {
+  const diag = await pingDiagnosisInstalled(db);
   const rows = (await db.query(`
     SELECT e.id, e.full_name, e.job_title, e.attendance_exempt,
            EXISTS (SELECT 1 FROM sessions s WHERE s.employee_id = e.id AND s.revoked_at IS NULL
@@ -302,10 +306,14 @@ async function employeesPresence(db: Db, t: string, now: Date) {
            (SELECT o.kind FROM outing_requests o WHERE o.employee_id = e.id AND o.work_date = $1 AND o.status = 'approved'
                 AND o.returned_at IS NULL AND COALESCE(o.starts_at, o.decided_at, o.requested_at) <= $2
               ORDER BY o.requested_at DESC LIMIT 1) AS outing,
-           -- where his phones put him right now (the follow-up's confirmed place, a reading of the last 20 minutes):
-           -- any phone outside = outside; else any inside = inside; no fresh reading = unknown
-           (SELECT bool_and(t.inside) FROM tracking_state t WHERE t.employee_id = e.id AND t.work_date = $1 AND t.inside IS NOT NULL
-               AND t.last_ping_at > $2::timestamptz - interval '20 minutes') AS tracked_inside,
+           -- where his phones put him (lib/presence-status.ts): each phone's confirmed place and last reading today,
+           -- his latest reading's diagnosis (106), and whether he is followed at all
+           (SELECT COALESCE(json_agg(json_build_object('inside', t.inside, 'at', t.last_ping_at)), '[]'::json)
+              FROM tracking_state t WHERE t.employee_id = e.id AND t.work_date = $1) AS phones,
+           ${diag ? `(SELECT json_build_object('at', p.at, 'presence', p.presence, 'wifiSide', p.wifi_side) FROM tracking_pings p
+               WHERE p.employee_id = e.id AND p.at >= $2::timestamptz - interval '1 day' AND NOT p.offline ORDER BY p.at DESC LIMIT 1)` : 'NULL::json'} AS last_ping,
+           ((SELECT s.tracking_enabled FROM company_settings s) AND ${WORK_TRACKING_SQL('e')}) AS tracking_on,
+           at.schedule_start,
            (ws.id IS NOT NULL
               AND NOT (EXTRACT(isodow FROM ($2::timestamptz AT TIME ZONE 'Africa/Cairo'))::int = ANY(ws.weekend_days))
               AND ($2::timestamptz AT TIME ZONE 'Africa/Cairo')::time
@@ -315,15 +323,22 @@ async function employeesPresence(db: Db, t: string, now: Date) {
       LEFT JOIN attendance at ON at.employee_id = e.id AND at.work_date = $1
      WHERE e.status = 'active' AND ${notSettled('e')}
      ORDER BY e.full_name`, [t, now])).rows;
-  const where = (x: any): { status: string; tone: string } => {
+  const where = (x: any): { status: string; tone: string; state?: string; reason?: string; since?: string | null; qualifiers?: string[] } => {
     if (!x.in_hours) return x.online ? { status: 'متصل', tone: 'good' } : { status: 'مش متصل', tone: 'muted' };
     if (x.on_leave) return { status: 'في إجازة', tone: 'info' };
     if (x.outing) return { status: x.outing === 'visit' ? 'خارج المكتب بإذن معاينة' : 'خارج المكتب بإذن ساعات', tone: 'warn' };
     // checked in: «داخل المكتب» only when his phone says so (2026-12-02: a check-in alone kept him «inside» after he left)
+    // 2026-12-07: never one «مكانه مش متحدث» for «not followed», «his phone went silent» and «no reading yet»
     if (x.check_in_at && !x.check_out_at) {
-      if (x.tracked_inside === false) return { status: 'خارج المكتب بدون إذن', tone: 'bad' };
-      if (x.tracked_inside === true) return { status: 'داخل المكتب', tone: 'good' };
-      return { status: 'حاضر — مكانه مش متحدث', tone: 'info' };
+      const lp = x.last_ping; // only used when it is fresh (≤ 20 minutes)
+      const st = String(x.schedule_start ?? '').match(/^(\d{1,2}):(\d{2})/);
+      return checkedInPresence({
+        now, trackingOn: x.tracking_on === true, nowMin: local(now).minutes,
+        shiftStartMin: st ? Number(st[1]) * 60 + Number(st[2]) : null,
+        devices: (x.phones ?? []).map((d: any) => ({ inside: d.inside ?? null, lastPingAt: new Date(d.at) })),
+        lastPing: lp ? { at: new Date(lp.at), presence: lp.presence ?? null, wifiSide: lp.wifiSide ?? null } : null,
+        hhmm: (d) => { const m = local(d).minutes; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; },
+      });
     }
     if (x.check_out_at) return { status: 'انصرف', tone: 'muted' };
     // no check-in for him (no attendance: the owner, a manager …): only whether he is online

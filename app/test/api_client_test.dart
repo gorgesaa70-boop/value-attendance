@@ -47,4 +47,15 @@ void main() {
     final b = await api.get('/attendance/today');
     expect(b['n'], greaterThan(a['n'] as int), reason: 'live screens always ask the server');
   });
+
+  test('«الموظفين دلوقتي» is never answered from memory (2026-12-07: a 5-minute-old copy, even on refresh)', () async {
+    var n = 0;
+    final api = ApiClient(baseUrl: 'http://x', client: MockClient((r) async {
+      n++;
+      return http.Response(jsonEncode({'n': n}), 200);
+    }))..token = 't';
+    final a = await api.get('/dashboard/presence');
+    final b = await api.get('/dashboard/presence');
+    expect(b['n'], greaterThan(a['n'] as int), reason: 'where people are now is always asked again');
+  });
 }

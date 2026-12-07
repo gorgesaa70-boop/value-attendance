@@ -58,7 +58,7 @@ test('approved at her desk: the next inside readings do not close it; she leaves
   assert.equal(await presence(c.ids.e1), 'داخل المكتب');
 });
 
-test('«الموظفين دلوقتي»: checked in but his phone puts him outside → خارج المكتب بدون إذن; no fresh reading → unknown', async () => {
+test('«الموظفين دلوقتي»: checked in but his phone puts him outside → خارج المكتب بدون إذن; no fresh reading → since when', async () => {
   at('2026-03-11T10:30:00Z'); // 12:30
   await ping(c.t.e2, OFFICE);
   assert.equal(await presence(c.ids.e2), 'داخل المكتب');
@@ -67,6 +67,6 @@ test('«الموظفين دلوقتي»: checked in but his phone puts him outsi
   at('2026-03-11T10:41:00Z');
   await ping(c.t.e2, FAR);
   assert.equal(await presence(c.ids.e2), 'خارج المكتب بدون إذن');
-  at('2026-03-11T11:30:00Z'); // no reading for 49 minutes
-  assert.equal(await presence(c.ids.e2), 'حاضر — مكانه مش متحدث');
+  at('2026-03-11T11:30:00Z'); // no reading for 49 minutes: never «outside» from silence; says since when (2026-12-07)
+  assert.equal(await presence(c.ids.e2), 'حاضر — موبايله مبعتش مكانه من 12:41');
 });
