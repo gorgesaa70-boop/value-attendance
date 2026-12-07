@@ -411,11 +411,7 @@ class _PartnerEditAccountPageState extends State<PartnerEditAccountPage> {
     }
   }
 
-  InputDecoration _deco(String label, IconData icon, Color primaryColor) => InputDecoration(
-        labelText: txs(label),
-        prefixIcon: Icon(icon, color: primaryColor),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      );
+  InputDecoration _deco(String label, IconData icon, Color primaryColor) => JphUi.field(Theme.of(context).brightness == Brightness.dark, label, prefixIcon: Icon(icon, color: primaryColor));
 
   @override
   Widget build(BuildContext context) {

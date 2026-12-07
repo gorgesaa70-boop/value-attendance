@@ -240,7 +240,7 @@ class _AdvancesPageState extends State<AdvancesPage> {
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
                 labelText: AppLocalizations.of(dialogContext, 'advance_amount'),
-                border: const OutlineInputBorder(),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
             ),
             const SizedBox(height: 12),
@@ -249,7 +249,7 @@ class _AdvancesPageState extends State<AdvancesPage> {
               maxLines: 2,
               decoration: InputDecoration(
                 labelText: AppLocalizations.of(dialogContext, 'reason'),
-                border: const OutlineInputBorder(),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
             ),
           ],
@@ -333,8 +333,8 @@ class _AdvancesPageState extends State<AdvancesPage> {
           controller: controller,
           maxLines: 3,
           decoration: InputDecoration(
-            border: const OutlineInputBorder(),
-            hintText: AppLocalizations.of(ctx, 'please_enter_reason'),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            labelText: AppLocalizations.of(ctx, 'please_enter_reason'),
           ),
         ),
         actions: [

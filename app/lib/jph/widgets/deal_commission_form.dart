@@ -123,19 +123,11 @@ class _DealCommissionFormState extends State<DealCommissionForm> {
       JphUi.readOnly(isDark: isDark, label: 'العمولة المتوقعة', value: JphUi.money(_commission),
           icon: Icons.payments_rounded, color: Ar.green),
       const SizedBox(height: 16),
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: JphUi.box(isDark, border: false),
-        child: TextField(
-          controller: _note,
-          maxLines: 3, minLines: 2,
-          decoration: InputDecoration(
-            hintText: txs('ملاحظة (اختياري): اسم العميل، رقم العقد...'),
-            hintStyle: TextStyle(color: JphUi.sub(isDark), fontSize: 15),
-            border: InputBorder.none,
-          ),
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: JphUi.text(isDark)),
-        ),
+      TextField(
+        controller: _note,
+        maxLines: 3, minLines: 2,
+        decoration: JphUi.field(isDark, 'ملاحظة (اختياري)', hint: 'اسم العميل، رقم العقد...', multiline: true),
+        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: JphUi.text(isDark)),
       ),
       const SizedBox(height: 16),
       Container(

@@ -323,62 +323,28 @@ class _AdvanceRequestPageState extends State<AdvanceRequestPage> {
                                       const SizedBox(height: 16),
 
                                       // المبلغ
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                                        decoration: Glass.panel(isDark, r: 20),
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.end,
-                                          children: [
-                                            Text(
-                                              'المبلغ *',
-                                              style: TextStyle(
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.w600,
-                                                color: subduedTextColor,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 8),
-                                            TextFormField(
-                                              controller: _amountController,
-                                              keyboardType: TextInputType.number,
-                                              textInputAction: TextInputAction.done,
-                                              decoration: InputDecoration(
-                                                hintText: txs('أدخل المبلغ'),
-                                                hintStyle: TextStyle(
-                                                  color: subduedTextColor,
-                                                  fontSize: 16,
-                                                ),
-                                                border: InputBorder.none,
-                                                prefixIcon: Icon(
-                                                  Icons.attach_money_rounded,
-                                                  color: primaryColor,
-                                                  size: 22,
-                                                ),
-                                                contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                                              ),
-                                              style: TextStyle(
-                                                fontSize: 22,
-                                                fontWeight: FontWeight.w800,
-                                                color: textColor,
-                                              ),
-                                              onChanged: (value) {
-                                                setState(() {
-                                                  _amount = double.tryParse(value) ?? 0.0;
-                                                });
-                                              },
-                                              validator: (value) {
-                                                if (value == null || value.trim().isEmpty) {
-                                                  return 'هذا الحقل مطلوب';
-                                                }
-                                                final amount = double.tryParse(value);
-                                                if (amount == null || amount <= 0) {
-                                                  return 'يرجى إدخال مبلغ صحيح';
-                                                }
-                                                return null;
-                                              },
-                                            ),
-                                          ],
-                                        ),
+                                      TextFormField(
+                                        controller: _amountController,
+                                        keyboardType: TextInputType.number,
+                                        textInputAction: TextInputAction.done,
+                                        decoration: JphUi.field(isDark, 'المبلغ *', hint: 'أدخل المبلغ',
+                                            prefixIcon: Icon(Icons.attach_money_rounded, color: primaryColor, size: 22)),
+                                        style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: textColor),
+                                        onChanged: (value) {
+                                          setState(() {
+                                            _amount = double.tryParse(value) ?? 0.0;
+                                          });
+                                        },
+                                        validator: (value) {
+                                          if (value == null || value.trim().isEmpty) {
+                                            return 'هذا الحقل مطلوب';
+                                          }
+                                          final amount = double.tryParse(value);
+                                          if (amount == null || amount <= 0) {
+                                            return 'يرجى إدخال مبلغ صحيح';
+                                          }
+                                          return null;
+                                        },
                                       ),
 
                                       const SizedBox(height: 8),
@@ -470,37 +436,13 @@ class _AdvanceRequestPageState extends State<AdvanceRequestPage> {
                                       const SizedBox(height: 16),
 
                                       // ملاحظة
-                                      Text(
-                                        'ملاحظة (اختياري)',
-                                        style: TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.w800,
-                                          color: textColor,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-
-                                      Container(
-                                        margin: const EdgeInsets.only(bottom: 16),
-                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                        decoration: Glass.panel(isDark, r: 20),
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 16),
                                         child: TextFormField(
                                           maxLines: 4,
                                           minLines: 3,
-                                          decoration: InputDecoration(
-                                            hintText: txs('اكتب ملاحظة توضيحية هنا...'),
-                                            hintStyle: TextStyle(
-                                              color: subduedTextColor,
-                                              fontSize: 16,
-                                            ),
-                                            border: InputBorder.none,
-                                            contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                                          ),
-                                          style: TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w600,
-                                            color: textColor,
-                                          ),
+                                          decoration: JphUi.field(isDark, 'ملاحظة (اختياري)', hint: 'اكتب ملاحظة توضيحية هنا...', multiline: true),
+                                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: textColor),
                                           onChanged: (value) => _note = value,
                                         ),
                                       ),

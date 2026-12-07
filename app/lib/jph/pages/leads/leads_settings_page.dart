@@ -200,7 +200,7 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
             controller: body,
             minLines: 4,
             maxLines: 8,
-            decoration: InputDecoration(labelText: tr('الرسالة'), hintText: tr('أهلاً أستاذ {الاسم}…'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(14))),
+            decoration: InputDecoration(labelText: tr('الرسالة'), hintText: tr('أهلاً أستاذ {الاسم}…'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
           ),
           Wrap(spacing: 6, children: [
             for (final k in ['{الاسم}', '{المشروع}', '{السيلز}', '{الشركة}'])

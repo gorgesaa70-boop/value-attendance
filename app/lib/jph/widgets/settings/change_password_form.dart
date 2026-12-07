@@ -152,7 +152,7 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
               decoration: InputDecoration(
                 labelText: txs(AppLocalizations.of(context, 'old_password') ?? 'كلمة المرور القديمة'),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 prefixIcon: const Icon(Icons.lock_outline),
                 suffixIcon: IconButton(
@@ -188,7 +188,7 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
               decoration: InputDecoration(
                 labelText: txs(AppLocalizations.of(context, 'new_password') ?? 'كلمة المرور الجديدة'),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 prefixIcon: const Icon(Icons.lock_reset),
                 suffixIcon: IconButton(
@@ -224,7 +224,7 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
               decoration: InputDecoration(
                 labelText: txs(AppLocalizations.of(context, 'confirm_new_password') ?? 'تأكيد كلمة المرور الجديدة'),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 prefixIcon: const Icon(Icons.lock_clock),
                 suffixIcon: IconButton(

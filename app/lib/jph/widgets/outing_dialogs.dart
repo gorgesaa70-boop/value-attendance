@@ -130,7 +130,7 @@ Future<Map<String, String>?> showOutingForm(BuildContext context, {required Stri
                   decoration: InputDecoration(
                     labelText: txs('بداية الإذن *'),
                     prefixIcon: const Icon(Icons.login_rounded),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     filled: true,
                     fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.white.withOpacity(0.6),
                   ),
@@ -151,7 +151,7 @@ Future<Map<String, String>?> showOutingForm(BuildContext context, {required Stri
                 decoration: InputDecoration(
                   labelText: txs(withStart ? 'نهاية الإذن *' : 'ميعاد الرجوع المتوقع *'),
                   prefixIcon: const Icon(Icons.schedule_rounded),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                   filled: true,
                   fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.white.withOpacity(0.6),
                 ),
@@ -165,7 +165,7 @@ Future<Map<String, String>?> showOutingForm(BuildContext context, {required Stri
               maxLines: 3,
               decoration: InputDecoration(
                 labelText: txs(extension ? 'سبب التمديد *' : 'السبب / ملاحظات *'),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 filled: true,
                 fillColor: isDark ? Colors.white.withOpacity(0.05) : Colors.white.withOpacity(0.6),
               ),
@@ -241,7 +241,7 @@ Future<void> showOutingDecision(BuildContext context, Map<String, dynamic> o, Fu
         children: [
           TextField(
             controller: note,
-            decoration: InputDecoration(labelText: txs('ملاحظة (اختياري)'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(16))),
+            decoration: InputDecoration(labelText: txs('ملاحظة (اختياري)'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
           ),
           const SizedBox(height: 14),
           _button(ctx, label: 'موافقة', icon: Icons.check_rounded, color: AppColors.success, onTap: () async {

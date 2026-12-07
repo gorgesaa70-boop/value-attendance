@@ -109,7 +109,8 @@ Widget _pick(BuildContext ctx, String label, IconData icon, String? value, Map<S
   );
 }
 
-InputDecoration _input(String label) => InputDecoration(labelText: txs(label), border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)));
+// the app's field (JphUi.field) — the theme's outline; the label floats into it
+InputDecoration _input(String label) => InputDecoration(labelText: txs(label), floatingLabelBehavior: FloatingLabelBehavior.auto);
 
 class _KpiPageState extends State<KpiPage> with SingleTickerProviderStateMixin {
   late TabController _tabController;

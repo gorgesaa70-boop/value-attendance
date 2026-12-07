@@ -150,6 +150,13 @@ class LightTheme {
       ),
       // the page behind a form / sheet stays in the dark (it must not show through)
       bottomSheetTheme: BottomSheetThemeData(modalBarrierColor: Colors.black.withOpacity(0.45)),
+      // the data-entry field of the app (JphUi.field — the login screen's «الاسم» / «كلمة المرور»): an outlined field whose
+      // label floats into the border. Only the shape is set here, so a field that draws no border (InputBorder.none) keeps it.
+      inputDecorationTheme: InputDecorationTheme(
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        contentPadding: const EdgeInsets.all(16),
+        floatingLabelBehavior: FloatingLabelBehavior.auto,
+      ),
       dialogTheme: DialogThemeData(
         backgroundColor: const Color(0xEBFFFFFF),
         elevation: 0,

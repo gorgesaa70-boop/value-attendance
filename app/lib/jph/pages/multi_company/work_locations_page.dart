@@ -211,7 +211,7 @@ class _WorkLocationsPageState extends State<WorkLocationsPage> {
                 controller: nameController,
                 decoration: InputDecoration(
                   labelText: AppLocalizations.of(dialogContext, 'work_location_name'),
-                  border: const OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
               const SizedBox(height: 12),
@@ -224,7 +224,7 @@ class _WorkLocationsPageState extends State<WorkLocationsPage> {
                           const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
                         labelText: AppLocalizations.of(dialogContext, 'latitude'),
-                        border: const OutlineInputBorder(),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                     ),
                   ),
@@ -236,7 +236,7 @@ class _WorkLocationsPageState extends State<WorkLocationsPage> {
                           const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
                         labelText: AppLocalizations.of(dialogContext, 'longitude'),
-                        border: const OutlineInputBorder(),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                     ),
                   ),
@@ -248,7 +248,7 @@ class _WorkLocationsPageState extends State<WorkLocationsPage> {
                 keyboardType: TextInputType.number,
                 decoration: InputDecoration(
                   labelText: AppLocalizations.of(dialogContext, 'radius_meters'),
-                  border: const OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
             ],

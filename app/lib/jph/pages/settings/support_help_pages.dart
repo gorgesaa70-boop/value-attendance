@@ -488,25 +488,15 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         JphUi.input(isDark: d, label: _l('الصفحة اللي فيها المشكلة (اختياري)', 'The page with the problem (optional)'), controller: _where,
             icon: Icons.web_asset_rounded, big: false),
         const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: JphUi.box(d),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(_l('اوصف المشكلة *', 'Describe the problem *'),
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: JphUi.sub(d))),
-            TextField(
-              controller: _what,
-              minLines: 5,
-              maxLines: 12,
-              maxLength: 2000,
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                hintText: _l('عملت إيه، وكان المفروض يحصل إيه، وحصل إيه بدل كده…', 'What you did, what should have happened, and what happened instead…'),
-                hintStyle: TextStyle(color: JphUi.sub(d), fontSize: 13.5),
-              ),
-              style: TextStyle(fontSize: 14.5, height: 1.5, color: JphUi.text(d)),
-            ),
-          ]),
+        TextField(
+          controller: _what,
+          minLines: 5,
+          maxLines: 12,
+          maxLength: 2000,
+          decoration: JphUi.field(d, _l('اوصف المشكلة *', 'Describe the problem *'),
+              hint: _l('عملت إيه، وكان المفروض يحصل إيه، وحصل إيه بدل كده…', 'What you did, what should have happened, and what happened instead…'),
+              multiline: true),
+          style: TextStyle(fontSize: 14.5, height: 1.5, color: JphUi.text(d)),
         ),
         const SizedBox(height: 10),
         Container(

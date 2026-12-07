@@ -327,7 +327,7 @@ class _WalletSharedFormPageState extends State<WalletSharedFormPage> {
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       textAlign: TextAlign.center,
                       onChanged: (_) => setState(() {}),
-                      decoration: InputDecoration(hintText: txs(isPayer ? 'نصيبه (0 لو مشاركش)' : 'نصيبه'), isDense: true),
+                      decoration: InputDecoration(labelText: txs('نصيبه'), hintText: txs(isPayer ? 'نصيبه (0 لو مشاركش)' : 'نصيبه'), isDense: true),
                     ),
                   )
                 else

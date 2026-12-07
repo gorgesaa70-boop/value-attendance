@@ -155,7 +155,7 @@ class PayoutsList extends StatelessWidget {
                           context: context,
                           builder: (c) => GlassAlertDialog(
                             title: const Text('بلاغ عن مشكلة في المبلغ'),
-                            content: TextField(controller: reason, maxLines: 3, decoration:  InputDecoration(hintText: txs('إيه المشكلة؟ (مثلاً: استلمت مبلغ أقل)'))),
+                            content: TextField(controller: reason, maxLines: 3, decoration: InputDecoration(labelText: txs('إيه المشكلة؟ (مثلاً: استلمت مبلغ أقل)'))),
                             actions: [
                               TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('رجوع')),
                               ElevatedButton(onPressed: () => Navigator.pop(c, true), child: const Text('إرسال')),

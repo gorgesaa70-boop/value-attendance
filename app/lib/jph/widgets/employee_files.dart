@@ -1,3 +1,4 @@
+import 'jph_form_ui.dart';
 import 'side_sheet.dart';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -244,7 +245,7 @@ class _EmployeeCustodySectionState extends State<EmployeeCustodySection> {
   void _snack(Map<String, dynamic> r) => ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('${r['message'] ?? ''}'), backgroundColor: r['success'] == true ? Ar.green : Ar.red));
 
-  InputDecoration _input(String l) => InputDecoration(labelText: txs(l), border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)));
+  InputDecoration _input(String l) => JphUi.field(Theme.of(context).brightness == Brightness.dark, l);
 
   Widget _sheet(BuildContext ctx, String title, List<Widget> children) {
     final isDark = Provider.of<AppController>(ctx, listen: false).isDark;
