@@ -417,27 +417,11 @@ class _SendNotificationsPageState extends State<SendNotificationsPage> {
                               const SizedBox(height: 16),
 
                               // العنوان
-                              Text(
-                                'عنوان الإشعار *',
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w800,
-                                  color: textColor,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 16),
-                                padding: const EdgeInsets.symmetric(horizontal: 16),
-                                decoration: Glass.panel(isDark, r: 20),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 16),
                                 child: TextFormField(
                                   controller: _titleController,
-                                  decoration: InputDecoration(
-                                    hintText: txs('أدخل عنوان الإشعار'),
-                                    hintStyle: TextStyle(color: subduedTextColor),
-                                    border: InputBorder.none,
-                                  ),
+                                  decoration: JphUi.field(isDark, 'عنوان الإشعار *', hint: 'أدخل عنوان الإشعار'),
                                   style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w600,
@@ -457,29 +441,13 @@ class _SendNotificationsPageState extends State<SendNotificationsPage> {
                               ),
 
                               // المحتوى
-                              Text(
-                                'محتوى الإشعار *',
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w800,
-                                  color: textColor,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 16),
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                decoration: Glass.panel(isDark, r: 20),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 16),
                                 child: TextFormField(
                                   controller: _contentController,
                                   maxLines: 6,
                                   minLines: 4,
-                                  decoration: InputDecoration(
-                                    hintText: txs('أدخل محتوى الإشعار هنا...'),
-                                    hintStyle: TextStyle(color: subduedTextColor),
-                                    border: InputBorder.none,
-                                  ),
+                                  decoration: JphUi.field(isDark, 'محتوى الإشعار *', hint: 'أدخل محتوى الإشعار هنا...', multiline: true),
                                   style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w600,

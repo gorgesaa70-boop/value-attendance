@@ -214,21 +214,13 @@ Widget _btn(bool isDark, String label, IconData icon, VoidCallback? onTap, {Colo
     );
 
 /// a multi-line field in the same box as [JphUi.input]
-Widget _area(bool isDark, String label, TextEditingController c, {String? hint}) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: JphUi.box(isDark),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-        Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: JphUi.sub(isDark))),
-        TextField(
-          controller: c,
-          minLines: 3,
-          maxLines: 8,
-          maxLength: 3000,
-          decoration: InputDecoration(hintText: txs(hint), border: InputBorder.none, counterText: '',
-              hintStyle: TextStyle(color: JphUi.sub(isDark), fontSize: 13.5)),
-          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: JphUi.text(isDark), height: 1.5),
-        ),
-      ]),
+Widget _area(bool isDark, String label, TextEditingController c, {String? hint}) => TextField(
+      controller: c,
+      minLines: 3,
+      maxLines: 8,
+      maxLength: 3000,
+      decoration: JphUi.field(isDark, label, hint: hint, counterText: '', multiline: true),
+      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: JphUi.text(isDark), height: 1.5),
     );
 
 /// % or amount (ج) for one person of the split
@@ -1089,15 +1081,13 @@ class _BrokeragePageState extends State<BrokeragePage> {
               ),
               _modeToggle(mode, (v) => set(() => on(v))),
             ]),
+            const SizedBox(height: 10),
             TextField(
               controller: c,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               onChanged: (_) => set(() {}),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                hintText: mode == 'pct' ? 'النسبة' : 'المبلغ',
-                suffixText: mode == 'pct' ? '٪ = ${_egp(part(c, mode))}' : 'ج',
-              ),
+              decoration: JphUi.field(isDark, mode == 'pct' ? 'النسبة' : 'المبلغ',
+                  suffixText: mode == 'pct' ? '٪ = ${_egp(part(c, mode))}' : 'ج', dense: true),
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: JphUi.text(isDark)),
             ),
           ]),

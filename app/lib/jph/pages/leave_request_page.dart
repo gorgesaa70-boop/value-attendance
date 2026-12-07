@@ -15,6 +15,7 @@ import '../l10n/app_localizations.dart';
 import 'leave_summary.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/glass_ui.dart';
+import '../widgets/jph_form_ui.dart';
 import '../services/api_service.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
@@ -453,37 +454,13 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
                                       const SizedBox(height: 16),
 
                                       // سبب الإجازة
-                                      Text(
-                                        'سبب الإجازة',
-                                        style: TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.w800,
-                                          color: textColor,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-
-                                      Container(
-                                        margin: const EdgeInsets.only(bottom: 16),
-                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                        decoration: Glass.panel(isDark, r: 20),
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 16),
                                         child: TextFormField(
                                           maxLines: 4,
                                           minLines: 3,
-                                          decoration: InputDecoration(
-                                            hintText: txs('اكتب سبب الإجازة هنا...'),
-                                            hintStyle: TextStyle(
-                                              color: subduedTextColor,
-                                              fontSize: 16,
-                                            ),
-                                            border: InputBorder.none,
-                                            contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                                          ),
-                                          style: TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w600,
-                                            color: textColor,
-                                          ),
+                                          decoration: JphUi.field(isDark, 'سبب الإجازة', hint: 'اكتب سبب الإجازة هنا...', multiline: true),
+                                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: textColor),
                                           onChanged: (value) => _reason = value,
                                           validator: (value) {
                                             if (value == null || value.trim().isEmpty) {

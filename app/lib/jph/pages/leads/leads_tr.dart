@@ -392,4 +392,7 @@ const Map<String, List<String>> leadsTranslations = {
   'تسجيل الحضور': ['Check in', 'मैं मीटिंग पर पहुँचा', 'میں میٹنگ پر پہنچا'],
   'تسجيلات الحضور': ['Check-ins', 'मीटिंग', 'میٹنگز'],
   'من صفحة الهبوط': ['From the landing page', 'From the landing page', 'From the landing page'],
+  'المزيد': ['More', 'और', 'مزید'],
+  'أقل': ['Less', 'कम', 'کم'],
+  'استمارة تعارف': ['Introduction form', 'परिचय फ़ॉर्म', 'تعارفی فارم'],
 };

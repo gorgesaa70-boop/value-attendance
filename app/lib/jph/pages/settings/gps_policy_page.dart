@@ -1,3 +1,4 @@
+import '../../widgets/jph_form_ui.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
@@ -122,12 +123,7 @@ class _GpsPolicyPageState extends State<GpsPolicyPage> {
     ));
   }
 
-  InputDecoration _input(String label, {String? suffix}) => InputDecoration(
-        labelText: txs(label),
-        suffixText: txs(suffix),
-        isDense: true,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-      );
+  InputDecoration _input(String label, {String? suffix}) => JphUi.field(Theme.of(context).brightness == Brightness.dark, label, suffixText: suffix, dense: true);
 
   Widget _modeTile(String value, String title, String help, TextStyle sub) => RadioListTile<String>(
         contentPadding: EdgeInsets.zero,

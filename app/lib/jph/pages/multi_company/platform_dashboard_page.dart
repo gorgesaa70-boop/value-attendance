@@ -287,8 +287,8 @@ class _PlatformDashboardPageState extends State<PlatformDashboardPage>
           controller: controller,
           maxLines: 3,
           decoration: InputDecoration(
-            border: const OutlineInputBorder(),
-            hintText: AppLocalizations.of(ctx, 'please_enter_reason'),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            labelText: AppLocalizations.of(ctx, 'please_enter_reason'),
           ),
         ),
         actions: [

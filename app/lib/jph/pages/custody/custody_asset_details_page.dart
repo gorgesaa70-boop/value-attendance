@@ -47,12 +47,7 @@ class _CustodyAssetDetailsPageState extends State<CustodyAssetDetailsPage> {
     });
   }
 
-  InputDecoration _input(bool isDark, String label) => InputDecoration(
-        labelText: txs(label),
-        filled: true,
-        fillColor: isDark ? Colors.white.withOpacity(0.06) : Colors.white,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-      );
+  InputDecoration _input(bool isDark, String label) => JphUi.field(isDark, label);
 
   Future<void> _sheet(bool isDark, String title, List<Widget> Function(StateSetter set) body) => showAppSheet(
         context: context,

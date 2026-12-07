@@ -1,4 +1,5 @@
 import '../services/api_service.dart';
+import '../widgets/jph_form_ui.dart';
 import '../widgets/side_sheet.dart';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart' hide Text;
@@ -908,50 +909,17 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
   }) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: Glass.panel(isDark, r: 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  icon,
-                  color: subduedTextColor,
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '$label${isRequired ? ' *' : ''}',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: subduedTextColor,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: controller,
-              enabled: onTap == null,
-              maxLines: maxLines,
-              style: TextStyle(
-                fontSize: 16,
-                color: textColor,
-              ),
-              decoration: InputDecoration.collapsed(
-                hintText: hintText ?? (onTap != null
-                    ? AppLocalizations.of(context, 'tap_to_select')
-                    : AppLocalizations.of(context, 'enter_text')),
-                hintStyle: TextStyle(
-                  color: subduedTextColor,
-                ),
-              ),
-            ),
-          ],
-        ),
+      child: TextField(
+        controller: controller,
+        enabled: onTap == null,
+        maxLines: maxLines,
+        style: TextStyle(fontSize: 16, color: textColor),
+        decoration: JphUi.field(isDark, '$label${isRequired ? ' *' : ''}',
+            hint: hintText ?? (onTap != null
+                ? AppLocalizations.of(context, 'tap_to_select')
+                : AppLocalizations.of(context, 'enter_text')),
+            prefixIcon: Icon(icon, color: subduedTextColor, size: 20),
+            multiline: maxLines > 1),
       ),
     );
   }

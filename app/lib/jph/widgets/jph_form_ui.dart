@@ -123,32 +123,46 @@ class JphUi {
         child: Icon(icon, color: color, size: 22),
       );
 
-  /// A number / text field inside the same box.
+  /// THE data-entry field of the app (2026-12-07) — the design of «اسم المستخدم» / «كلمة المرور» on the login screen,
+  /// the reference: an outlined field (radius 12, a 2-px primary border while it has the focus, padding 16) whose label
+  /// sits inside it while it is empty and moves up into the border, animated, on focus or once it has a value. [hint]
+  /// shows only once the label has moved up. A multi-line field keeps its label at the first line.
+  static InputDecoration field(bool isDark, String label, {String? hint, Widget? prefixIcon, Widget? suffixIcon, String? suffixText,
+      String? prefixText, String? counterText, String? helperText, String? errorText, bool multiline = false, bool dense = false}) {
+    return InputDecoration(
+      labelText: txs(label),
+      hintText: hint == null ? null : txs(hint),
+      floatingLabelBehavior: FloatingLabelBehavior.auto,
+      alignLabelWithHint: multiline,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: sub(isDark).withOpacity(0.3))),
+      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.primary, width: 2)),
+      labelStyle: TextStyle(color: sub(isDark)),
+      hintStyle: TextStyle(color: sub(isDark).withOpacity(0.8), fontSize: 14),
+      contentPadding: dense ? const EdgeInsets.symmetric(horizontal: 12, vertical: 12) : const EdgeInsets.all(16),
+      isDense: dense,
+      prefixIcon: prefixIcon,
+      suffixIcon: suffixIcon,
+      suffixText: suffixText == null ? null : txs(suffixText),
+      prefixText: prefixText == null ? null : txs(prefixText),
+      counterText: counterText,
+      helperText: helperText == null ? null : txs(helperText),
+      errorText: errorText,
+    );
+  }
+
+  /// A number / text field — [field]'s floating label (the label is inside the field until it is used).
   static Widget input({required bool isDark, required String label, required TextEditingController controller,
       String? hint, IconData? icon, bool number = false, ValueChanged<String>? onChanged, String? suffix, bool big = true,
       bool obscure = false, ValueChanged<String>? onSubmitted}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: box(isDark),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-        Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: sub(isDark))),
-        TextField(
-          controller: controller,
-          onChanged: onChanged,
-          onSubmitted: onSubmitted,
-          obscureText: obscure,
-          keyboardType: number ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
-          decoration: InputDecoration(
-            hintText: txs(hint),
-            hintStyle: TextStyle(color: sub(isDark), fontSize: 13.5),
-            border: InputBorder.none,
-            prefixIcon: icon == null ? null : Icon(icon, color: primary(isDark), size: 22),
-            suffixText: txs(suffix),
-            contentPadding: const EdgeInsets.symmetric(vertical: 10),
-          ),
-          style: TextStyle(fontSize: big ? 17 : 14, fontWeight: FontWeight.w800, color: text(isDark)),
-        ),
-      ]),
+    return TextField(
+      controller: controller,
+      onChanged: onChanged,
+      onSubmitted: onSubmitted,
+      obscureText: obscure,
+      keyboardType: number ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
+      decoration: field(isDark, label, hint: hint, suffixText: suffix,
+          prefixIcon: icon == null ? null : Icon(icon, color: primary(isDark), size: 22)),
+      style: TextStyle(fontSize: big ? 16 : 14.5, fontWeight: FontWeight.w700, color: text(isDark)),
     );
   }
 

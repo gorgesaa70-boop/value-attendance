@@ -252,7 +252,7 @@ Future<String?> walletAskText(BuildContext context, String title, {String hint =
               minLines: 1,
               maxLength: 500,
               onChanged: (_) => set(() {}),
-              decoration: InputDecoration(hintText: txs(hint)),
+              decoration: InputDecoration(labelText: txs(hint), alignLabelWithHint: true),
             ),
           ]),
           actions: [

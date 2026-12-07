@@ -177,7 +177,7 @@ class _SalesTabState extends State<SalesTab> {
         context: context,
         builder: (ctx) => GlassAlertDialog(
           title: const Text('رفض البيعة'),
-          content: TextField(controller: reason, decoration:  InputDecoration(hintText: txs('السبب'))),
+          content: TextField(controller: reason, decoration: InputDecoration(labelText: txs('السبب'))),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('رجوع')),
             TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('رفض', style: TextStyle(color: Ar.red))),

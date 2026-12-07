@@ -358,7 +358,7 @@ class _ApproveTabState extends State<_ApproveTab> {
         child: GlassAlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
           title: const Text('سبب الرفض', style: TextStyle(fontWeight: FontWeight.w900)),
-          content: TextField(controller: reason, maxLines: 3, decoration:  InputDecoration(hintText: txs('اكتب السبب (إجباري)'))),
+          content: TextField(controller: reason, maxLines: 3, decoration: InputDecoration(labelText: txs('اكتب السبب (إجباري)'))),
           actions: [
             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('رجوع')),
             ElevatedButton(

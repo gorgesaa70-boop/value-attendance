@@ -504,7 +504,7 @@ class _ResForm {
               context: context,
               builder: (ctx) => GlassAlertDialog(
                 title: Text(label),
-                content: TextField(controller: c, autofocus: true),
+                content: TextField(controller: c, autofocus: true, decoration: InputDecoration(labelText: txs(label))),
                 actions: [
                   TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
                   FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('تمام')),
@@ -582,7 +582,7 @@ class _ResForm {
             context: context,
             builder: (ctx) => GlassAlertDialog(
               title: const Text('القسط كل كام شهر'),
-              content: TextField(controller: c, autofocus: true, keyboardType: TextInputType.number, decoration:  InputDecoration(suffixText: txs('شهر'))),
+              content: TextField(controller: c, autofocus: true, keyboardType: TextInputType.number, decoration: InputDecoration(labelText: txs('القسط كل كام شهر'), suffixText: txs('شهر'))),
               actions: [
                 TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
                 FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('تمام')),

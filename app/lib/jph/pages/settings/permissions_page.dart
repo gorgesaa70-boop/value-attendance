@@ -486,7 +486,7 @@ class _CompareTabState extends State<_CompareTab> {
     final pa = permsOf(_a), pb = permsOf(_b);
     DropdownButtonFormField<String> pick(String? v, ValueChanged<String?> on, String label) => DropdownButtonFormField<String>(
           value: v, isExpanded: true,
-          decoration: InputDecoration(labelText: txs(label), border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)), isDense: true),
+          decoration: InputDecoration(labelText: txs(label), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), isDense: true),
           items: roles.map((r) => DropdownMenuItem(value: '${r['key']}', child: Text('${r['nameAr']}'))).toList(),
           onChanged: on,
         );

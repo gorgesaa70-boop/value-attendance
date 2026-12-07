@@ -22,7 +22,9 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 /// Every employee can fill it. "اسم مسؤول المبيعات" is the employee who fills it (automatic); HR / the management
 /// may file it for a sales person they pick. Printed on the approved original (template client_intro v1).
 class ClientIntroPage extends StatelessWidget {
-  const ClientIntroPage({super.key});
+  /// opened from a lead: the new form starts with the client's name and phone (both still editable)
+  final String? clientName, phone;
+  const ClientIntroPage({super.key, this.clientName, this.phone});
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +42,7 @@ class ClientIntroPage extends StatelessWidget {
                   child: SwipeTabs(
                     isDark: isDark,
                     tabs: const [('استمارة جديدة', Icons.note_add_rounded), ('الاستمارات السابقة', Icons.folder_open_rounded)],
-                    pages: [_NewForm(isDark: isDark), _History(isDark: isDark)],
+                    pages: [_NewForm(isDark: isDark, clientName: clientName, phone: phone), _History(isDark: isDark)],
                   ),
                 ),
               ]),
@@ -86,7 +88,8 @@ Future<void> _print(BuildContext context, Map<String, dynamic> f) async {
 
 class _NewForm extends StatefulWidget {
   final bool isDark;
-  const _NewForm({required this.isDark});
+  final String? clientName, phone;
+  const _NewForm({required this.isDark, this.clientName, this.phone});
 
   @override
   State<_NewForm> createState() => _NewFormState();
@@ -107,6 +110,8 @@ class _NewFormState extends State<_NewForm> {
   @override
   void initState() {
     super.initState();
+    _client.text = widget.clientName ?? '';
+    _phone.text = widget.phone ?? '';
     if (_canPick) {
       ApiService.post({'action': 'getActiveEmployees'}).then((r) {
         if (!mounted) return;

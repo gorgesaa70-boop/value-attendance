@@ -481,30 +481,24 @@ class _MarketingCompanyFormPageState extends State<MarketingCompanyFormPage> {
     });
   }
 
-  Widget _labelled(bool isDark, String label, Widget child) => Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: TextStyle(fontSize: 14, color: isDark ? Colors.white70 : Ar.grey[700])),
-          const SizedBox(height: 4),
-          Container(decoration: Glass.tile(isDark, r: 12), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: child)),
-        ]),
+  /// a picker (date / list / person) framed like the floating-label text fields; its value or prompt is always shown, so the label sits on the border
+  Widget _labelled(bool isDark, String label, Widget child) => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: InputDecorator(decoration: JphUi.field(isDark, label, dense: true), isEmpty: false, child: child),
       );
 
   Widget _buildInfoField({required String label, required TextEditingController value, required IconData icon, required bool isDark,
       bool isPassword = false, TextInputType keyboardType = TextInputType.text}) =>
-      _labelled(isDark, label, Row(children: [
-        Icon(icon, color: isDark ? Colors.white70 : Ar.grey[600]),
-        const SizedBox(width: 12),
-        Expanded(
-          child: TextField(
-            controller: value,
-            keyboardType: keyboardType,
-            obscureText: isPassword,
-            style: TextStyle(fontSize: 16, color: isDark ? Colors.white : Colors.black),
-            decoration: const InputDecoration(border: InputBorder.none, contentPadding: EdgeInsets.symmetric(vertical: 16)),
-          ),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: TextField(
+          controller: value,
+          keyboardType: keyboardType,
+          obscureText: isPassword,
+          style: TextStyle(fontSize: 16, color: isDark ? Colors.white : Colors.black),
+          decoration: JphUi.field(isDark, label, prefixIcon: Icon(icon, color: isDark ? Colors.white70 : Ar.grey[600])),
         ),
-      ]));
+      );
 
   Widget _buildDateField(bool isDark) => _labelled(isDark, 'تاريخ التعاقد', Row(children: [
         Icon(Icons.calendar_today, color: isDark ? Colors.white70 : Ar.grey[600]),

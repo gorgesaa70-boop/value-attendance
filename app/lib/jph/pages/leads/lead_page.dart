@@ -14,6 +14,7 @@ import 'marketing_overview_page.dart' show qualityNames, qualityColor;
 import 'tasks_page.dart' show editTask;
 import 'deals_page.dart' show editDeal;
 import '../projects/brokerage_page.dart' show sellListingToLead;
+import '../../forms/client_intro_page.dart' show ClientIntroPage;
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// One lead (a side panel on the computer): its data, «إضافة أكشن», the reservation from it, the comments and replies,
@@ -217,11 +218,24 @@ class _LeadPageState extends State<LeadPage> {
     return LeadsShell(
         isDark: isDark,
         title: d?['lead'] == null ? tr('العميل') : '${lm(d!['lead'])['fullName']}',
+        action: _editBtn(isDark, d),
         child: d == null
             ? const Center(child: CircularProgressIndicator())
             : d['error'] != null
                 ? Center(child: Text('${d['error']}', style: TextStyle(color: JphUi.sub(isDark))))
                 : RefreshIndicator(onRefresh: _load, child: _body(isDark, d)),
+    );
+  }
+
+  /// «تعديل» (the pencil) in the header, beside the X: only for whoever may edit the lead
+  Widget? _editBtn(bool isDark, Map<String, dynamic>? d) {
+    if (d == null || d['error'] != null || lm(d['can'])['edit'] != true) return null;
+    final l = lm(d['lead']);
+    return IconButton(
+      key: const ValueKey('lead-edit'),
+      tooltip: tr('تعديل'),
+      onPressed: () async => _after(await editLead(context, isDark, _meta, lead: l, can: lm(d['can']))),
+      icon: Icon(Icons.edit_rounded, color: JphUi.text(isDark)),
     );
   }
 
@@ -251,6 +265,7 @@ class _LeadPageState extends State<LeadPage> {
                         style: TextStyle(fontSize: 13, color: JphUi.sub(isDark))),
                 ]),
               ),
+              if (_editBtn(isDark, d) case final edit?) edit,
               IconButton(tooltip: tr('قفل'), onPressed: () => Navigator.of(context).maybePop(), icon: const Icon(Icons.close_rounded)),
             ]),
           ),
@@ -267,6 +282,13 @@ class _LeadPageState extends State<LeadPage> {
     );
   }
 
+  /// whether every comment shows (else only the newest, with «المزيد»)
+  bool _allComments = false;
+
+  /// The lead's page, top to bottom: the repeated-lead decision (when there is one) → the client (name pills, the phone
+  /// with its stars) → the main actions (إضافة إجراء, اتصال, واتساب) → the temperature (ساخن / دافي / بارد) → the
+  /// follow-up (comments, WhatsApp, buyer requests, …) → the other actions, three a row, and «استمارة تعارف» →
+  /// the next follow-up → the lead's data. «تعديل» is in the header beside the X.
   Widget _body(bool isDark, Map<String, dynamic> d) {
     final l = lm(d['lead']);
     final can = lm(d['can']);
@@ -275,157 +297,276 @@ class _LeadPageState extends State<LeadPage> {
     final open = !const ['cancelled', 'done_deal', 'reservation'].contains(l['stage']);
     final kind = l['kind'] == 'cold' ? tr('مكالمات باردة') : tr('جديد');
     final rating = {'hot': (tr('ساخن 🔥'), Ar.red), 'warm': (tr('دافي'), Ar.amber), 'cold': (tr('بارد'), Ar.info)}[l['rating']];
-    return ListView(padding: EdgeInsets.fromLTRB(widget.sheet ? 20 : 14, 6, widget.sheet ? 20 : 14, 40), children: [
-      // ------------------------------------------------ a repeated lead: the management's «إنجاز»
-      if (can['resolveDuplicate'] == true)
-        Container(
-          margin: const EdgeInsets.only(bottom: 14),
-          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-          decoration: BoxDecoration(color: Ar.amber.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Ar.amber.withValues(alpha: 0.45))),
-          child: Row(children: [
-            const Icon(Icons.content_copy_rounded, color: Ar.amber),
-            const SizedBox(width: 10),
-            Expanded(child: Text(tr('ليد مكرر — محتاج قرار: يفضل عند القديم ولا يترحل للجديد'),
-                style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark)))),
-            FilledButton(onPressed: () => _resolveDuplicate(l), child: Text(tr('إنجاز'))),
-          ]),
-        ),
-      // ------------------------------------------------ the big avatar, its pills and the meta line
-      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        leadAvatar('${l['fullName']}', size: 72),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Wrap(spacing: 6, runSpacing: 6, children: [
-              pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}'), icon: stageIcon('${l['stage']}')),
-              if (rating != null) pill(rating.$1, rating.$2),
-              pill(kind, Ar.grey, dot: false),
-              if (_q['quality'] != null)
-                InkWell(
-                  onTap: _q['canClassify'] == true ? _classify : null,
-                  borderRadius: BorderRadius.circular(20),
-                  child: pill(tr(qualityNames['${_q['quality']}'] ?? '${_q['quality']}'), qualityColor('${_q['quality']}'), icon: Icons.verified_rounded),
-                ),
+    final actions = ll(d['actions']);
+    // the other actions (F), in their old order, each only for whoever had it before
+    final more = <(String, IconData, VoidCallback, Color?)>[
+      if (can['reserve'] == true) (tr('حجز'), Icons.bookmark_add_rounded, () => _reserve(isDark, l), null),
+      // «بيع / إيجار عقار»: one of the listed resale / rental properties, straight to this client (the lead follows the deal)
+      if (can['act'] == true && l['stage'] != 'done_deal')
+        (tr('بيع / إيجار عقار'), Icons.real_estate_agent_rounded, () async => _after(await sellListingToLead(context, isDark, l)), null),
+      if (can['assign'] == true)
+        (tr('تعيين'), Icons.switch_account_rounded, () async => _after(await assignLeads(context, isDark, _meta, [l['id']])), null),
+      if (can['refer'] == true) (tr('تعيين الإحالة'), Icons.group_add_rounded, () async => _after(await _refer(isDark, l)), null),
+      (tr('مهمة'), Icons.task_alt_rounded, () async => _after(await editTask(context, isDark, lead: l)), null),
+      if (lm(_meta['can'])['dealCreate'] == true && can['act'] == true)
+        (tr('تحويل العميل'), Icons.handshake_rounded, () async => _after(await editDeal(context, isDark, _meta, lead: l)), null),
+    ];
+    return LayoutBuilder(builder: (_, box) {
+      // a wide screen: the page keeps a readable column in the middle
+      final side = widget.sheet ? 20.0 : 14.0;
+      final pad = box.maxWidth > 760 + side * 2 ? (box.maxWidth - 760) / 2 : side;
+      return ListView(padding: EdgeInsets.fromLTRB(pad, 6, pad, 40), children: [
+        // ------------------------------------------------ a repeated lead: the management's «إنجاز»
+        if (can['resolveDuplicate'] == true)
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+            decoration: BoxDecoration(color: Ar.amber.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Ar.amber.withValues(alpha: 0.45))),
+            child: Row(children: [
+              const Icon(Icons.content_copy_rounded, color: Ar.amber),
+              const SizedBox(width: 10),
+              Expanded(child: Text(tr('ليد مكرر — محتاج قرار: يفضل عند القديم ولا يترحل للجديد'),
+                  style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark)))),
+              FilledButton(onPressed: () => _resolveDuplicate(l), child: Text(tr('إنجاز'))),
             ]),
-            const SizedBox(height: 8),
-            SelectableText(phone, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
-            // the client's stars (tap to give 1–5, tap the same again to clear)
-            Row(mainAxisSize: MainAxisSize.min, children: [
-              for (var i = 1; i <= 5; i++)
-                InkWell(
-                  onTap: can['act'] == true ? () => _stars(l, (l['stars'] ?? 0) == i ? 0 : i) : null,
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: Icon(i <= ((l['stars'] as num?) ?? 0) ? Icons.star_rounded : Icons.star_outline_rounded, size: 22, color: Ar.amber),
+          ),
+        // ------------------------------------------------ B. the client: avatar, pills, the phone with its stars beside it
+        Row(key: const ValueKey('lead-client'), crossAxisAlignment: CrossAxisAlignment.start, children: [
+          leadAvatar('${l['fullName']}', size: 72),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}'), icon: stageIcon('${l['stage']}')),
+                if (rating != null) pill(rating.$1, rating.$2),
+                pill(kind, Ar.grey, dot: false),
+                if (_q['quality'] != null)
+                  InkWell(
+                    onTap: _q['canClassify'] == true ? _classify : null,
+                    borderRadius: BorderRadius.circular(20),
+                    child: pill(tr(qualityNames['${_q['quality']}'] ?? '${_q['quality']}'), qualityColor('${_q['quality']}'), icon: Icons.verified_rounded),
+                  ),
+              ]),
+              const SizedBox(height: 8),
+              // one line always: a long number shrinks rather than pushing the stars under it
+              Row(children: [
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SelectableText(phone, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
                   ),
                 ),
+                const SizedBox(width: 10),
+                // the client's stars (tap to give 1–5, tap the same again to clear)
+                Row(key: const ValueKey('lead-stars'), mainAxisSize: MainAxisSize.min, children: [
+                  for (var i = 1; i <= 5; i++)
+                    InkWell(
+                      onTap: can['act'] == true ? () => _stars(l, (l['stars'] ?? 0) == i ? 0 : i) : null,
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(i <= ((l['stars'] as num?) ?? 0) ? Icons.star_rounded : Icons.star_outline_rounded, size: 22, color: Ar.amber),
+                      ),
+                    ),
+                ]),
+              ]),
+              const SizedBox(height: 2),
+              Text([
+                if (l['channel'] != null) '${lm(l['channel'])['name']}',
+                '${lm(l['assignedTo'])['name'] ?? tr('مش متوزع')}',
+                if (l['createdAt'] != null) 'اتضاف ${agoAr(l['createdAt'])}',
+              ].join(' · '), style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
             ]),
-            const SizedBox(height: 2),
-            Text([
-              if (l['channel'] != null) '${lm(l['channel'])['name']}',
-              '${lm(l['assignedTo'])['name'] ?? tr('مش متوزع')}',
-              if (l['createdAt'] != null) 'اتضاف ${agoAr(l['createdAt'])}',
-            ].join(' · '), style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
-          ]),
-        ),
-      ]),
-      const SizedBox(height: 16),
-      // ------------------------------------------------ the actions row: one filled, the rest outlined
-      Wrap(children: [
-        if (can['act'] == true && l['stage'] != 'done_deal')
-          dirBtn(isDark, tr('إضافة إجراء'), Icons.add_task_rounded, () async => _after(await addLeadAction(context, isDark, l, _meta)), primary: true),
-        dirBtn(isDark, tr('اتصال'), Icons.call_rounded, () => callPhone(phone, leadId: l['id']), color: Ar.green),
-        dirBtn(isDark, tr('واتساب'), Icons.chat_rounded, () => whatsAppWithTemplate(context, isDark, l), color: const Color(0xFF1FA855)),
-        if (can['reserve'] == true) dirBtn(isDark, tr('حجز'), Icons.bookmark_add_rounded, () => _reserve(isDark, l)),
-        // «بيع / إيجار عقار»: one of the listed resale / rental properties, straight to this client (the lead follows the deal)
-        if (can['act'] == true && l['stage'] != 'done_deal')
-          dirBtn(isDark, tr('بيع / إيجار عقار'), Icons.real_estate_agent_rounded, () async => _after(await sellListingToLead(context, isDark, l))),
-        if (can['edit'] == true)
-          dirBtn(isDark, tr('تعديل'), Icons.edit_rounded, () async => _after(await editLead(context, isDark, _meta, lead: l, can: can))),
-        if (can['assign'] == true)
-          dirBtn(isDark, tr('تعيين'), Icons.switch_account_rounded, () async => _after(await assignLeads(context, isDark, _meta, [l['id']]))),
-        if (can['refer'] == true) dirBtn(isDark, tr('تعيين الإحالة'), Icons.group_add_rounded, () async => _after(await _refer(isDark, l))),
-        dirBtn(isDark, tr('مهمة'), Icons.task_alt_rounded, () async => _after(await editTask(context, isDark, lead: l))),
-        if (lm(_meta['can'])['dealCreate'] == true && can['act'] == true)
-          dirBtn(isDark, tr('تحويل العميل'), Icons.handshake_rounded, () async => _after(await editDeal(context, isDark, _meta, lead: l))),
-        if (can['act'] == true && const ['meeting', 'reschedule'].contains(l['stage']))
-          dirBtn(isDark, tr('تسجيل الحضور'), Icons.where_to_vote_rounded, () async => _after(await leadCheckIn(context, isDark, l)), color: Ar.green),
-      ]),
-      if (l['pending'] == true || l['overdue'] == true) ...[
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: Ar.red.withOpacity(0.10), borderRadius: BorderRadius.circular(14)),
-          child: Text(l['pending'] == true ? tr('الليد اتوزع ولسه محدش عمل عليه أكشن') : 'معاد المتابعة عدّى: ${whenAr(next)}',
-              style: const TextStyle(color: Ar.red, fontWeight: FontWeight.w800)),
-        ),
-      ] else if (next != null && open) ...[
-        sectionLabel(tr('المتابعة الجاية'), isDark),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: Ar.accent.withOpacity(0.10), borderRadius: BorderRadius.circular(14)),
-          child: Row(children: [
-            Icon(Icons.event_rounded, color: Ar.accent.shade700, size: 20),
+          ),
+        ]),
+        const SizedBox(height: 16),
+        // ------------------------------------------------ C. the main actions, the full width
+        Column(key: const ValueKey('lead-main-actions'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (can['act'] == true && l['stage'] != 'done_deal')
+            _wideBtn(isDark, tr('إضافة إجراء'), Icons.add_task_rounded, () async => _after(await addLeadAction(context, isDark, l, _meta)), primary: true),
+          Row(children: [
+            Expanded(child: _wideBtn(isDark, tr('اتصال'), Icons.call_rounded, () => callPhone(phone, leadId: l['id']), color: Ar.green)),
             const SizedBox(width: 8),
-            Text(whenAr(next), style: TextStyle(fontWeight: FontWeight.w800, color: Ar.accent.shade700)),
+            Expanded(child: _wideBtn(isDark, tr('واتساب'), Icons.chat_rounded, () => whatsAppWithTemplate(context, isDark, l), color: const Color(0xFF1FA855))),
+          ]),
+          if (can['act'] == true && const ['meeting', 'reschedule'].contains(l['stage']))
+            _wideBtn(isDark, tr('تسجيل الحضور'), Icons.where_to_vote_rounded, () async => _after(await leadCheckIn(context, isDark, l)), color: Ar.green),
+        ]),
+        // ------------------------------------------------ D. the temperature, the full width
+        if (can['act'] == true || can['edit'] == true) ...[
+          sectionLabel(tr('تقييم العميل'), isDark),
+          Row(key: const ValueKey('lead-temperature'), children: [
+            for (final (i, r) in [('hot', tr('ساخن 🔥'), Ar.red), ('warm', tr('دافي'), Ar.amber), ('cold', tr('بارد'), Ar.info)].indexed) ...[
+              if (i > 0) const SizedBox(width: 8),
+              Expanded(child: _tempBtn(isDark, r.$2, r.$3, l['rating'] == r.$1, () async {
+                final on = l['rating'] != r.$1;
+                final res = await lpost('/leads/${l['id']}', {'rating': on ? r.$1 : null}, method: 'patch', ok: tr('اتحفظ ✅'));
+                if (mounted) JphUi.toast(context, res);
+                _after(res['success'] == true);
+              })),
+            ],
+          ]),
+        ],
+        // ------------------------------------------------ E. the follow-up: comments (the newest; «المزيد» for the rest), WhatsApp, …
+        sectionLabel(tr('المتابعة'), isDark),
+        SingleChildScrollView(
+          key: const ValueKey('lead-activity'),
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            for (final t in [
+              ('comments', tr('التعليقات'), Icons.forum_rounded),
+              ('whatsapp', tr('واتساب'), Icons.chat_rounded),
+              ('request', tr('طلبات المشتري'), Icons.manage_search_rounded),
+              ('units', tr('الحجوزات'), Icons.home_work_rounded),
+              ('files', tr('المرفقات'), Icons.attach_file_rounded),
+              ('checkins', tr('تسجيلات الحضور'), Icons.where_to_vote_rounded),
+              if (can['log'] == true) ('log', tr('سجل الخط الزمني'), Icons.history_rounded),
+            ])
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 6),
+                child: ChoiceChip(
+                  selected: _tab == t.$1,
+                  avatar: Icon(t.$3, size: 18),
+                  label: Text(t.$2, style: const TextStyle(fontWeight: FontWeight.w800)),
+                  onSelected: (_) => setState(() => _tab = t.$1),
+                ),
+              ),
           ]),
         ),
-      ],
-      if (can['act'] == true || can['edit'] == true) ...[
-        sectionLabel(tr('تقييم العميل'), isDark),
-        Wrap(crossAxisAlignment: WrapCrossAlignment.center, runSpacing: 6, children: [
-          for (final r in [('hot', tr('ساخن 🔥'), Ar.red), ('warm', tr('دافي'), Ar.amber), ('cold', tr('بارد'), Ar.info)])
-            Padding(
-              padding: const EdgeInsetsDirectional.only(end: 6),
-              child: ChoiceChip(
-                selected: l['rating'] == r.$1,
-                selectedColor: r.$3.withOpacity(0.3),
-                label: Text(r.$2, style: const TextStyle(fontWeight: FontWeight.w800)),
-                onSelected: (v) async {
-                  final res = await lpost('/leads/${l['id']}', {'rating': v ? r.$1 : null}, method: 'patch', ok: tr('اتحفظ ✅'));
-                  if (mounted) JphUi.toast(context, res);
-                  _after(res['success'] == true);
-                },
+        const SizedBox(height: 10),
+        if (_tab == 'comments') ...[
+          ..._comments(isDark, _allComments ? actions : actions.take(1).toList()),
+          if (actions.length > 1)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                key: const ValueKey('lead-comments-more'),
+                onPressed: () => setState(() => _allComments = !_allComments),
+                icon: Icon(_allComments ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+                label: Text(_allComments ? tr('أقل') : '${tr('المزيد')} (${actions.length - 1})'),
               ),
             ),
-        ]),
-      ],
-      sectionLabel(tr('البيانات'), isDark),
-      _info(isDark, l, d),
-      sectionLabel(tr('المتابعة'), isDark),
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(children: [
-          for (final t in [
-            ('comments', tr('التعليقات'), Icons.forum_rounded),
-            ('whatsapp', tr('واتساب'), Icons.chat_rounded),
-            ('request', tr('طلبات المشتري'), Icons.manage_search_rounded),
-            ('units', tr('الحجوزات'), Icons.home_work_rounded),
-            ('files', tr('المرفقات'), Icons.attach_file_rounded),
-            ('checkins', tr('تسجيلات الحضور'), Icons.where_to_vote_rounded),
-            if (can['log'] == true) ('log', tr('سجل الخط الزمني'), Icons.history_rounded),
-          ])
+        ],
+        if (_tab == 'whatsapp') LeadWhatsApp(key: ValueKey('wa-${l['id']}-$_waTick'), isDark: isDark, lead: l, onSent: () => setState(() => _waTick++)),
+        if (_tab == 'units') ..._units(isDark, ll(d['units'])),
+        if (_tab == 'log') ..._log(isDark, ll(d['logs'])),
+        if (const ['request', 'files', 'checkins'].contains(_tab))
+          LeadExtra(key: ValueKey('$_tab-${l['id']}-${l['lastActionAt']}'), isDark: isDark, lead: l, meta: _meta, canWork: can['act'] == true, part: _tab),
+        // ------------------------------------------------ F. the other actions: three a row, then «استمارة تعارف»
+        const SizedBox(height: 16),
+        Column(key: const ValueKey('lead-more-actions'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (var i = 0; i < more.length; i += 3)
             Padding(
-              padding: const EdgeInsetsDirectional.only(end: 6),
-              child: ChoiceChip(
-                selected: _tab == t.$1,
-                avatar: Icon(t.$3, size: 18),
-                label: Text(t.$2, style: const TextStyle(fontWeight: FontWeight.w800)),
-                onSelected: (_) => setState(() => _tab = t.$1),
+              padding: const EdgeInsets.only(bottom: 8),
+              child: IntrinsicHeight(
+                child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  for (final (j, b) in more.skip(i).take(3).indexed) ...[
+                    if (j > 0) const SizedBox(width: 8),
+                    // the width follows the label: a longer label gets a wider button
+                    Expanded(flex: b.$1.characters.length + 6, child: _gridBtn(isDark, b.$1, b.$2, b.$3, color: b.$4)),
+                  ],
+                ]),
               ),
             ),
+          // a marketing company reads the lead only; the form is every employee's (as in «استمارات»)
+          if (!AppNav.partner)
+            _wideBtn(isDark, tr('استمارة تعارف'), Icons.person_search_rounded,
+                () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ClientIntroPage(clientName: '${l['fullName'] ?? ''}', phone: phone)))),
         ]),
-      ),
-      const SizedBox(height: 10),
-      if (_tab == 'comments') ..._comments(isDark, ll(d['actions'])),
-      if (_tab == 'whatsapp') LeadWhatsApp(key: ValueKey('wa-${l['id']}-$_waTick'), isDark: isDark, lead: l, onSent: () => setState(() => _waTick++)),
-      if (_tab == 'units') ..._units(isDark, ll(d['units'])),
-      if (_tab == 'log') ..._log(isDark, ll(d['logs'])),
-      if (const ['request', 'files', 'checkins'].contains(_tab))
-        LeadExtra(key: ValueKey('$_tab-${l['id']}-${l['lastActionAt']}'), isDark: isDark, lead: l, meta: _meta, canWork: can['act'] == true, part: _tab),
-    ]);
+        // ------------------------------------------------ G. the next follow-up
+        if (l['pending'] == true || l['overdue'] == true) ...[
+          const SizedBox(height: 6),
+          Container(
+            key: const ValueKey('lead-next'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: Ar.red.withOpacity(0.10), borderRadius: BorderRadius.circular(14)),
+            child: Text(l['pending'] == true ? tr('الليد اتوزع ولسه محدش عمل عليه أكشن') : 'معاد المتابعة عدّى: ${followUpWhen(next)}',
+                style: const TextStyle(color: Ar.red, fontWeight: FontWeight.w800)),
+          ),
+        ] else if (next != null && open) ...[
+          sectionLabel(tr('المتابعة الجاية'), isDark),
+          Container(
+            key: const ValueKey('lead-next'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: Ar.accent.withOpacity(0.10), borderRadius: BorderRadius.circular(14)),
+            child: Row(children: [
+              Icon(Icons.event_rounded, color: Ar.accent.shade700, size: 20),
+              const SizedBox(width: 8),
+              Expanded(child: Text(followUpWhen(next), style: TextStyle(fontWeight: FontWeight.w800, color: Ar.accent.shade700))),
+            ]),
+          ),
+        ],
+        // ------------------------------------------------ H. the lead's data (رقم الليد first), at the bottom
+        sectionLabel(tr('البيانات'), isDark),
+        KeyedSubtree(key: const ValueKey('lead-data'), child: _info(isDark, l, d)),
+      ]);
+    });
   }
+
+  /// a full-width button of the lead's page (the main actions, «استمارة تعارف»)
+  Widget _wideBtn(bool isDark, String label, IconData icon, VoidCallback? onTap, {bool primary = false, Color? color}) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: SizedBox(
+          height: 48,
+          child: primary
+              ? ElevatedButton.icon(
+                  onPressed: onTap,
+                  icon: Icon(icon, size: 20),
+                  label: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                  style: ElevatedButton.styleFrom(backgroundColor: color ?? Ar.accent.shade700, foregroundColor: Colors.white, elevation: 3,
+                      shadowColor: (color ?? Ar.accent).withOpacity(0.4), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                )
+              : OutlinedButton.icon(
+                  onPressed: onTap,
+                  icon: Icon(icon, size: 20, color: color ?? JphUi.text(isDark)),
+                  label: Text(label, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: color ?? JphUi.text(isDark))),
+                  style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: (color ?? (isDark ? Colors.white24 : const Color(0xFFDAD8D4))).withOpacity(color == null ? 1 : 0.6)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                ),
+        ),
+      );
+
+  /// one of the other actions, three a row: the icon over its label (two lines at most, so a long label never cuts)
+  Widget _gridBtn(bool isDark, String label, IconData icon, VoidCallback onTap, {Color? color}) => OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          minimumSize: const Size(0, 60),
+          side: BorderSide(color: isDark ? Colors.white24 : const Color(0xFFDAD8D4)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 20, color: color ?? JphUi.text(isDark)),
+          const SizedBox(height: 4),
+          Text(label, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, height: 1.2, color: color ?? JphUi.text(isDark))),
+        ]),
+      );
+
+  /// ساخن / دافي / بارد: a third of the width each; the chosen one is filled with its colour, tapping it again clears it
+  Widget _tempBtn(bool isDark, String label, Color color, bool on, VoidCallback onTap) => Material(
+        color: on ? color.withOpacity(0.22) : Colors.transparent,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12), side: BorderSide(color: on ? color : (isDark ? Colors.white24 : const Color(0xFFDAD8D4)), width: on ? 1.6 : 1)),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: SizedBox(
+            height: 44,
+            child: Center(
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (on) ...[Icon(Icons.check_rounded, size: 18, color: color), const SizedBox(width: 4)],
+                Flexible(
+                  child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w800, color: on ? color : JphUi.text(isDark))),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      );
 
   Widget _info(bool isDark, Map<String, dynamic> l, Map<String, dynamic> d) {
     Widget kv(String k, String v) => Padding(

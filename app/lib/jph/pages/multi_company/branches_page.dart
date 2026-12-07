@@ -231,7 +231,7 @@ class _BranchesPageState extends State<BranchesPage> {
                 controller: codeController,
                 decoration: InputDecoration(
                   labelText: AppLocalizations.of(dialogContext, 'branch_code'),
-                  border: const OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
               const SizedBox(height: 12),
@@ -239,7 +239,7 @@ class _BranchesPageState extends State<BranchesPage> {
                 controller: nameController,
                 decoration: InputDecoration(
                   labelText: AppLocalizations.of(dialogContext, 'branch_name'),
-                  border: const OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
               const SizedBox(height: 12),
@@ -248,7 +248,7 @@ class _BranchesPageState extends State<BranchesPage> {
                 decoration: InputDecoration(
                   labelText:
                       AppLocalizations.of(dialogContext, 'branch_address'),
-                  border: const OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
               const SizedBox(height: 12),
@@ -256,7 +256,7 @@ class _BranchesPageState extends State<BranchesPage> {
                 controller: phoneController,
                 decoration: InputDecoration(
                   labelText: AppLocalizations.of(dialogContext, 'branch_phone'),
-                  border: const OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
               const SizedBox(height: 12),
@@ -265,7 +265,7 @@ class _BranchesPageState extends State<BranchesPage> {
                 decoration: InputDecoration(
                   labelText:
                       AppLocalizations.of(dialogContext, 'branch_timezone'),
-                  border: const OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
             ],

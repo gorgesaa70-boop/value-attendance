@@ -58,7 +58,7 @@ class _CommissionProjectPageState extends State<CommissionProjectPage> {
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             const Text('السجل هيفضل محفوظ بقيمه الأصلية، بس العمولة هتتشال من المرتب.'),
             const SizedBox(height: 10),
-            TextField(controller: reason, maxLines: 2, decoration:  InputDecoration(hintText: txs('السبب (إجباري)'))),
+            TextField(controller: reason, maxLines: 2, decoration: InputDecoration(labelText: txs('السبب (إجباري)'))),
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('رجوع')),

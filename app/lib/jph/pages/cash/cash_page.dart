@@ -1241,7 +1241,7 @@ Future<String?> _askText(BuildContext context, bool isDark, String title, String
       textDirection: ui.TextDirection.rtl,
       child: AlertDialog(
         title: Text(title),
-        content: TextField(controller: c, autofocus: true),
+        content: TextField(controller: c, autofocus: true, decoration: InputDecoration(labelText: txs(title))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
           ElevatedButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('تمام')),

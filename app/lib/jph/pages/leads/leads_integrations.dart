@@ -118,7 +118,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       child: DropdownButtonFormField<String?>(
         initialValue: value,
         isExpanded: true,
-        decoration: InputDecoration(labelText: tr('الحملة اللي الليدز تنزل عليها'), border: const OutlineInputBorder()),
+        decoration: InputDecoration(labelText: tr('الحملة اللي الليدز تنزل عليها'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
         items: [
           DropdownMenuItem<String?>(value: null, child: Text(tr('من غير حملة'))),
           for (final c in cs) DropdownMenuItem<String?>(value: '${c['id']}', child: Text('${c['name']}', overflow: TextOverflow.ellipsis)),

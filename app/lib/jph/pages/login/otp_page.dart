@@ -1,3 +1,4 @@
+import '../../widgets/jph_form_ui.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart' hide Text;
@@ -654,9 +655,7 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
   Widget build(BuildContext context) {
     final isDark = Provider.of<AppController>(context).isDark;
     final accent = isDark ? AppColors.primaryLight : AppColors.primary;
-    InputDecoration dec(String l) => InputDecoration(
-          labelText: txs(l),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+    InputDecoration dec(String l) => JphUi.field(Theme.of(context).brightness == Brightness.dark, l,
           suffixIcon: IconButton(icon: Icon(_hide ? Icons.visibility_off : Icons.visibility), onPressed: () => setState(() => _hide = !_hide)),
         );
     return AppBackground(

@@ -1,3 +1,4 @@
+import '../../widgets/jph_form_ui.dart';
 import '../../widgets/side_sheet.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:provider/provider.dart';
@@ -219,7 +220,7 @@ class _PositionsPageState extends State<PositionsPage> {
     return out;
   }
 
-  InputDecoration _input(String label) => InputDecoration(labelText: txs(label), border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)));
+  InputDecoration _input(String label) => JphUi.field(Theme.of(context).brightness == Brightness.dark, label);
 
   Future<void> _editPosition(Map<String, dynamic>? r) async {
     final name = TextEditingController(text: '${r?['name_ar'] ?? ''}');
