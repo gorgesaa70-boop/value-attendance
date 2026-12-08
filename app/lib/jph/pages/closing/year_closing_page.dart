@@ -39,7 +39,7 @@ num? _n(Object? v) => v is num ? v : num.tryParse('${v ?? ''}');
 /// «غير متاح» for a figure the system does not have — never 0
 String _money(Object? v) => _n(v) == null ? 'غير متاح' : JphUi.money(v);
 
-const _yearStatus = <String, (String, Color)>{
+Map<String, (String, Color)> get _yearStatus => <String, (String, Color)>{
   'not_started': ('لم تبدأ', Ar.grey),
   'in_review': ('قيد المراجعة', Ar.info),
   'needs_attention': ('تحتاج انتباه', Ar.amber),
@@ -48,7 +48,7 @@ const _yearStatus = <String, (String, Color)>{
   'closed': ('مقفولة', Ar.accent),
   'reopened': ('اتفتحت تاني', Ar.amber),
 };
-const _itemStatus = <String, (String, Color, IconData)>{
+Map<String, (String, Color, IconData)> get _itemStatus => <String, (String, Color, IconData)>{
   'not_reviewed': ('لم يُراجع', Ar.grey, Icons.radio_button_unchecked_rounded),
   'reviewed': ('تمت المراجعة', Ar.green, Icons.check_circle_rounded),
   'needs_attention': ('محتاج انتباه', Ar.amber, Icons.error_outline_rounded),
@@ -56,12 +56,12 @@ const _itemStatus = <String, (String, Color, IconData)>{
   'resolved': ('اتحل', Ar.green, Icons.task_alt_rounded),
   'exception': ('استثناء معتمد', Ar.info, Icons.verified_rounded),
 };
-const _severity = <String, (String, Color)>{
+Map<String, (String, Color)> get _severity => <String, (String, Color)>{
   'info': ('للعلم', Ar.info),
   'review': ('محتاج مراجعة', Ar.amber),
   'blocking': ('مانع للتقفيل', Ar.red),
 };
-const _issueStatus = <String, (String, Color)>{
+Map<String, (String, Color)> get _issueStatus => <String, (String, Color)>{
   'open': ('مفتوحة', Ar.red),
   'resolved': ('اتحلت', Ar.green),
   'exception': ('استثناء معتمد', Ar.info),

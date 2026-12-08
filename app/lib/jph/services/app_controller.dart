@@ -3,8 +3,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:ui';
+import '../theme/appearance.dart';
 
-class AppController extends ChangeNotifier {
+class AppController extends ChangeNotifier with WidgetsBindingObserver {
   ThemeMode _themeMode = ThemeMode.dark; // dark by default
   Locale _locale = const Locale('ar');
   bool _isRTL = true;
@@ -53,6 +54,88 @@ class AppController extends ChangeNotifier {
 
   AppController() {
     _initWithDefaults();
+    try {
+      WidgetsBinding.instance.addObserver(this);
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------- «المظهر» (2026-12-08)
+  // the signed-in person's own look, kept on this device under their id: changing it changes nobody else's app
+
+  Appearance _appearance = Appearance.defaults;
+  String? _appearanceUid;
+  bool _appearanceLoaded = false;
+  Appearance get appearance => _appearance;
+
+  /// load [uid]'s own look (once per person); a person who never changed it gets the default look
+  Future<void> useAppearanceOf(String? uid) async {
+    if (_appearanceLoaded && _appearanceUid == uid) return;
+    _appearanceUid = uid;
+    _appearanceLoaded = true;
+    final saved = uid == null ? null : await Appearance.load(uid);
+    if (_appearanceUid != uid) return; // another person signed in meanwhile
+    final a = saved ?? Appearance.defaults.copyWith(theme: _appearance.theme == 'system' ? 'system' : (isDark ? 'dark' : 'light'));
+    _apply(a, save: false);
+  }
+
+  /// change the look (the whole app follows at once) and keep it for this person only
+  Future<void> setAppearance(Appearance a) async {
+    _apply(a, save: true);
+  }
+
+  void _apply(Appearance a, {required bool save}) {
+    final themeChanged = a.theme != _appearance.theme;
+    _appearance = a;
+    Appearance.current = a;
+    final mode = _resolve(a.theme);
+    if (mode != _themeMode || themeChanged) {
+      _themeMode = mode;
+      SharedPreferences.getInstance().then((p) => p.setInt('theme_mode', a.theme == 'system' ? 0 : (mode == ThemeMode.dark ? 2 : 1))).catchError((_) => true);
+    }
+    Appearance.dark = _themeMode == ThemeMode.dark;
+    if (save) Appearance.save(_appearanceUid, a);
+    notifyListeners();
+    _rebuildAll();
+  }
+
+  ThemeMode _resolve(String theme) {
+    if (theme == 'light') return ThemeMode.light;
+    if (theme == 'dark') return ThemeMode.dark;
+    Brightness b;
+    try {
+      b = WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    } catch (_) {
+      b = Brightness.dark;
+    }
+    return b == Brightness.dark ? ThemeMode.dark : ThemeMode.light;
+  }
+
+  /// «تلقائي»: the phone switched between light and dark
+  @override
+  void didChangePlatformBrightness() {
+    if (_appearance.theme != 'system') return;
+    final mode = _resolve('system');
+    if (mode == _themeMode) return;
+    _themeMode = mode;
+    Appearance.dark = mode == ThemeMode.dark;
+    notifyListeners();
+    _rebuildAll();
+  }
+
+  /// the colours are read while each page draws: every page already open draws again with the new look
+  void _rebuildAll() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      void mark(Element e) {
+        e.markNeedsBuild();
+        e.visitChildren(mark);
+      }
+      try {
+        WidgetsBinding.instance.rootElement?.visitChildren(mark);
+      } catch (_) {}
+    });
+    try {
+      WidgetsBinding.instance.scheduleFrame();
+    } catch (_) {}
   }
 
   void _initWithDefaults() {
@@ -98,12 +181,15 @@ class AppController extends ChangeNotifier {
       // الثيم
       final themeIndex = prefs.getInt('theme_mode') ?? 2; // dark unless the user picked light
       if (themeIndex == 0) {
-        final brightness = window.platformBrightness;
-        _themeMode = brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light;
-        await prefs.setInt('theme_mode', _themeMode == ThemeMode.dark ? 2 : 1);
+        // «تلقائي»: follows the phone (2026-12-08: kept, no longer turned into light / dark)
+        _themeMode = _resolve('system');
+        _appearance = _appearance.copyWith(theme: 'system');
       } else {
         _themeMode = themeIndex == 2 ? ThemeMode.dark : ThemeMode.light;
+        _appearance = _appearance.copyWith(theme: themeIndex == 2 ? 'dark' : 'light');
       }
+      Appearance.current = _appearance;
+      Appearance.dark = _themeMode == ThemeMode.dark;
 
       _userPhoto = prefs.getString('user_photo');
       _userUid = prefs.getString('user_uid');
@@ -381,16 +467,10 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
-    if (mode == ThemeMode.system) mode = ThemeMode.light;
-    if (_themeMode == mode) return;
-    _themeMode = mode;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt('theme_mode', mode == ThemeMode.dark ? 2 : 1);
-    } catch (e) {
-      print('❌ خطأ في حفظ الثيم: $e');
-    }
-    notifyListeners();
+    // 2026-12-08: the theme is part of the person's «المظهر» («تلقائي» follows the phone)
+    final name = mode == ThemeMode.system ? 'system' : (mode == ThemeMode.dark ? 'dark' : 'light');
+    if (name == _appearance.theme && _resolve(name) == _themeMode) return;
+    _apply(_appearance.copyWith(theme: name), save: _appearanceUid != null);
   }
 
   Future<void> setThemeByName(String themeName) async {

@@ -802,9 +802,10 @@ class _LeaveRequestPageState extends State<LeaveRequestPage> {
 
   // زر اختيار الموظف - بنفس شكل تقرير الحضور
   Widget _buildEmployeeDropdown(bool isDark, Color textColor, Color subduedTextColor) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: Glass.panel(isDark, r: 20),
+    return InputDecorator(
+      // 2026-12-08: the field's name sits in its border (like «الاسم» / «كلمة المرور»)
+      decoration: JphUi.field(isDark, 'الموظف').copyWith(contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+      isEmpty: false,
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: _selectedEmployeeId,

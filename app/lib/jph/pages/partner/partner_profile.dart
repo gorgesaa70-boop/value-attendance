@@ -80,7 +80,7 @@ class _PartnerTopBarState extends State<PartnerTopBar> {
               color: isDark ? Colors.white.withOpacity(0.15) : AppColors.primary.withOpacity(0.1),
               border: Border.all(color: isDark ? Colors.white.withOpacity(0.2) : AppColors.primary.withOpacity(0.2), width: 1),
             ),
-            child: const Icon(Icons.notifications, size: 24, color: Ar.info),
+            child: Icon(Icons.notifications, size: 24, color: Ar.info),
           ),
         ),
         Column(children: [

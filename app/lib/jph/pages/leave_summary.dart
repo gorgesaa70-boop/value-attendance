@@ -1,3 +1,4 @@
+import '../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/design/glass_perf.dart';
 import '../widgets/side_sheet.dart';
 import 'dart:ui' as ui;
@@ -412,20 +413,11 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              'حالة الطلب:',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: isDark ? Colors.white70 : Colors.black54,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                              decoration: Glass.panel(isDark, r: 14),
-                              child: DropdownButton<String>(
+                            InputDecorator(
+  // 2026-12-08: the field's name sits in its border (like «الاسم» / «كلمة المرور»)
+  decoration: JphUi.field(isDark, 'حالة الطلب').copyWith(contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+  isEmpty: false,
+  child: DropdownButtonHideUnderline(child: DropdownButton<String>(
                                 value: _statusFilter,
                                 isExpanded: true,
                                 underline: const SizedBox(),
@@ -473,8 +465,8 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
                                     child: Text(displayText),
                                   );
                                 }).toList(),
-                              ),
-                            ),
+                              )),
+),
                           ],
                         ),
                       ),

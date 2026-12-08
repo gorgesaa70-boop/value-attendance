@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
+import 'appearance.dart';
+
 class AppColors {
   // =================== PRIMARY COLORS — the «Ardena» orange (accent #ff6a3d, fill #d4401a, light-mode #e2501f) ===================
-  static const Color primary = Color(0xFFE2501F);
-  static const Color primaryLight = Color(0xFFFF6A3D);
-  static const Color primaryDark = Color(0xFFD4401A);
-  static const Color primaryContainer = Color(0xFFFFE3D8);
+  // 2026-12-08: these follow the person's own «المظهر» colour; untouched it is exactly the orange above
+  static Color get primary => Appearance.current.isDefaultColors ? const Color(0xFFE2501F) : Appearance.current.primaryFill;
+  static Color get primaryLight => Appearance.current.isDefaultColors ? const Color(0xFFFF6A3D) : Appearance.current.primaryBright(true);
+  static Color get primaryDark => Appearance.current.isDefaultColors ? const Color(0xFFD4401A) : Appearance.darken(Appearance.current.primaryFill, 0.06);
+  static Color get primaryContainer => Appearance.current.isDefaultColors ? const Color(0xFFFFE3D8) : Color.lerp(Appearance.current.primaryFill, Colors.white, 0.85)!;
   static const Color onPrimary = Color(0xFFFFFFFF);
 
   // =================== SECONDARY COLORS ===================
@@ -54,10 +57,7 @@ class AppColors {
   static const Color glassDark = Color(0x10262624);
 
   // =================== GRADIENT COLORS ===================
-  static const List<Color> primaryGradient = [
-    Color(0xFFE2501F),
-    Color(0xFFFF6A3D),
-  ];
+  static List<Color> get primaryGradient => [primary, primaryLight];
 
   static const List<Color> secondaryGradient = [
     Color(0xFF4FCF73),

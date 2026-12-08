@@ -1,6 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, cast, insertEmployee, PW, type Harness } from './helpers.ts';
+import { readFileSync } from 'node:fs';
+import { harness, cast, insertEmployee, regrantAppRole, PW, type Harness } from './helpers.ts';
+import { forgetPrefsTable } from '../src/modules/notify.ts';
 import { RING_TYPES, SELF_RING_TYPES } from '../src/lib/fcm.ts';
 import { categoryOf } from '../src/lib/notification-categories.ts';
 
@@ -17,7 +19,10 @@ const calls = async (to: string) => (await h.db.query(
   `SELECT type, title, body, entity_id FROM notifications WHERE recipient_id = $1 AND type = 'manager_call' ORDER BY created_at, id`, [to])).rows;
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { migrationsExcept: [] }); c = await cast(h);
+  // «إعدادات الإشعارات» (094) installed, as in production
+  await h.db.tx(async (q) => { await q.query(readFileSync(new URL('../../db/proposed/094_shift_attendance_policies.sql', import.meta.url), 'utf8')); });
+  await regrantAppRole(h); forgetPrefsTable();
   await h.db.query(`INSERT INTO work_locations (name, lat, lng, radius_m) VALUES ('المكتب', $1, $2, 100)`, [OFFICE.lat, OFFICE.lng]);
   await h.db.query(`UPDATE employees SET device_lock = false WHERE id = $1`, [c.ids.e1]);
   // the accountant holds the «مسؤول إداري» position
@@ -29,10 +34,10 @@ before(async () => {
 });
 after(async () => { await h.close(); });
 
-test('manager_call rings the employee (data-only ring push) and is always delivered', () => {
+test('manager_call rings the employee (data-only ring push); it follows «الحضور والانصراف»', () => {
   assert.ok(SELF_RING_TYPES.has('manager_call'));
   assert.ok(RING_TYPES.has('manager_call'));
-  assert.equal(categoryOf('manager_call'), null, 'no preference can silence it');
+  assert.equal(categoryOf('manager_call'), 'attendance', '2026-12-08: nothing is mandatory — «الحضور والانصراف» off silences it');
 });
 
 test('the general manager rings an employee with «ابدأ عملك الآن» by default', async () => {
@@ -118,4 +123,17 @@ test('never automatic: a check-in on one phone and a silent second phone ring no
     AND (type IN ('checkin_other_phone', 'tracking_phone_off') OR body = 'ابدأ عملك الآن') AND type <> 'manager_call'`, [c.ids.e1])).rows;
   assert.deepEqual(auto, []);
   assert.equal((await h.db.query(`SELECT count(*)::int AS n FROM audit_log WHERE action IN ('tracking.phone_nudged', 'tracking.checkin_call')`)).rows[0].n, 0);
+});
+
+test('an employee who turned off «الحضور والانصراف» is not rung; the sender is told why', async () => {
+  at('2026-03-10T09:30:00Z');
+  const off = await h.call(c.t.e2, 'PUT', '/me/notification-preferences', { categories: [{ key: 'attendance', enabled: false }] });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  const before = (await calls(c.ids.e2)).length;
+  const r = await h.call(gmTok, 'POST', `/employees/${c.ids.e2}/call`, {});
+  assert.equal(r.status, 422);
+  assert.equal(r.body.error.details.reason, 'muted');
+  assert.equal((await calls(c.ids.e2)).length, before);
+  assert.equal((await h.call(c.t.e2, 'PUT', '/me/notification-preferences', { categories: [{ key: 'attendance', enabled: true }] })).status, 200);
+  assert.equal((await h.call(gmTok, 'POST', `/employees/${c.ids.e2}/call`, {})).status, 201);
 });

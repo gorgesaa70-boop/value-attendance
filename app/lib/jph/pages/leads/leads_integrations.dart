@@ -186,7 +186,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(title: Text('${p['name']}', style: const TextStyle(fontWeight: FontWeight.w900))),
           ListTile(
-            leading: const Icon(Icons.campaign_rounded, color: Ar.accent),
+            leading: Icon(Icons.campaign_rounded, color: Ar.accent),
             title: Text(tr('اعتمده تسويق')),
             subtitle: Text(tr('بنسب التسويق المعتادة — تقدر تغيرها من المشروع')),
             onTap: () => Navigator.pop(c, 'marketing'),

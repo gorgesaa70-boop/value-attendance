@@ -169,7 +169,7 @@ class _GpsPolicyPageState extends State<GpsPolicyPage> {
                             padding: const EdgeInsets.only(bottom: 12),
                             child: GlassCard(
                               child: Row(children: [
-                                const Icon(Icons.lock_outline_rounded, color: AppColors.primary),
+                                Icon(Icons.lock_outline_rounded, color: AppColors.primary),
                                 const SizedBox(width: 8),
                                 Expanded(child: Text('عرض فقط — تعديل سياسة الموقع للمالك والمسؤول الإداري بس', style: sub)),
                               ]),

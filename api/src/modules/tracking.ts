@@ -13,7 +13,7 @@ import { officePolygon, trackingPlace } from '../lib/geo.ts';
 import { decide, evidenceOf, strongOutside, PENDING_MAX_MIN, type Evidence } from '../lib/tracking-confidence.ts';
 import { agoSec, atEcho, attendanceState, departureAuthorized, lockExitEpisodes, openExitEpisode, departureProof, wifiFirstDeparture, wifiRingSide, WIFI_DEPARTURE_RUN_MAX_MIN, ECHO_RADIUS_M, gnssFixOf, officeEchoes, markFarSeen, scanReportOf, officeWifiPresence, parseSeen, trustedBssids, WIFI_MAX_AGE_S, wifiDisagreement, wifiSide } from '../lib/office-wifi.ts';
 import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, WEAK_GPS_M, weakStreakDue, type SilentCause } from '../lib/tracking-health.ts';
-import { generalManagerOf, holdersOf, notify } from './notify.ts';
+import { generalManagerOf, holdersOf, notify, suppressedFor } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
 import { pushTo, type PushResult } from '../lib/fcm.ts';
 import { leadsSweep } from './leads.ts';
@@ -589,7 +589,8 @@ export const trackingModule: Module = (r, { db, clock }) => {
               body: `لو خارج لشغل أو مشوار اطلب «معاينة» أو «إذن ساعات» من التطبيق.${onPhone}`, entity: 'employee', entityId: a.id,
               dedupeKey: `unauthorized_exit_self:${a.id}:${runStart.getTime()}`,
               push: claimCapable || localAlarm ? false : { sessionIds: [a.sessionId] } });
-            exitRing = claim;
+            // 2026-12-08: he turned off «تنبيهات الخروج بدون إذن» — his phone does not ring for it either
+            exitRing = claim && !(await suppressedFor(q, a.id, 'unauthorized_exit'));
             exitReason = 'opened';
             await audit(q, a.id, 'tracking.exit_ring', 'employee', a.id, undefined,
               { why: ringWhy, by: claimCapable ? 'phone' : localAlarm ? 'phone_local' : 'push', localAlarm, device: deviceLabel, employee: self ? pushSum([self]) : null });

@@ -266,7 +266,7 @@ Future<bool> sellListingForm(BuildContext context, bool isDark, Map<String, dyna
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: Glass.blue.withOpacity(0.10), borderRadius: BorderRadius.circular(14)),
             child: Row(children: [
-              const Icon(Icons.person_pin_rounded, color: Glass.blue),
+              Icon(Icons.person_pin_rounded, color: Glass.blue),
               const SizedBox(width: 8),
               Expanded(child: Text('العميل من الليد: ${lead['fullName']} — الليد هيتحدّث لوحده', style: TextStyle(fontSize: 13, color: JphUi.text(isDark)))),
             ]),
@@ -452,7 +452,7 @@ Future<bool> sellListingToLead(BuildContext context, bool isDark, Map<String, dy
                                   width: 64,
                                   height: 52,
                                   child: photos.isEmpty
-                                      ? Container(color: Glass.blue.withOpacity(0.08), child: const Icon(Icons.home_work_rounded, color: Glass.blue))
+                                      ? Container(color: Glass.blue.withOpacity(0.08), child: Icon(Icons.home_work_rounded, color: Glass.blue))
                                       : _ListingPhoto(listing: '${l['id']}', id: photos.first),
                                 ),
                               ),

@@ -5,6 +5,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../jph/theme/appearance.dart';
+
 /// The glass blur on weak phones.
 ///
 /// Every glass card blurs what is behind it (a BackdropFilter): on most phones that is cheap, but on phones with a weak
@@ -61,7 +63,8 @@ class GlassBlur extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (GlassPerf.lowPower) return child ?? const SizedBox.shrink();
+    // a phone too slow for it, or the person chose «مُصمت» cards in «المظهر»
+    if (GlassPerf.lowPower || !Appearance.current.glass) return child ?? const SizedBox.shrink();
     return BackdropFilter(filter: filter, child: child);
   }
 }

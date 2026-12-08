@@ -414,7 +414,7 @@ class _EmployeeEditorState extends State<_EmployeeEditor> {
                           d['lockedReason'] == 'self' ? 'دي صلاحياتك: مش ممكن تعدّلها بنفسك.' : 'حساب المالك عنده كل الصلاحيات دايمًا (مسار الاسترداد).',
                           style: const TextStyle(color: Ar.amber))),
                     const SizedBox(height: 6),
-                    const Wrap(spacing: 10, children: [
+                    Wrap(spacing: 10, children: [
                       _Legend(color: AppColors.primary, text: 'موروث من المسمى'),
                       _Legend(color: Ar.green, text: 'ممنوح فرديًا'),
                       _Legend(color: Ar.red, text: 'ممنوع فرديًا'),

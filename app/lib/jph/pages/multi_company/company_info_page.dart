@@ -149,7 +149,7 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
                 Container(
                   width: 48, height: 48,
                   decoration: BoxDecoration(color: AppColors.primary.withOpacity(0.1), borderRadius: BorderRadius.circular(14)),
-                  child: const Icon(Icons.business, color: AppColors.primary, size: 26),
+                  child: Icon(Icons.business, color: AppColors.primary, size: 26),
                 ),
                 const SizedBox(width: 14),
                 Expanded(

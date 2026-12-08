@@ -904,7 +904,7 @@ class _OwnersPageState extends State<OwnersPage> {
                         for (final p in _l(o['projects']))
                           ListTile(
                             contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.apartment_rounded, color: Ar.accent),
+                            leading: Icon(Icons.apartment_rounded, color: Ar.accent),
                             title: Text('${p['name']}', style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
                             subtitle: Text('مستحق ${_money(p['due'])}', style: TextStyle(color: JphUi.sub(isDark))),
                             trailing: Icon(Icons.chevron_left_rounded, color: JphUi.sub(isDark)),
@@ -1292,7 +1292,7 @@ class _ProjectsBoxPageState extends _OverviewPageState<ProjectsBoxPage> {
                 ]),
               ),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                CountUpText(_money(p['inTrust']), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: Ar.accent)),
+                CountUpText(_money(p['inTrust']), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: Ar.accent)),
                 Text('أمانات', style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
               ]),
               Icon(Icons.chevron_left_rounded, color: JphUi.sub(isDark)),
@@ -1494,11 +1494,11 @@ class _ExpectedCommissionsPageState extends _OverviewPageState<ExpectedCommissio
           for (final u in _l(m['units']))
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.bookmark_rounded, color: Ar.accent),
+              leading: Icon(Icons.bookmark_rounded, color: Ar.accent),
               title: Text('${u['projectName']} — وحدة ${u['unitNo']}', style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
               subtitle: Text('${u['clientName']} · ${u['salesName']}${u['expectedContractDate'] != null ? ' · تعاقد متوقع ${_date(u['expectedContractDate'])}' : ''}',
                   style: TextStyle(color: JphUi.sub(isDark))),
-              trailing: CountUpText(_money(u['amount']), style: const TextStyle(fontWeight: FontWeight.w900, color: Ar.accent)),
+              trailing: CountUpText(_money(u['amount']), style: TextStyle(fontWeight: FontWeight.w900, color: Ar.accent)),
               onTap: () => pushSide(context, ExclusiveUnitPage(unitId: '${u['id']}')).then((_) => load()),
             ),
         ]),

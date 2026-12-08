@@ -2,7 +2,7 @@ import type { Q } from '../db.ts';
 import { effectiveSql } from '../auth/permission-admin.ts';
 import { notSettled } from '../auth/context.ts';
 import { pushTo, type PushResult } from '../lib/fcm.ts';
-import { categoryOf, MANDATORY_FOR_HR_OWNER, type Category } from '../lib/notification-categories.ts';
+import { categoryOf, type Category } from '../lib/notification-categories.ts';
 
 // notification_preferences (proposed 094): read only once it exists — before, every notification is delivered as today
 let prefsTable: { at: number; ok: boolean } | null = null;
@@ -22,9 +22,8 @@ export function forgetPrefsTable() { prefsTable = null; }
 export async function suppressedFor(q: Q, to: string, category: Category): Promise<boolean> {
   if (!(await prefsInstalled(q))) return false;
   const r = await q.query<{ off: boolean }>(`
-    SELECT NOT p.enabled AND NOT (e.role_key = 'owner' OR ($3 AND ${effectiveSql('e', `'request.approve_hr'`)})) AS off
-      FROM notification_preferences p JOIN employees e ON e.id = p.employee_id
-     WHERE p.employee_id = $1 AND p.category = $2`, [to, category, MANDATORY_FOR_HR_OWNER.has(category)]);
+    SELECT NOT p.enabled AS off FROM notification_preferences p
+     WHERE p.employee_id = $1 AND p.category = $2`, [to, category]);
   return r.rows[0]?.off === true;
 }
 

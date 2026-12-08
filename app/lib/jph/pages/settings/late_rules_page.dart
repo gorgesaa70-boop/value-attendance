@@ -187,7 +187,7 @@ class _LateRulesPageState extends State<LateRulesPage> {
         const SizedBox(height: 14),
         GlassCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Row(children: [
+            Row(children: [
               Icon(Icons.directions_walk_rounded, color: AppColors.primary),
               SizedBox(width: 8),
               Expanded(child: Text('شرائح خروج بدون إذن', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
@@ -238,7 +238,7 @@ class _LateRulesPageState extends State<LateRulesPage> {
         const SizedBox(height: 14),
         GlassCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Row(children: [
+            Row(children: [
               Icon(Icons.event_busy_rounded, color: AppColors.primary),
               SizedBox(width: 8),
               Expanded(child: Text('التأخير اللي يتحسب غياب', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
@@ -354,7 +354,7 @@ class _LateRulesPageState extends State<LateRulesPage> {
                   const SizedBox(height: 14),
                   GlassCard(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                      const Row(children: [
+                      Row(children: [
                         Icon(Icons.stairs_rounded, color: AppColors.primary),
                         SizedBox(width: 8),
                         Expanded(child: Text('شرايح الخصم (مبلغ ثابت)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),

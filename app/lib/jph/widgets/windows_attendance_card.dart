@@ -47,7 +47,7 @@ class WindowsAttendanceOverview extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
             begin: Alignment(-0.8, -1), end: Alignment(0.9, 1), colors: [Glass.blueHi, Glass.blue]),
         borderRadius: BorderRadius.circular(20),
         boxShadow: [BoxShadow(color: Glass.blue.withOpacity(0.35), blurRadius: 30, offset: const Offset(0, 14), spreadRadius: -18)],

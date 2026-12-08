@@ -291,20 +291,11 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              AppLocalizations.of(context, 'year'),
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: isDark ? Colors.white70 : Colors.black54,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                              decoration: Glass.panel(isDark, r: 14),
-                              child: DropdownButton<int>(
+                            InputDecorator(
+  // 2026-12-08: the field's name sits in its border (like «الاسم» / «كلمة المرور»)
+  decoration: JphUi.field(isDark, AppLocalizations.of(context, 'year')).copyWith(contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+  isEmpty: false,
+  child: DropdownButtonHideUnderline(child: DropdownButton<int>(
                                 value: _filterYear,
                                 isExpanded: true,
                                 underline: const SizedBox(),
@@ -334,8 +325,8 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
                                     child: Text(year.toString()),
                                   );
                                 }),
-                              ),
-                            ),
+                              )),
+),
                           ],
                         ),
                       ),
@@ -349,20 +340,11 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              AppLocalizations.of(context, 'holiday_type'),
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: isDark ? Colors.white70 : Colors.black54,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                              decoration: Glass.panel(isDark, r: 14),
-                              child: DropdownButton<String>(
+                            InputDecorator(
+  // 2026-12-08: the field's name sits in its border (like «الاسم» / «كلمة المرور»)
+  decoration: JphUi.field(isDark, AppLocalizations.of(context, 'holiday_type')).copyWith(contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+  isEmpty: false,
+  child: DropdownButtonHideUnderline(child: DropdownButton<String>(
                                 value: _typeFilter,
                                 isExpanded: true,
                                 underline: const SizedBox(),
@@ -390,8 +372,8 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
                                     child: Text(value == 'all' ? AppLocalizations.of(context, 'all') : value),
                                   );
                                 }).toList(),
-                              ),
-                            ),
+                              )),
+),
                           ],
                         ),
                       ),
@@ -405,20 +387,11 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              AppLocalizations.of(context, 'month'),
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: isDark ? Colors.white70 : Colors.black54,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                              decoration: Glass.panel(isDark, r: 14),
-                              child: DropdownButton<String>(
+                            InputDecorator(
+  // 2026-12-08: the field's name sits in its border (like «الاسم» / «كلمة المرور»)
+  decoration: JphUi.field(isDark, AppLocalizations.of(context, 'month')).copyWith(contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+  isEmpty: false,
+  child: DropdownButtonHideUnderline(child: DropdownButton<String>(
                                 value: _monthFilter,
                                 isExpanded: true,
                                 underline: const SizedBox(),
@@ -446,8 +419,8 @@ class _PublicHolidaysPageState extends State<PublicHolidaysPage> {
                                     child: Text(value == 'all' ? AppLocalizations.of(context, 'all') : value),
                                   );
                                 }).toList(),
-                              ),
-                            ),
+                              )),
+),
                           ],
                         ),
                       ),

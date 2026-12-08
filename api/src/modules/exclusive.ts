@@ -373,6 +373,47 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     return ok({ project: shapeProject(p) }, 201);
   });
 
+  /**
+   * 2026-12-08 (owner): a project added as «حصري» can be changed to «تسويق» (and back) — only while nothing was sold or
+   * paid on it yet (no reservation / contract, no receipt, expense or commission transfer, no commission request or unit
+   * sale): the money of a «حصري» project is the owner's trust in our safe, that of a «تسويق» one goes to the developer,
+   * so a project with money already on it never changes kind.
+   */
+  r.post('/exclusive/projects/:id/kind', async (req) => {
+    const a = await authenticate(db, req);
+    if (!canSetup(a)) throw forbidden();
+    if (!isUuid(req.params.id)) throw notFound();
+    const kind = oneOf(obj(req.body), 'kind', ['exclusive', 'marketing'] as const)!;
+    const p = await db.tx(async (q) => {
+      const o = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!o) throw notFound();
+      if (o.kind === kind) return o;
+      const used = await one(q, `
+        SELECT EXISTS (SELECT 1 FROM ex_units u WHERE u.project_id = $1 AND u.status <> 'cancelled')
+            OR EXISTS (SELECT 1 FROM cash_receipts r LEFT JOIN ex_units u ON u.id = r.ex_unit_id WHERE r.project_id = $1 OR u.project_id = $1)
+            OR EXISTS (SELECT 1 FROM cash_expenses x LEFT JOIN ex_units u ON u.id = x.ex_unit_id WHERE x.ex_project_id = $1 OR u.project_id = $1)
+            OR EXISTS (SELECT 1 FROM ex_commission_transfers t WHERE t.project_id = $1)
+            OR EXISTS (SELECT 1 FROM commission_requests c WHERE c.project_id = $1)
+            OR EXISTS (SELECT 1 FROM unit_sales s WHERE s.project_id = $1) AS used`, [o.id]);
+      if (used?.used) {
+        throw new AppError('conflict', 'المشروع ده عليه حجوزات أو فلوس — نوعه مايتغيرش', { reason: 'project_in_use' });
+      }
+      // «حصري» needs its stages (عند التعاقد / مع كل قسط) and the owner: what it had, else the defaults of a new project
+      const contract = kind === 'exclusive' ? (o.contract_pct === null ? Math.min(3, n(o.total_pct)) : n(o.contract_pct)) : o.contract_pct;
+      const inst = kind === 'exclusive' ? (o.installment_pct === null ? 0.5 : n(o.installment_pct)) : o.installment_pct;
+      if (kind === 'exclusive' && n(o.sales_pct) + n(o.manager_pct) > n(contract)) {
+        throw invalid('نسبة السيلز + المدير لازم تكون من ضمن نسبة التعاقد — عدّل النسب الأول', { field: 'salesPct' });
+      }
+      const dev = o.developer_id ? await one(q, `SELECT name, owner_name, phone FROM developers WHERE id = $1`, [o.developer_id]) : null;
+      const x = await one(q, `UPDATE commission_projects SET kind = $2, contract_pct = $3, installment_pct = $4,
+          owner_name = COALESCE(owner_name, $5), owner_phone = COALESCE(owner_phone, $6), updated_at = now() WHERE id = $1 RETURNING *`,
+        [o.id, kind, contract, inst, dev ? (String(dev.owner_name ?? '').trim() || dev.name) : null, dev?.phone ?? null]);
+      await audit(q, a.id, 'exclusive.project.kind', 'commission_project', o.id, { kind: o.kind }, { kind });
+      return x;
+    });
+    return ok({ project: shapeProject(p) });
+  });
+
   r.patch('/exclusive/projects/:id', async (req) => {
     const a = await authenticate(db, req);
     if (!canSetup(a)) throw forbidden();

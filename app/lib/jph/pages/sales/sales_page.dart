@@ -26,12 +26,12 @@ class SalesPage extends StatefulWidget {
   State<SalesPage> createState() => _SalesPageState();
 }
 
-const _lineStatus = {
+Map<String, (String, MaterialColor)> get _lineStatus => {
   'not_due': ('لسه مجاش ميعاده', Ar.grey), 'due': ('مستحق النهارده', Ar.info), 'partial': ('مدفوع جزئياً', Ar.amber),
   'paid': ('مدفوع', Ar.green), 'overdue': ('متأخر', Ar.red), 'cancelled': ('ملغي', Ar.grey),
 };
 const _freqAr = {'monthly': 'شهري', 'quarterly': 'كل 3 شهور', 'semiannual': 'كل 6 شهور', 'annual': 'سنوي'};
-const _stageAr = {
+Map<String, (String, MaterialColor)> get _stageAr => {
   'reserved': ('حجز — المقدم لسه مكملش', Ar.amber), 'installments': ('أقساط', Ar.info),
   'completed': ('اتسدد بالكامل', Ar.green), 'cancelled': ('ملغي', Ar.grey),
   'pending': ('مستنية اعتماد الإدارة', Ar.amber), 'rejected': ('مرفوضة', Ar.red),

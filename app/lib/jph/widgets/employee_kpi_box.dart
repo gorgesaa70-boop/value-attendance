@@ -63,7 +63,7 @@ class _EmployeeKpiBoxState extends State<EmployeeKpiBox> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(color: AppColors.primary.withOpacity(0.15), borderRadius: BorderRadius.circular(999)),
-            child: Text('${_n(score)}%', style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary)),
+            child: Text('${_n(score)}%', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary)),
           ),
       ]),
       const SizedBox(height: 12),

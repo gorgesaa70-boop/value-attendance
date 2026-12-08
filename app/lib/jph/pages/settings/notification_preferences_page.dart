@@ -9,7 +9,7 @@ import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// «إعدادات الإشعارات»: which categories of notifications this person receives. The server sends the categories his
-/// role can receive, marks the ones he must keep (locked) and decides every change — this screen only shows them.
+/// role can receive and decides every change (2026-12-08: none is locked any more) — this screen only shows them.
 class NotificationPreferencesPage extends StatefulWidget {
   const NotificationPreferencesPage({super.key});
 
@@ -51,7 +51,7 @@ class _NotificationPreferencesPageState extends State<NotificationPreferencesPag
     });
     final list = [
       for (final c in _cats)
-        if (c['locked'] != true) {'key': c['key'], 'enabled': c['enabled'] == true},
+        {'key': c['key'], 'enabled': c['enabled'] == true},
     ];
     final r = await ApiService.post({'action': 'save_notification_prefs', 'categories': list});
     if (!mounted) return;
@@ -82,8 +82,9 @@ class _NotificationPreferencesPageState extends State<NotificationPreferencesPag
                 padding: const EdgeInsets.all(16),
                 children: [
                   GlassCard(
-                    child: Text('اختار أنواع الإشعارات اللي توصلك. اللي عليها قفل لازم تفضل شغالة لدورك. '
-                        'تنبيهات الأمان وكود الاستلام ورسالة «إنت برة المكتب» بتوصل دايماً.', style: sub),
+                    // 2026-12-08 (owner): nothing is mandatory — any type can be turned off, whatever the role
+                    child: Text('اختار أنواع الإشعارات اللي توصلك — تقدر تقفل أي نوع منها. '
+                        'كود استلام الفلوس بس بيوصل دايماً، عشان من غيره مش هتقدر تستلم.', style: sub),
                   ),
                   const SizedBox(height: 14),
                   if (!_installed)
@@ -98,9 +99,7 @@ class _NotificationPreferencesPageState extends State<NotificationPreferencesPag
                             value: c['enabled'] == true,
                             activeColor: AppColors.primary,
                             title: Text('${c['nameAr'] ?? c['key']}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                            subtitle: c['locked'] == true ? Text('لازم تفضل شغالة لدورك', style: sub) : null,
-                            secondary: c['locked'] == true ? const Icon(Icons.lock_outline_rounded) : null,
-                            onChanged: c['locked'] == true ? null : (v) => setState(() => c['enabled'] = v),
+                            onChanged: (v) => setState(() => c['enabled'] = v),
                           ),
                         ),
                       ),

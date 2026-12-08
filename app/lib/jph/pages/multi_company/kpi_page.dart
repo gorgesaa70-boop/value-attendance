@@ -83,10 +83,10 @@ Widget _sheet(BuildContext ctx, String title, List<Widget> children) {
   );
 }
 
-Widget _primaryButton(String label, VoidCallback onTap, {Color color = AppColors.primary}) => SizedBox(
+Widget _primaryButton(String label, VoidCallback onTap, {Color? color}) => SizedBox(
       height: 52,
       child: ElevatedButton(
-        style: ElevatedButton.styleFrom(backgroundColor: color, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+        style: ElevatedButton.styleFrom(backgroundColor: color ?? AppColors.primary, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
         onPressed: onTap,
         child: Text(label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 16)),
       ),
@@ -215,7 +215,7 @@ class _PositionsTabState extends State<_PositionsTab> {
               child: GlassCard(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Row(children: [
-                    const Icon(Icons.work_outline_rounded, color: AppColors.primary),
+                    Icon(Icons.work_outline_rounded, color: AppColors.primary),
                     const SizedBox(width: 10),
                     Expanded(child: Text('${p['name_ar']}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
                     if (_canConfig) IconButton(icon: const Icon(Icons.tune_rounded), tooltip: txs('تحديد المؤشرات'), onPressed: () => _editSet(p, items)),
@@ -237,7 +237,7 @@ class _PositionsTabState extends State<_PositionsTab> {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(color: AppColors.primary.withOpacity(0.12), borderRadius: BorderRadius.circular(8)),
-                              child: Text('${_num(i['weight'])}%', style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary)),
+                              child: Text('${_num(i['weight'])}%', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary)),
                             ),
                           ]),
                         )),
@@ -502,7 +502,7 @@ class _EmployeeKpiViewState extends State<_EmployeeKpiView> {
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('الأداء العام', style: TextStyle(fontWeight: FontWeight.w600)),
             Text(score == null ? 'لم يُقيَّم بعد' : '${_num(score)}%',
-                style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: AppColors.primary)),
+                style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: AppColors.primary)),
           ])),
           if (change != null)
             Column(children: [
@@ -667,7 +667,7 @@ class _EvaluationsTabState extends State<_EvaluationsTab> {
                             style: TextStyle(fontSize: 12, color: AppColors.onSurfaceVariantLight)),
                       ])),
                       Text(e['overallPercent'] == null ? '—' : '${_num(e['overallPercent'])}%',
-                          style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary)),
+                          style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary)),
                     ]),
                   ),
                 ),

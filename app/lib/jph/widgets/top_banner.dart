@@ -22,7 +22,7 @@ class TopBanner {
     required String title,
     String body = '',
     IconData icon = Icons.notifications_active_rounded,
-    Color color = Glass.blue,
+    Color? color,
     VoidCallback? onTap,
     Duration duration = const Duration(seconds: 6),
   }) {
@@ -34,7 +34,7 @@ class TopBanner {
         title: title,
         body: body,
         icon: icon,
-        color: color,
+        color: color ?? Glass.blue,
         onTap: onTap == null
             ? null
             : () {

@@ -8,7 +8,7 @@ class DarkTheme {
 
     return baseTheme.copyWith(
       useMaterial3: true,
-      colorScheme: const ColorScheme.dark(
+      colorScheme: ColorScheme.dark(
         primary: AppColors.primaryLight,
         onPrimary: AppColors.onPrimary,
         secondary: AppColors.secondaryLight,

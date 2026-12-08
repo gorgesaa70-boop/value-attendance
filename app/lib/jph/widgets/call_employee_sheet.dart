@@ -25,6 +25,7 @@ class CallEmployeeSheet {
   static String errorText(Object e) {
     if (e is ApiException) {
       if (e.status == 429) return 'لسه رانن عليه — استنى دقيقة وجرّب تاني';
+      if (e.details?['reason'] == 'muted') return 'الموظف قافل إشعارات «الحضور والانصراف» — مش هيوصله الرنين';
       if (e.status == 403) return 'مش مسموحلك ترن على الموظف ده';
       if (e.status == 404) return 'الموظف مش موجود';
       if (e.status == 0 || e.status >= 500) return 'مفيش اتصال — جرّب تاني';

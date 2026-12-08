@@ -10,6 +10,7 @@ import 'core/permissions_gate.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
+import 'jph/theme/appearance.dart';
 import 'core/api.dart';
 import 'core/i18n.dart';
 import 'core/session.dart';
@@ -162,22 +163,36 @@ class _JPHBootstrapState extends State<JPHBootstrap> {
             GlobalCupertinoLocalizations.delegate,
           ],
           supportedLocales: const [Locale('ar'), Locale('en'), Locale('ur'), Locale('hi')],
-          theme: LightTheme.theme,
-          darkTheme: DarkTheme.theme,
+          // 2026-12-08: with the person's own «المظهر» on it (density, heading font, focus ring, roundness, glow)
+          theme: appController.appearance.styleTheme(LightTheme.theme),
+          darkTheme: appController.appearance.styleTheme(DarkTheme.theme),
           themeMode: appController.themeMode,
           navigatorKey: navigatorKey,
           // Android: location / over other apps / battery first; never opens without the location permission
           // Windows app: + the small update status chip (nothing on Android / web)
           // TopMessenger: error / info messages drawn above any open form, sheet or dialog
           // AppLock: the optional fingerprint / device-PIN lock covers everything while it is locked
-          builder: (context, child) => AppLockGate(
+          // «المظهر»: the person's text size, and «هادي» turns every animation off
+          builder: (context, child) => _withAppearance(context, appController.appearance, AppLockGate(
             lock: AppLock.instance,
             onSignOut: _signOutFromLock,
             child: WindowsUpdateOverlay(child: PermissionsGate(child: TopMessenger(child: child ?? const SizedBox()))),
-          ),
+          )),
           home: _home(),
         );
       },
+    );
+  }
+
+  Widget _withAppearance(BuildContext context, Appearance a, Widget child) {
+    if (a.textSize == 1 && !a.calm) return child;
+    final mq = MediaQuery.of(context);
+    return MediaQuery(
+      data: mq.copyWith(
+        textScaler: a.textSize == 1 ? mq.textScaler : TextScaler.linear(mq.textScaler.scale(1) * a.textScale),
+        disableAnimations: mq.disableAnimations || a.calm,
+      ),
+      child: child,
     );
   }
 
@@ -185,8 +200,11 @@ class _JPHBootstrapState extends State<JPHBootstrap> {
 
   Widget _route(Session session) {
     final s = _session;
+    final uid = (s?['uid'] ?? '').toString();
+    // «المظهر» is each person's own: load the signed-in person's look (the default before anyone signs in)
+    final ac = context.read<AppController>();
+    Future.microtask(() => ac.useAppearanceOf(s == null || !session.signedIn || uid.isEmpty ? null : uid));
     if (s == null || !session.signedIn) return const LoginPage();
-    final uid = (s['uid'] ?? '').toString();
     final name = (s['name'] ?? '').toString();
     final role = (s['role'] ?? '').toString();
     final photo = (s['photo'] ?? '').toString();

@@ -74,7 +74,7 @@ Widget unitFilesField(BuildContext context, bool isDark, StateSetter set, String
     ),
     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
-        const Icon(Icons.upload_file_rounded, color: Ar.accent),
+        Icon(Icons.upload_file_rounded, color: Ar.accent),
         const SizedBox(width: 8),
         Expanded(child: Text(label, style: TextStyle(fontWeight: FontWeight.w900, color: JphUi.text(isDark)))),
         TextButton.icon(

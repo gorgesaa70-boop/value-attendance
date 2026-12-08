@@ -630,7 +630,7 @@ class _LedgerTabState extends State<CashLedgerView> {
 }
 
 // ==================================================================== التحويلات
-const _trStatus = {
+Map<String, (String, MaterialColor)> get _trStatus => {
   'requested': ('مطلوب', Ar.amber), 'approved': ('اتوافق — مستني التسليم', Ar.info),
   'executed': ('اتسلّم — مستني تأكيد الاستلام', Ar.amber), 'received': ('تم', Ar.green),
   'rejected': ('مرفوض', Ar.red), 'cancelled': ('ملغي', Ar.grey),

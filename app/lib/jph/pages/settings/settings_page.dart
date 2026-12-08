@@ -36,6 +36,7 @@ import '../login/login_page.dart';
 import '../attendance/attendance_report_page.dart';
 import 'privacy_policy_page.dart';
 import 'notification_preferences_page.dart';
+import 'appearance_page.dart';
 import 'gps_diagnostics_page.dart';
 import 'support_policy_page.dart';
 import 'terms_page.dart';
@@ -500,6 +501,18 @@ class _SettingsPageState extends State<SettingsPage> {
                             activeColor: Theme.of(context).primaryColor,
                           ),
                         ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 14),
+
+                    // 2026-12-08 (owner): each person's own look — colours, background, text size, … (theirs only)
+                    SettingsTile(
+                      title: 'المظهر',
+                      icon: Icons.palette_outlined,
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const AppearancePage()),
                       ),
                     ),
 

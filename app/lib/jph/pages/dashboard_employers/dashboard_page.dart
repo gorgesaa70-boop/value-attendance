@@ -1833,7 +1833,7 @@ class _DashboardPageState extends State<DashboardPage>
                     width: 1,
                   ),
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.notifications,
                   size: 24,
                   color: Ar.info,

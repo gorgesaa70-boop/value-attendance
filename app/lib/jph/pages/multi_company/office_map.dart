@@ -118,7 +118,7 @@ class _OfficeMapState extends State<OfficeMap> {
         if (draft.length == 2) PolylineLayer(polylines: [Polyline(points: draft, color: Ar.amber, strokeWidth: 3)]),
         MarkerLayer(markers: [
           for (final o in circles)
-            Marker(point: _center(o), width: 36, height: 36, child: const Icon(Icons.location_on, color: AppColors.primary, size: 36)),
+            Marker(point: _center(o), width: 36, height: 36, child: Icon(Icons.location_on, color: AppColors.primary, size: 36)),
           for (final p in outlines)
             Marker(point: polygonCenter(p), width: 30, height: 30, child: const Icon(Icons.apartment_rounded, color: Colors.white, size: 26)),
           if (widget.pick != null && draft.isEmpty)

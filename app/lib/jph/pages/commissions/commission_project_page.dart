@@ -286,7 +286,7 @@ class _CommissionProjectPageState extends State<CommissionProjectPage> {
           Text('${u['areaM2']} م² × ${JphUi.money(u['pricePerM2'])}', style: TextStyle(color: JphUi.sub(isDark))),
           Text('القيمة: ${JphUi.money(u['unitValue'])}', style: const TextStyle(fontWeight: FontWeight.w800)),
           Text('البائع: ${JphUi.money(u['salesAmount'])}', style: const TextStyle(fontWeight: FontWeight.w800, color: Ar.green)),
-          if (u['managerAmount'] != null) Text('المدير: ${JphUi.money(u['managerAmount'])}', style: const TextStyle(fontWeight: FontWeight.w800, color: Ar.accent)),
+          if (u['managerAmount'] != null) Text('المدير: ${JphUi.money(u['managerAmount'])}', style: TextStyle(fontWeight: FontWeight.w800, color: Ar.accent)),
           if (u['companyAmount'] != null) Text('الشركة: ${JphUi.money(u['companyAmount'])}', style: const TextStyle(fontWeight: FontWeight.w800, color: Ar.green)),
           Text('اعتماد ${JphUi.date(u['decidedAt'])} • مرتب ${JphUi.monthAr('${u['period']}')}', style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
         ]),

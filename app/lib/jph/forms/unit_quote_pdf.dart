@@ -388,7 +388,7 @@ Future<void> _editAndPrint(BuildContext context, bool isDark, UnitQuote q) async
             ]),
           );
       return GlassAlertDialog(
-        icon: const Icon(Icons.print_rounded, color: Ar.accent, size: 32),
+        icon: Icon(Icons.print_rounded, color: Ar.accent, size: 32),
         title: const Text('عرض سعر'),
         content: SizedBox(
           width: 460,

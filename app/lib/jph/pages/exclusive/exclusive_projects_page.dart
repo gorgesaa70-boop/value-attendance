@@ -1217,12 +1217,26 @@ class _ExclusiveProjectPageState extends State<ExclusiveProjectPage> {
     );
   }
 
-  /// تعديل المشروع: الاسم + صورة المشروع
+  /// تعديل المشروع: الاسم + صورة المشروع + (2026-12-08) نوعه «حصري» / «تسويق» — يتغير بس لو لسه مفيش عليه حجوزات ولا فلوس
   Future<void> _editProject(bool isDark, Map<String, dynamic> p) async {
     final exclusive = p['kind'] != 'marketing';
     final name = TextEditingController(text: '${p['name']}');
     (String, String)? img;
+    var kind = exclusive ? 'exclusive' : 'marketing';
     final ok = await _form(context, isDark, 'تعديل المشروع', (set) => [
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'exclusive', label: Text('حصري'), icon: Icon(Icons.apartment_rounded)),
+              ButtonSegment(value: 'marketing', label: Text('تسويق'), icon: Icon(Icons.storefront_rounded)),
+            ],
+            selected: {kind},
+            onSelectionChanged: (v) => set(() => kind = v.first),
+          ),
+          if (kind != (exclusive ? 'exclusive' : 'marketing'))
+            Text(kind == 'marketing'
+                    ? 'هيبقى مشروع تسويق: المكتب بيسوّق لمطور، وعمولته كلها عند التعاقد. ده ينفع بس لو لسه مفيش على المشروع حجوزات ولا فلوس.'
+                    : 'هيبقى مشروع حصري: المكتب بيستلم الفلوس أمانة للمالك. ده ينفع بس لو لسه مفيش على المشروع حجوزات ولا فلوس.',
+                style: TextStyle(color: JphUi.sub(isDark), fontSize: 13)),
           if (exclusive) JphUi.input(isDark: isDark, label: 'اسم المشروع', controller: name, icon: Icons.apartment_rounded),
           if (img == null)
             ClipRRect(
@@ -1244,6 +1258,12 @@ class _ExclusiveProjectPageState extends State<ExclusiveProjectPage> {
       var done = true;
       if (exclusive && name.text.trim().length >= 2 && name.text.trim() != '${p['name']}') {
         final r = await _post('/exclusive/projects/${p['id']}', {'name': name.text.trim()}, 'اتعدّل المشروع ✅', method: 'patch');
+        if (mounted) JphUi.toast(context, r);
+        done = r['success'] == true;
+      }
+      // the kind last (the name is saved while it is still «حصري»)
+      if (done && kind != (exclusive ? 'exclusive' : 'marketing')) {
+        final r = await _post('/exclusive/projects/${p['id']}/kind', {'kind': kind}, kind == 'marketing' ? 'المشروع بقى تسويق ✅' : 'المشروع بقى حصري ✅');
         if (mounted) JphUi.toast(context, r);
         done = r['success'] == true;
       }
@@ -1284,7 +1304,7 @@ class _ExclusiveProjectPageState extends State<ExclusiveProjectPage> {
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Row(children: [
-            const Icon(Icons.business_rounded, color: Ar.accent),
+            Icon(Icons.business_rounded, color: Ar.accent),
             const SizedBox(width: 8),
             Expanded(child: Text('المطور: ${p['developerName'] ?? 'مش محدد'}', style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark)))),
             if (_m(_d!['can'])['manage'] == true) TextButton(onPressed: () => _changeDeveloper(isDark, p), child: const Text('تغيير')),

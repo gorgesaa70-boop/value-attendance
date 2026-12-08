@@ -13,19 +13,21 @@ export const CATEGORY_AR: Record<Category, string> = {
   lateness_absence: 'التأخير والغياب',
   attendance: 'الحضور والانصراف',
   finance: 'الإشعارات المالية',
-  announcements: 'الإعلانات الإدارية',
+  announcements: 'الإعلانات الإدارية وتنبيهات الأمان',
 };
 
 /**
- * Always delivered, whatever a preference says: security alerts, the employee's own «you are outside without
- * permission», the payment code, the phone calls that start the in-shift follow-up, and (2026-12-08) the call a manager
- * rings on purpose («ابدأ عملك الآن» or the manager's own words — employee-call.ts).
+ * 2026-12-08 (owner): no notification is mandatory any more — every person may turn off any category, whatever their
+ * role. The only type outside every category is the payment code (`payout_otp`): it is not an alert but the code the
+ * recipient shows so a payment to them can be confirmed (turning it off would block receiving the money).
  */
-export const MANDATORY_TYPES = new Set(['security_alert', 'unauthorized_exit_self', 'payout_otp', 'tracking_phone_off', 'checkin_other_phone',
-  'manager_call']);
+export const MANDATORY_TYPES = new Set(['payout_otp']);
 
 const EXACT: Record<string, Category> = {
   unauthorized_exit: 'unauthorized_exit',
+  // 2026-12-08: formerly always delivered — now each follows its category
+  unauthorized_exit_self: 'unauthorized_exit', security_alert: 'announcements',
+  manager_call: 'attendance', tracking_phone_off: 'attendance', checkin_other_phone: 'attendance',
   not_checked_in: 'lateness_absence', checkin_reminder: 'lateness_absence', not_checked_out: 'lateness_absence',
   checkout_reminder: 'lateness_absence', absence_threshold_reached: 'lateness_absence',
   back_in_office: 'attendance', tracking_stopped: 'attendance', tracking_weak_gps: 'attendance',
@@ -47,5 +49,3 @@ export function categoryOf(type: string): Category | null {
   return null;
 }
 
-/** Categories that HR and the owners must keep (their approvals and the exit alarm never go silent). */
-export const MANDATORY_FOR_HR_OWNER: ReadonlySet<Category> = new Set(['unauthorized_exit', 'outings', 'requests']);

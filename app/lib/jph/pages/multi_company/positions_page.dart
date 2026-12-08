@@ -194,7 +194,7 @@ class _PositionsPageState extends State<PositionsPage> {
                       Padding(
                         padding: const EdgeInsets.only(top: 8, bottom: 2),
                         child: Align(alignment: AlignmentDirectional.centerStart,
-                            child: Text(g.key, style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary))),
+                            child: Text(g.key, style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary))),
                       ),
                       ...g.value.map((k) => CheckboxListTile(
                             dense: true,

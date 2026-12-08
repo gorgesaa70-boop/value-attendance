@@ -93,27 +93,39 @@ class JphUi {
   }
 
   /// A tappable field that opens a sheet (project, month, status…).
+  /// A choice that opens a list / sheet / calendar. 2026-12-08 (owner): drawn like [field] — the login screen's outlined
+  /// field — with its name sitting in the border (always up: a picker always shows its value), its icon at the start and
+  /// the drop-down arrow at the end.
   static Widget picker({required bool isDark, required IconData icon, required Color iconColor, required String label,
       required String value, required VoidCallback? onTap}) {
-    return GestureDetector(
+    return InkWell(
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        decoration: box(isDark),
-        child: Row(children: [
-          iconTile(isDark, icon, iconColor),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: sub(isDark))),
-              const SizedBox(height: 4),
-              Text(value, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: text(isDark))),
-            ]),
-          ),
-          const SizedBox(width: 10),
-          if (onTap != null) Icon(Icons.arrow_drop_down_rounded, color: AppColors.primary, size: 28),
-        ]),
+      borderRadius: BorderRadius.circular(12),
+      child: InputDecorator(
+        isEmpty: false,
+        decoration: field(isDark, label,
+                prefixIcon: Icon(icon, color: iconColor),
+                suffixIcon: onTap != null ? Icon(Icons.arrow_drop_down_rounded, color: AppColors.primary, size: 28) : null)
+            .copyWith(floatingLabelBehavior: FloatingLabelBehavior.always),
+        child: Text(value, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: text(isDark))),
       ),
+    );
+  }
+
+  /// A drop-down list (DropdownButtonFormField) drawn like [field]: its name in the border once a value is chosen.
+  static Widget dropdown<T>({required bool isDark, required String label, required T? value,
+      required List<DropdownMenuItem<T>> items, required ValueChanged<T?>? onChanged, IconData? icon, String? hint, bool dense = false}) {
+    return DropdownButtonFormField<T>(
+      value: value,
+      items: items,
+      onChanged: onChanged,
+      isExpanded: true,
+      icon: Icon(Icons.arrow_drop_down_rounded, color: AppColors.primary, size: 28),
+      dropdownColor: isDark ? const Color(0xFF2A2A35) : Colors.white,
+      style: TextStyle(fontSize: 16, color: text(isDark)),
+      decoration: field(isDark, label, hint: hint, dense: dense,
+          prefixIcon: icon == null ? null : Icon(icon, color: isDark ? Colors.white70 : Colors.black54)),
     );
   }
 
@@ -135,7 +147,7 @@ class JphUi {
       floatingLabelBehavior: FloatingLabelBehavior.auto,
       alignLabelWithHint: multiline,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: sub(isDark).withOpacity(0.3))),
-      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.primary, width: 2)),
+      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: AppColors.primary, width: 2)),
       labelStyle: TextStyle(color: sub(isDark)),
       hintStyle: TextStyle(color: sub(isDark).withOpacity(0.8), fontSize: 14),
       contentPadding: dense ? const EdgeInsets.symmetric(horizontal: 12, vertical: 12) : const EdgeInsets.all(16),

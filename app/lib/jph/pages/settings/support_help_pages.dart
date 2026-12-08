@@ -132,7 +132,7 @@ class _TopicsPageState extends State<_TopicsPage> {
                             margin: const EdgeInsetsDirectional.only(end: 10, top: 1),
                             alignment: Alignment.center,
                             decoration: BoxDecoration(color: Glass.blue.withOpacity(0.15), shape: BoxShape.circle),
-                            child: Text('${n + 1}', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Glass.blue)),
+                            child: Text('${n + 1}', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Glass.blue)),
                           ),
                         Expanded(
                           child: Text(_l(i.lines[n].$1, i.lines[n].$2),
@@ -159,7 +159,7 @@ class _StillNeedHelp extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         decoration: Glass.panel(isDark, r: 16),
         child: Row(children: [
-          const Icon(Icons.support_agent_rounded, color: Glass.blue, size: 30),
+          Icon(Icons.support_agent_rounded, color: Glass.blue, size: 30),
           const SizedBox(width: 12),
           Expanded(
             child: Text(_l('لسه محتاج مساعدة؟ ابعت لنا المشكلة وهنرد عليك.', 'Still need help? Send us the issue and we will get back to you.'),

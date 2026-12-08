@@ -96,7 +96,7 @@ test('«شرائح خروج بدون إذن»: validation, deterministic tier, b
   assert.equal(exitMinutes(t('2026-03-10T15:30:00Z'), t('2026-03-10T19:00:00Z'), t('2026-03-10T16:00:00Z')), 30, 'after the shift never counts');
 });
 
-test('notification categories reuse the existing types; the mandatory ones are not categories', () => {
+test('notification categories reuse the existing types; 2026-12-08: only the payment code is not a category', () => {
   assert.equal(categoryOf('unauthorized_exit'), 'unauthorized_exit');
   assert.equal(categoryOf('outing_awaiting'), 'outings');
   assert.equal(categoryOf('request_awaiting'), 'requests');
@@ -104,7 +104,13 @@ test('notification categories reuse the existing types; the mandatory ones are n
   assert.equal(categoryOf('back_in_office'), 'attendance');
   assert.equal(categoryOf('payout_received'), 'finance');
   assert.equal(categoryOf('message'), 'announcements');
-  for (const m of ['security_alert', 'unauthorized_exit_self', 'payout_otp', 'tracking_phone_off', 'checkin_other_phone']) assert.equal(categoryOf(m), null);
+  assert.equal(categoryOf('payout_otp'), null, 'the payment code is not an alert');
+  // 2026-12-08 (owner): no notification is mandatory — the formerly always-delivered alerts follow a category
+  assert.equal(categoryOf('unauthorized_exit_self'), 'unauthorized_exit');
+  assert.equal(categoryOf('security_alert'), 'announcements');
+  assert.equal(categoryOf('manager_call'), 'attendance');
+  assert.equal(categoryOf('tracking_phone_off'), 'attendance');
+  assert.equal(categoryOf('checkin_other_phone'), 'attendance');
   assert.equal(categoryOf('lead_assigned'), null, 'other types are always delivered');
 });
 
@@ -408,30 +414,39 @@ test('an exit still open at the scheduled shift end is closed at the shift end; 
 });
 
 // ================================================================================================ notification preferences
-test('notification preferences: per person, only suppress, mandatory ones protected, history kept', async () => {
+test('notification preferences: per person, only suppress, nothing mandatory for any role, history kept', async () => {
   at('2026-03-10T16:40:00Z');
   const g = await h.call(c.t.e1, 'GET', '/me/notification-preferences');
   assert.equal(g.status, 200);
   const keys = g.body.categories.map((x: any) => x.key);
-  assert.ok(!keys.includes('unauthorized_exit'), 'a salesman is not offered the exit alarm of others');
+  assert.ok(keys.includes('unauthorized_exit'), '2026-12-08: everyone may turn off the exit alarm (his own «إنت برة المكتب» too)');
   assert.ok(g.body.categories.every((x: any) => x.enabled === true), 'nobody silenced by default');
-  assert.equal((await h.call(c.t.e1, 'PUT', '/me/notification-preferences', { categories: [{ key: 'unauthorized_exit', enabled: false }] })).body.error.details.reason, 'not_available');
+  assert.ok(g.body.categories.every((x: any) => x.locked === false), 'nothing locked');
   // history first, then off
   await notify(h.db, { to: c.ids.e1, type: 'advance_confirmed', title: 'قبل', dedupeKey: 'pref:before' });
   assert.equal((await h.call(c.t.e1, 'PUT', '/me/notification-preferences', { categories: [{ key: 'finance', enabled: false }] })).status, 200);
   assert.equal(await notify(h.db, { to: c.ids.e1, type: 'advance_confirmed', title: 'بعد', dedupeKey: 'pref:after' }), null);
   const titles = (await h.db.query(`SELECT title FROM notifications WHERE recipient_id = $1 AND dedupe_key LIKE 'pref:%'`, [c.ids.e1])).rows.map((x) => x.title);
   assert.deepEqual(titles, ['قبل'], 'the earlier one stays, the new one is not delivered');
-  // mandatory types are never categories: still delivered
+  // the payment code is not a category: still delivered
   await notify(h.db, { to: c.ids.e1, type: 'payout_otp', title: 'كود', dedupeKey: 'pref:otp' });
   assert.ok((await types(c.ids.e1)).includes('payout_otp'));
   // another person's preference never affects him
   await notify(h.db, { to: c.ids.e2, type: 'advance_confirmed', title: 'e2', dedupeKey: 'pref:e2' });
   assert.ok((await types(c.ids.e2)).includes('advance_confirmed'));
-  // HR keeps the approvals and the exit alarm; the owner keeps everything
-  assert.equal((await h.call(c.t.hr, 'PUT', '/me/notification-preferences', { categories: [{ key: 'requests', enabled: false }] })).body.error.details.reason, 'mandatory');
-  assert.equal((await h.call(c.t.owner, 'PUT', '/me/notification-preferences', { categories: [{ key: 'finance', enabled: false }] })).body.error.details.reason, 'mandatory');
-  assert.ok((await h.call(c.t.hr, 'GET', '/me/notification-preferences')).body.categories.find((x: any) => x.key === 'requests').locked);
+  // 2026-12-08 (owner): HR and the owner may turn off anything too
+  assert.equal((await h.call(c.t.hr, 'PUT', '/me/notification-preferences', { categories: [{ key: 'requests', enabled: false }] })).status, 200);
+  assert.equal(await notify(h.db, { to: c.ids.hr, type: 'request_awaiting', title: 'x', dedupeKey: 'pref:hr' }), null);
+  assert.equal((await h.call(c.t.owner, 'PUT', '/me/notification-preferences', { categories: [{ key: 'finance', enabled: false }, { key: 'announcements', enabled: false }] })).status, 200);
+  assert.equal(await notify(h.db, { to: c.ids.owner, type: 'advance_confirmed', title: 'x', dedupeKey: 'pref:owner' }), null);
+  assert.equal(await notify(h.db, { to: c.ids.owner, type: 'security_alert', title: 'x', dedupeKey: 'pref:owner:sec' }), null);
+  assert.ok(!(await h.call(c.t.hr, 'GET', '/me/notification-preferences')).body.categories.find((x: any) => x.key === 'requests').locked);
+  assert.equal((await h.call(c.t.hr, 'PUT', '/me/notification-preferences', { categories: [{ key: 'requests', enabled: true }] })).status, 200);
+  assert.equal((await h.call(c.t.owner, 'PUT', '/me/notification-preferences', { categories: [{ key: 'finance', enabled: true }, { key: 'announcements', enabled: true }] })).status, 200);
+  // a salesman may turn off his own «إنت برة المكتب»
+  assert.equal((await h.call(c.t.e2, 'PUT', '/me/notification-preferences', { categories: [{ key: 'unauthorized_exit', enabled: false }] })).status, 200);
+  assert.equal(await notify(h.db, { to: c.ids.e2, type: 'unauthorized_exit_self', title: 'x', dedupeKey: 'pref:e2:self' }), null);
+  assert.equal((await h.call(c.t.e2, 'PUT', '/me/notification-preferences', { categories: [{ key: 'unauthorized_exit', enabled: true }] })).status, 200);
   // a team manager may turn his exit alarm off; even off, a preference adds nothing anywhere else
   assert.equal((await h.call(c.t.sm2, 'PUT', '/me/notification-preferences', { categories: [{ key: 'unauthorized_exit', enabled: false }] })).status, 200);
   assert.equal(await notify(h.db, { to: c.ids.sm2, type: 'unauthorized_exit', title: 'x', dedupeKey: 'pref:sm2' }), null);
@@ -456,20 +471,20 @@ test('all seven categories: off suppresses only his own delivery, on delivers; r
     assert.notEqual(await notify(h.db, { to: c.ids.sm2, type, title: cat, dedupeKey: `cat:${cat}:on:${n}` }), null, `${cat} on → delivered`);
     n++;
   }
-  // everything off: the mandatory alerts still arrive
+  // everything off: only the payment code still arrives (it is not an alert)
   assert.equal((await h.call(c.t.sm2, 'PUT', '/me/notification-preferences', { categories: Object.keys(SAMPLE).map((key) => ({ key, enabled: false })) })).status, 200);
   for (const type of MANDATORY_TYPES) {
     assert.equal(categoryOf(type), null);
-    assert.notEqual(await notify(h.db, { to: c.ids.sm2, type, title: type, dedupeKey: `cat:mand:${type}` }), null, `${type} is mandatory`);
+    assert.notEqual(await notify(h.db, { to: c.ids.sm2, type, title: type, dedupeKey: `cat:mand:${type}` }), null, `${type} still arrives`);
   }
+  assert.deepEqual([...MANDATORY_TYPES], ['payout_otp']);
   // off never changes routing: his team member's request is still his to decide (he is just not pinged)
   const r = await h.call(c.t.e3, 'POST', '/requests', { type: 'hourly_permission', day: '2026-03-17', fromTime: '15:00', toTime: '15:30', reason: 'مشوار' });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal(r.body.request.manager_id, c.ids.sm2); assert.equal(r.body.request.status, 'pending_manager');
   const pinged = async (to: string, id: string) => (await h.db.query(`SELECT count(*)::int AS n FROM notifications WHERE recipient_id = $1 AND entity_id = $2`, [to, id])).rows[0].n;
   assert.equal(await pinged(c.ids.sm2, r.body.request.id), 0);
-  // on never grants: a salesman cannot take a category he cannot receive, and even a stored «on» row adds no recipient
-  assert.equal((await h.call(c.t.e1, 'PUT', '/me/notification-preferences', { categories: [{ key: 'unauthorized_exit', enabled: true }] })).body.error.details.reason, 'not_available');
+  // on never grants: even a stored «on» row adds no recipient
   await h.db.query(`INSERT INTO notification_preferences (employee_id, category, enabled) SELECT $1, x, true FROM unnest($2::text[]) x
                     ON CONFLICT (employee_id, category) DO UPDATE SET enabled = true`, [c.ids.e1, Object.keys(SAMPLE)]);
   assert.equal(await pinged(c.ids.e1, r.body.request.id), 0, 'not a recipient of another team\'s request');

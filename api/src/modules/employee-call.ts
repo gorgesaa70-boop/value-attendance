@@ -3,7 +3,7 @@ import { one, type Q } from '../db.ts';
 import { AppError, forbidden, notFound } from '../http/errors.ts';
 import { obj, str, isUuid } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, notSettled } from '../auth/context.ts';
-import { notify } from './notify.ts';
+import { notify, suppressedFor } from './notify.ts';
 
 /**
  * 2026-12-08 (owner): «ابدأ عملك الآن» is never rung automatically any more. The general manager, the administrative
@@ -72,6 +72,10 @@ export const employeeCallModule: Module = (r, { db, clock }) => {
     const message = (str(b, 'message', { max: CALL_MESSAGE_MAX, optional: true }) ?? '').replace(/\s+/g, ' ').trim() || DEFAULT_CALL_MESSAGE;
     const now = clock();
     const me = await one(db, `SELECT full_name FROM employees WHERE id = $1`, [a.id]);
+    // 2026-12-08: no notification is mandatory — an employee who turned off «الحضور والانصراف» is not rung; the sender is told
+    if (await suppressedFor(db, req.params.id, 'attendance')) {
+      throw new AppError('unprocessable', 'This employee turned off these notifications', { reason: 'muted' });
+    }
     // one ring per sender and employee per minute: a double tap never rings twice
     const bucket = Math.floor(now.getTime() / CALL_BUCKET_MS);
     const res = await notify(db, {

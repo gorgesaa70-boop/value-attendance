@@ -553,7 +553,7 @@ class _MineTabState extends State<_MineTab> {
               Wrap(spacing: 14, runSpacing: 6, children: [
                 Text('قيمة الوحدة: ${JphUi.money(x['unitValue'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
                 Text('عمولتك (${JphUi.pct(x['salesPct'])}): ${JphUi.money(x['salesAmount'])}', style: const TextStyle(fontWeight: FontWeight.w900)),
-                if (x['period'] != null) Text('تنزل في مرتب ${JphUi.monthAr('${x['period']}')}', style: const TextStyle(fontWeight: FontWeight.w700, color: Ar.info)),
+                if (x['period'] != null) Text('تنزل في مرتب ${JphUi.monthAr('${x['period']}')}', style: TextStyle(fontWeight: FontWeight.w700, color: Ar.info)),
                 for (final p in ((x['payroll'] as List?) ?? const []).whereType<Map>())
                   JphUi.chip(paymentStatus('${p['payment']}').$1, paymentStatus('${p['payment']}').$2),
               ]),
