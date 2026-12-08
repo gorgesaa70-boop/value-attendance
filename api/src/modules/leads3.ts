@@ -102,7 +102,10 @@ export const leadsStagesDealsModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id) || !await canSee(db, a, req.params.id)) throw notFound();
     const rows = await db.query(`SELECT w.*, e.full_name FROM lead_whatsapp w LEFT JOIN employees e ON e.id = w.by_id
                                   WHERE w.lead_id = $1 ORDER BY w.created_at, w.seq`, [req.params.id]);
-    return ok({ messages: rows.rows.map((x) => ({ id: x.id, direction: x.direction, body: x.body, by: x.full_name, at: iso(x.created_at) })) });
+    // messages that came from Value Aqar's WhatsApp (110) say who wrote them there
+    const from = (s: string | null | undefined) => (s === 'bot' ? 'بوت فاليو عقار' : s === 'staff' ? 'فريق فاليو عقار' : null);
+    return ok({ messages: rows.rows.map((x) => ({ id: x.id, direction: x.direction, body: x.body, by: x.full_name ?? from(x.sender), at: iso(x.created_at),
+      ...(x.sender ? { source: 'valueaqar' } : {}) })) });
   });
   /** «out»: a message sent from the app (logged as it opens WhatsApp); «in»: the client's reply the salesman pastes in */
   r.post('/leads/:id/whatsapp', async (req) => {
