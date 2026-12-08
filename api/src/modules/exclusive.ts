@@ -141,7 +141,10 @@ function shapeUnit(u: any, a: Actor) {
       plannedInstallments: u.planned_installments, plannedEveryMonths: u.planned_every_months ?? null, depositPaidOn: isoDay(u.deposit_paid_on), reservedOn: isoDay(u.created_at),
       netAreaM2: u.net_area_m2 == null ? null : n(u.net_area_m2), meterPrice: u.meter_price == null ? null : n(u.meter_price),
       maintenancePct: u.maintenance_pct == null ? null : n(u.maintenance_pct), plannedDownPct: u.planned_down_pct == null ? null : n(u.planned_down_pct),
-      inventoryId: u.inventory_id ?? null },
+      inventoryId: u.inventory_id ?? null,
+      // كاش / تقسيط and the cash discount (111): with a discount unitPrice is the price after it, listPrice the one before
+      plannedPaymentType: u.planned_payment_type ?? null, listPrice: u.list_price == null ? null : n(u.list_price),
+      cashDiscountPct: u.cash_discount_pct == null ? null : n(u.cash_discount_pct), cashDiscountAmount: n(u.cash_discount_amount ?? 0) },
     developerId: u.developer_id ?? null, developerName: u.developer_name ?? null, developerLogoAt: u.developer_logo_at ?? null,
     clientName: u.client_name, clientPhone: canClient(a) ? u.client_phone : null, unitPrice: n(u.unit_price), depositAmount: n(u.deposit_amount),
     salesId: u.sales_id, salesName: u.sales_name, status, statusAr: STATUS_AR[status], notes: u.notes,
@@ -218,6 +221,42 @@ async function projectStats(q: Q, projectIds: string[]) {
 }
 
 /** «استمارة حجز وحدة» fields (all optional) from a request body → column values. */
+/**
+ * «حجز جديد» (111): كاش أو تقسيط, and for كاش a discount (a % of the price or an amount). [list] is the unit's whole
+ * price; the unit is kept at the price after the discount ([net]) so every commission is reckoned on it.
+ * Not sent → the unit's old choice stays (an edit that only touches other fields).
+ */
+export function cashDiscount(b: Record<string, unknown>, list: number, old?: any) {
+  const raw = b.plannedPaymentType === undefined ? (old?.planned_payment_type ?? null) : b.plannedPaymentType;
+  if (raw != null && raw !== '' && raw !== 'cash' && raw !== 'installments') throw invalid('اختار كاش أو تقسيط', { field: 'plannedPaymentType' });
+  const type = (raw || null) as 'cash' | 'installments' | null;
+  let pct: number | null = null;
+  let amount = 0;
+  if (type === 'cash') {
+    const given = (k: string) => b[k] !== undefined && b[k] !== null && b[k] !== '';
+    if (b.cashDiscountPct !== undefined || b.cashDiscountAmount !== undefined) {
+      if (given('cashDiscountPct')) {
+        pct = Number(b.cashDiscountPct);
+        if (!Number.isFinite(pct) || pct < 0 || pct >= 100) throw invalid('نسبة خصم الكاش لازم تكون من 0 لأقل من 100', { field: 'cashDiscountPct' });
+      } else if (given('cashDiscountAmount')) {
+        amount = Number(b.cashDiscountAmount);
+        if (!Number.isFinite(amount) || amount < 0) throw invalid('راجع مبلغ خصم الكاش', { field: 'cashDiscountAmount' });
+      }
+    } else if (old) {
+      pct = old.cash_discount_pct == null ? null : n(old.cash_discount_pct);
+      amount = pct == null ? n(old.cash_discount_amount ?? 0) : 0;
+    }
+    if (pct != null) amount = r2(list * pct / 100);
+    amount = r2(amount);
+    if (amount >= list) throw invalid('خصم الكاش لازم يكون أقل من سعر الوحدة', { field: pct != null ? 'cashDiscountPct' : 'cashDiscountAmount' });
+  }
+  return { type, pct, amount, list: amount > 0 ? list : null, net: r2(list - amount) };
+}
+async function saveCashDiscount(q: Q, id: string, c: ReturnType<typeof cashDiscount>) {
+  await q.query(`UPDATE ex_units SET planned_payment_type = $2, list_price = $3, cash_discount_pct = $4, cash_discount_amount = $5 WHERE id = $1`,
+    [id, c.type, c.list, c.pct, c.amount]);
+}
+
 function formFields(b: Record<string, unknown>, old?: any) {
   const s = (k: string, max: number) => (b[k] === undefined ? (old ? old[snake(k)] : '') : String(b[k] ?? '').trim().slice(0, max));
   const num0 = (k: string, min: number, max: number) => {
@@ -795,7 +834,10 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const inv = inventoryId ? await one(db, `SELECT * FROM ex_inventory WHERE id = $1 AND project_id = $2 AND active`, [inventoryId, projectId]) : null;
     if (inventoryId && !inv) throw invalid('اختار وحدة من وحدات المشروع', { field: 'inventoryId' });
     const unitNo = inv ? String(inv.unit_no) : str(b, 'unitNo', { min: 1, max: 60 })!.trim();
-    const price = num(b, 'unitPrice', { min: 1, max: 10_000_000_000 })!;
+    const listPrice = num(b, 'unitPrice', { min: 1, max: 10_000_000_000 })!;
+    // كاش بخصم: the unit is kept at the price after the cash discount — the commission is reckoned on it
+    const cash = cashDiscount(b, listPrice);
+    const price = cash.net;
     const notes = (str(b, 'notes', { optional: true, max: 1000 }) ?? '').trim();
     const method = oneOf(b, 'paymentMethod', METHODS, true) ?? 'cash';
     const salesId = canManage(a) && typeof b.salesId === 'string' && isUuid(b.salesId) ? b.salesId : a.id;
@@ -836,6 +878,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
           exclusive && deposit > 0 && !contract ? 'reserving' : 'reserved']);
       if (expected) await q.query(`UPDATE ex_units SET expected_contract_date = $2 WHERE id = $1`, [x.id, expected]);
       await saveForm(q, x.id, formFields(b), price);
+      await saveCashDiscount(q, x.id, cash);
       if (inv) await q.query(`UPDATE ex_units SET inventory_id = $2 WHERE id = $1`, [x.id, inv.id]);
       await q.query(`UPDATE ex_units SET lead_id = $2 WHERE id = $1`, [x.id, lead.id]);
       if (!contract) await leadFromUnit(q, x.id, 'reserved', a.id, clock()); // a direct contract tells the lead in makeContract
@@ -967,9 +1010,13 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       const notes = (str(b, 'notes', { optional: true, max: 1000 }) ?? u.notes).trim();
       const contracted = u.status === 'contracted';
       let unitNo = u.unit_no, price = n(u.unit_price), expected = u.expected_contract_date, mkId = u.mk_company_id, mkPct = n(u.mk_pct), deposit = n(u.deposit_amount);
+      let cash: ReturnType<typeof cashDiscount> | null = null;
       if (!contracted) {
         unitNo = (str(b, 'unitNo', { optional: true, min: 1, max: 60 }) ?? u.unit_no).trim();
-        price = num(b, 'unitPrice', { optional: true, min: 1, max: 10_000_000_000 }) ?? price;
+        // the screen sends the whole price (before a cash discount); the unit keeps the price after it
+        const list = num(b, 'unitPrice', { optional: true, min: 1, max: 10_000_000_000 }) ?? (u.list_price == null ? price : n(u.list_price));
+        cash = cashDiscount(b, list, u);
+        price = cash.net;
         if (b.expectedContractDate !== undefined) expected = date(b, 'expectedContractDate', true) ?? null;
         if (b.marketingCompanyId !== undefined) {
           mkId = typeof b.marketingCompanyId === 'string' && isUuid(b.marketingCompanyId) ? b.marketingCompanyId : null;
@@ -998,6 +1045,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
         [u.id, unitNo, clientName, clientPhone, price, deposit, notes, expected, mkId, mkPct,
           contracted ? (str(b, 'contractNote', { optional: true, max: 1000 }) ?? null) : null]);
       await saveForm(q, u.id, formFields(b, u), price);
+      if (cash) await saveCashDiscount(q, u.id, cash);
       await audit(q, a.id, 'exclusive.unit.edit', 'ex_unit', u.id,
         { unitNo: u.unit_no, clientName: u.client_name, clientPhone: u.client_phone, price: n(u.unit_price), deposit: n(u.deposit_amount) },
         { unitNo, clientName, clientPhone, price, deposit });

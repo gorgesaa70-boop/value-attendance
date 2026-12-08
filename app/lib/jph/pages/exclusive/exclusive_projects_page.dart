@@ -423,6 +423,11 @@ class _Terms {
 class _ResForm {
   String unitType = '', floor = '';
   bool maintPct = false, downPct = false;
+  /// 2026-12-08 (owner): under «إجمالي المقدم المتفق عليه» — تقسيط (as before) or كاش with its cash discount (% or amount)
+  String payType = 'installments';
+  bool discPct = true;
+  final cashDisc = TextEditingController();
+  bool _askedPay = false;
   final netArea = TextEditingController(), area = TextEditingController(), meter = TextEditingController(),
       activity = TextEditingController(), maintenance = TextEditingController(), nationalId = TextEditingController(),
       address = TextEditingController(), plannedDown = TextEditingController(), plannedInst = TextEditingController();
@@ -452,6 +457,9 @@ class _ResForm {
     nationalId.text = '${f['clientNationalId'] ?? ''}';
     address.text = '${f['clientAddress'] ?? ''}';
     plannedInst.text = f['plannedInstallments'] == null ? '' : '${f['plannedInstallments']}';
+    payType = f['plannedPaymentType'] == 'cash' ? 'cash' : 'installments';
+    discPct = f['cashDiscountPct'] != null || _n(f['cashDiscountAmount']) <= 0;
+    cashDisc.text = f['cashDiscountPct'] != null ? '${f['cashDiscountPct']}' : (_n(f['cashDiscountAmount']) > 0 ? '${f['cashDiscountAmount']}' : '');
     everyMonths = int.tryParse('${f['plannedEveryMonths'] ?? ''}');
     downDue = DateTime.tryParse('${f['downPaymentDue'] ?? ''}');
     paidOn = DateTime.tryParse('${f['depositPaidOn'] ?? ''}');
@@ -470,12 +478,25 @@ class _ResForm {
   static num? _num(TextEditingController c) => num.tryParse(c.text.replaceAll(',', '').trim());
   static String _iso(DateTime? d) => d == null ? '' : '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-  /// the agreed down payment as an amount (a % of the price becomes its amount)
+  /// the cash discount as an amount (0 for تقسيط)
+  num cashDiscount(num? list) {
+    if (payType != 'cash' || list == null) return 0;
+    final v = _num(cashDisc) ?? 0;
+    return discPct ? (list * v / 100 * 100).round() / 100 : v;
+  }
+
+  /// the unit's price after the cash discount — what the commission is reckoned on
+  num? netPrice(TextEditingController price) {
+    final p = _num(price);
+    return p == null ? null : p - cashDiscount(p);
+  }
+
+  /// the agreed down payment as an amount (a % of the price — after a cash discount — becomes its amount)
   num? downAmount(TextEditingController price) {
     final v = _num(plannedDown);
     if (v == null) return null;
     if (!downPct) return v;
-    final p = _num(price);
+    final p = netPrice(price);
     return p == null ? null : (p * v / 100).round();
   }
 
@@ -523,7 +544,7 @@ class _ResForm {
           },
         );
     // a % of the unit's price, or an amount
-    Widget pctOrAmount(String label, IconData icon, TextEditingController c, bool pct, ValueChanged<bool> onMode) =>
+    Widget pctOrAmount(String label, IconData icon, TextEditingController c, bool pct, ValueChanged<bool> onMode, {bool ofList = false}) =>
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
             Expanded(child: Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: JphUi.text(isDark)))),
@@ -539,9 +560,10 @@ class _ResForm {
               suffix: pct ? '٪' : 'جنيه'),
           if (pct)
             AnimatedBuilder(
-              animation: Listenable.merge([c, price]),
+              animation: Listenable.merge([c, price, cashDisc]),
               builder: (_, __) {
-                final p = _num(price), v = _num(c);
+                // a % of the unit's price (after the cash discount; the discount itself is a % of the whole price)
+                final p = ofList ? _num(price) : netPrice(price), v = _num(c);
                 return Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(p == null || v == null ? '' : '= ${_money((p * v / 100).round())}',
@@ -562,37 +584,71 @@ class _ResForm {
       JphUi.input(isDark: isDark, label: 'النشاط', controller: activity, icon: Icons.storefront_rounded),
       pctOrAmount('وديعة الصيانة', Icons.build_rounded, maintenance, maintPct, (x) => maintPct = x),
       pctOrAmount('إجمالي المقدم المتفق عليه', Icons.payments_rounded, plannedDown, downPct, (x) => downPct = x),
-      date('آخر موعد لاستكمال المقدم', downDue, (d) => downDue = d),
-      JphUi.input(isDark: isDark, label: 'عدد الأقساط', controller: plannedInst, icon: Icons.format_list_numbered_rounded, number: true),
-      // القسط كل كام شهر: شهر / شهرين / 3 / 6 شهور، أو عدد تاني
-      JphUi.picker(
-        isDark: isDark, icon: Icons.event_repeat_rounded, iconColor: Ar.accent, label: 'القسط',
-        value: everyMonths == null ? 'كل كام شهر؟' : everyLabel(everyMonths!),
-        onTap: () async {
-          final v = await JphUi.sheet<String>(context, isDark, 'القسط كل كام شهر', [
-            for (final m in const [1, 2, 3, 6]) ('$m', everyLabel(m), Icons.event_repeat_rounded),
-            if (everyMonths != null && ![1, 2, 3, 6].contains(everyMonths)) ('$everyMonths', everyLabel(everyMonths!), Icons.event_repeat_rounded),
-            ('__other', 'عدد شهور تاني…', Icons.edit_rounded),
-          ], selected: everyMonths == null ? null : '$everyMonths', icon: Icons.event_repeat_rounded);
-          if (v == null) return;
-          if (v != '__other') return set(() => everyMonths = int.parse(v));
-          if (!context.mounted) return;
-          final c = TextEditingController(text: everyMonths == null ? '' : '$everyMonths');
-          final t = await showDialog<String>(
-            context: context,
-            builder: (ctx) => GlassAlertDialog(
-              title: const Text('القسط كل كام شهر'),
-              content: TextField(controller: c, autofocus: true, keyboardType: TextInputType.number, decoration: InputDecoration(labelText: txs('القسط كل كام شهر'), suffixText: txs('شهر'))),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-                FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('تمام')),
-              ],
-            ),
-          );
-          final m = int.tryParse(t ?? '');
-          if (m != null && m >= 1 && m <= 60) set(() => everyMonths = m);
-        },
-      ),
+      // 2026-12-08 (owner): the rest of the form is كاش أو تقسيط — تقسيط as before; كاش has its cash discount
+      if (reservation) ...[
+        Row(children: [
+          Expanded(child: Text('طريقة الدفع', style: TextStyle(fontWeight: FontWeight.w700, color: JphUi.text(isDark)))),
+          SegmentedButton<String>(
+            showSelectedIcon: false,
+            segments: const [ButtonSegment(value: 'cash', label: Text('كاش')), ButtonSegment(value: 'installments', label: Text('تقسيط'))],
+            selected: {payType},
+            onSelectionChanged: (x) => set(() {
+              payType = x.first;
+              _askedPay = true;
+            }),
+          ),
+        ]),
+      ],
+      if (!reservation || payType == 'installments') ...[
+        date('آخر موعد لاستكمال المقدم', downDue, (d) => downDue = d),
+        JphUi.input(isDark: isDark, label: 'عدد الأقساط', controller: plannedInst, icon: Icons.format_list_numbered_rounded, number: true),
+        // القسط كل كام شهر: شهر / شهرين / 3 / 6 شهور، أو عدد تاني
+        JphUi.picker(
+          isDark: isDark, icon: Icons.event_repeat_rounded, iconColor: Ar.accent, label: 'القسط',
+          value: everyMonths == null ? 'كل كام شهر؟' : everyLabel(everyMonths!),
+          onTap: () async {
+            final v = await JphUi.sheet<String>(context, isDark, 'القسط كل كام شهر', [
+              for (final m in const [1, 2, 3, 6]) ('$m', everyLabel(m), Icons.event_repeat_rounded),
+              if (everyMonths != null && ![1, 2, 3, 6].contains(everyMonths)) ('$everyMonths', everyLabel(everyMonths!), Icons.event_repeat_rounded),
+              ('__other', 'عدد شهور تاني…', Icons.edit_rounded),
+            ], selected: everyMonths == null ? null : '$everyMonths', icon: Icons.event_repeat_rounded);
+            if (v == null) return;
+            if (v != '__other') return set(() => everyMonths = int.parse(v));
+            if (!context.mounted) return;
+            final c = TextEditingController(text: everyMonths == null ? '' : '$everyMonths');
+            final t = await showDialog<String>(
+              context: context,
+              builder: (ctx) => GlassAlertDialog(
+                title: const Text('القسط كل كام شهر'),
+                content: TextField(controller: c, autofocus: true, keyboardType: TextInputType.number, decoration: InputDecoration(labelText: txs('القسط كل كام شهر'), suffixText: txs('شهر'))),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+                  FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('تمام')),
+                ],
+              ),
+            );
+            final m = int.tryParse(t ?? '');
+            if (m != null && m >= 1 && m <= 60) set(() => everyMonths = m);
+          },
+        ),
+      ] else ...[
+        pctOrAmount('خصم الكاش', Icons.discount_rounded, cashDisc, discPct, (x) => discPct = x, ofList: true),
+        AnimatedBuilder(
+          animation: Listenable.merge([price, cashDisc]),
+          builder: (_, __) {
+            final p = _num(price);
+            if (p == null || p <= 0) return const SizedBox.shrink();
+            final d = cashDiscount(p);
+            if (d >= p) return Text('خصم الكاش لازم يكون أقل من سعر الوحدة', style: TextStyle(fontWeight: FontWeight.w800, color: Ar.red));
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('سعر الوحدة بعد خصم الكاش: ${_money(p - d)}', style: TextStyle(fontWeight: FontWeight.w800, color: Ar.green.shade600)),
+              const SizedBox(height: 2),
+              Text('العمولة بتتحسب على السعر ده', style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+            ]);
+          },
+        ),
+        date('آخر موعد لسداد باقي المبلغ', downDue, (d) => downDue = d),
+      ],
       if (reservation) date('تاريخ سداد دفعة الحجز', paidOn, (d) => paidOn = d),
       if (client) JphUi.input(isDark: isDark, label: 'الرقم القومي للعميل', controller: nationalId, icon: Icons.badge_rounded, number: true),
       if (client) JphUi.input(isDark: isDark, label: 'عنوان العميل', controller: address, icon: Icons.home_rounded),
@@ -605,7 +661,13 @@ class _ResForm {
         'maintenancePct': maintPct ? _num(maintenance) : null, 'maintenanceDeposit': maintPct ? 0 : (_num(maintenance) ?? 0),
         'plannedDownPct': downPct ? _num(plannedDown) : null, 'plannedDownPayment': downPct ? null : _num(plannedDown),
         'downPaymentDue': downDue == null ? null : _iso(downDue), 'plannedInstallments': int.tryParse(plannedInst.text),
-        'plannedEveryMonths': everyMonths,
+        'plannedEveryMonths': payType == 'cash' ? null : everyMonths,
+        // كاش أو تقسيط and the cash discount (the server keeps the unit at the price after the discount)
+        if (_askedPay || payType == 'cash') ...{
+          'plannedPaymentType': payType,
+          'cashDiscountPct': payType == 'cash' && discPct ? (_num(cashDisc) ?? 0) : null,
+          'cashDiscountAmount': payType == 'cash' && !discPct ? (_num(cashDisc) ?? 0) : null,
+        },
         'depositPaidOn': paidOn == null ? null : _iso(paidOn),
       };
 }
@@ -1519,7 +1581,7 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
     final exclusive = u['projectKind'] != 'marketing';
     final depositPending = _l(_d!['pendingPayments']).any((x) => x['kind'] == 'reservation');
     final unit = TextEditingController(text: '${u['unitNo']}'), client = TextEditingController(text: '${u['clientName']}'),
-        phone = TextEditingController(text: '${u['clientPhone'] ?? ''}'), price = TextEditingController(text: '${u['unitPrice']}'),
+        phone = TextEditingController(text: '${u['clientPhone'] ?? ''}'), price = TextEditingController(text: '${_m(u['form'])['listPrice'] ?? u['unitPrice']}'),
         deposit = TextEditingController(text: '${u['depositAmount']}'), notes = TextEditingController(text: '${u['notes'] ?? ''}');
     DateTime? expected = u['expectedContractDate'] != null ? DateTime.tryParse('${u['expectedContractDate']}') : null;
     // a unit of a lead: its client and «مصدر العميل» are the lead's (fixed — the server ignores them)
@@ -1754,7 +1816,16 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
           _kv(isDark, 'التاريخ المتوقع للتعاقد', _date('${u['expectedContractDate']}')),
         _kv(isDark, 'السيلز', '${u['salesName']}'),
         if (u['marketingCompanyName'] != null) _kv(isDark, 'عن طريق', _seesKind() ? '${u['marketingCompanyName']} (${JphUi.pct(u['marketingPct'])})' : '${u['marketingCompanyName']}'),
-        _kv(isDark, 'سعر الوحدة', _money(u['unitPrice'])),
+        // 2026-12-08: a cash reservation with a cash discount — the price before it, the discount, and the price after it
+        if (_n(_m(u['form'])['cashDiscountAmount']) > 0) ...[
+          _kv(isDark, 'سعر الوحدة قبل الخصم', _money(_m(u['form'])['listPrice'])),
+          _kv(isDark, 'خصم الكاش', _m(u['form'])['cashDiscountPct'] != null
+              ? '${JphUi.pct(_m(u['form'])['cashDiscountPct'])} = ${_money(_m(u['form'])['cashDiscountAmount'])}'
+              : _money(_m(u['form'])['cashDiscountAmount'])),
+        ],
+        _kv(isDark, _n(_m(u['form'])['cashDiscountAmount']) > 0 ? 'سعر الوحدة بعد خصم الكاش' : 'سعر الوحدة', _money(u['unitPrice'])),
+        if (c.isEmpty && _m(u['form'])['plannedPaymentType'] != null)
+          _kv(isDark, 'طريقة الدفع المتفق عليها', _m(u['form'])['plannedPaymentType'] == 'cash' ? 'كاش' : 'تقسيط'),
         if (_downOf(u) > 0) ...[
           _kv(isDark, 'المقدم', _money(_downOf(u))),
           _kv(isDark, 'المتبقي من المقدم', _money(_downLeft(u)), color: _downLeft(u) > 0 ? Ar.amber.shade800 : Ar.green),
