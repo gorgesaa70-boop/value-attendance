@@ -1097,7 +1097,7 @@ class _DashboardPageTeamState extends State<DashboardPageTeam>
                       MonthStats(monthData: monthData),
                       ],
 
-                      // «الموظفين دلوقتي»: HR and the admin officer only (shows nothing for anyone else)
+                      // «الموظفين دلوقتي»: HR, the admin officer and (2026-12-08) the sales manager's own team — shows nothing for anyone else
                       PresenceBox(isDark: Provider.of<AppController>(context).isDark),
 
                       const SizedBox(height: 90),

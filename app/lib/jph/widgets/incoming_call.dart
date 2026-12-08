@@ -13,13 +13,16 @@ import '../../core/exit_alarm.dart';
 import '../../core/ring_alert.dart';
 
 /// «Valunivo Call» — an alert that looks like an incoming call, over the lock screen:
-///  • 'checkin': the employee checked in on another phone of his account → «ابدأ عملك الآن» (opening the app here starts
-///    this phone's follow-up during work);
+///  • 'checkin': a manager (general manager / admin officer / sales manager) rang him on purpose → the message he chose
+///    («ابدأ عملك الآن» or his own words) and who rang (2026-12-08: never automatic any more);
 ///  • 'exit': he left the office with no approved permission → «خرجت بدون إذن».
 /// Swiping ANY of the three buttons up answers it: the ringing stops and the app opens (nothing else happens).
 class IncomingCall {
   IncomingCall._();
   static bool _open = false;
+
+  /// set by the running app: the manager's call [id] (its notification row) was answered
+  static Future<void> Function(String id)? onAnswered;
 
   /// a call ringing / that opened the app → its screen (safe to call often: on start, on resume)
   static Future<void> check(GlobalKey<NavigatorState> nav) async {
@@ -32,9 +35,10 @@ class IncomingCall {
   static Future<void> show(GlobalKey<NavigatorState> nav, String kind) async {
     final state = nav.currentState;
     if (_open || state == null) return;
-    // the same alarm told twice (the phone's own ring + the server's) is answered once
+    // the same alarm told twice (the phone's own ring + the server's) is answered once. Not a manager's call: each one
+    // is a new call he chose to make (the server allows one a minute)
     final last = _answered[kind];
-    if (last != null && DateTime.now().difference(last) < const Duration(minutes: 2)) {
+    if (kind == 'exit' && last != null && DateTime.now().difference(last) < const Duration(minutes: 2)) {
       await RingAlert.endCalls();
       return;
     }
@@ -67,6 +71,9 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
   late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat();
   Timer? _buzz, _returned;
   bool _done = false;
+  /// the manager's call: what he said and who he is (RingAlert.lastCall)
+  String _message = RingAlert.defaultCallMessage;
+  String? _from, _callId;
 
   @override
   void initState() {
@@ -74,6 +81,7 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
     // the notification stops ringing; the screen rings instead until it is answered
     RingAlert.endCalls();
     _ring();
+    if (widget.kind == 'checkin') _loadCall();
     // 2026-12-07: the exit call stops by itself once the return is confirmed — the tracker (background service or app)
     // closes the exit episode when the office Wi-Fi is heard again (ExitAlarm.clear)
     if (widget.kind == 'exit') {
@@ -85,6 +93,20 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
         } catch (_) {}
       });
     }
+  }
+
+  Future<void> _loadCall() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload(); // written by the push isolate
+      final c = RingAlert.lastCall(p);
+      if (!mounted) return;
+      setState(() {
+        _message = c['message'] ?? RingAlert.defaultCallMessage;
+        _from = c['from'];
+        _callId = c['id'];
+      });
+    } catch (_) {}
   }
 
   Future<void> _ring() async {
@@ -102,6 +124,8 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
     _returned?.cancel();
     try { await _player.stop(); } catch (_) {}
     await RingAlert.endCalls();
+    final id = _callId;
+    if (id != null && id.isNotEmpty) IncomingCall.onAnswered?.call(id);
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -140,10 +164,19 @@ class _IncomingCallPageState extends State<IncomingCallPage> with SingleTickerPr
                 const SizedBox(height: 10),
                 const Text('Valunivo Call', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w500)),
                 const SizedBox(height: 10),
-                Text(exit ? 'خرجت بدون إذن' : 'ابدأ عملك الآن',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        color: exit ? const Color(0xFFFF8A7A) : Colors.white, fontSize: 30, fontWeight: FontWeight.w600)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Text(exit ? 'خرجت بدون إذن' : _message,
+                      textAlign: TextAlign.center,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: exit ? const Color(0xFFFF8A7A) : Colors.white, fontSize: 30, fontWeight: FontWeight.w600)),
+                ),
+                if (!exit && _from != null) ...[
+                  const SizedBox(height: 10),
+                  Text('من: $_from', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70, fontSize: 17)),
+                ],
                 const Spacer(),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 34),

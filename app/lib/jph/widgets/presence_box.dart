@@ -5,12 +5,14 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 import '../services/api_service.dart';
 import '../pages/leads/leads_api.dart' show lget, lm, ll;
+import 'call_employee_sheet.dart';
 import 'glass_ui.dart';
 import 'jph_form_ui.dart';
 
-/// «الموظفين دلوقتي» at the end of the attendance page — for HR and the admin officer only (the server says who): every
+/// «الموظفين دلوقتي» at the end of the attendance page — for HR and the admin officer (the server says who): every
 /// employee with his photo, a green / red dot (online in the last 10 minutes) and where he is now. Shows nothing for
-/// anyone else.
+/// anyone else. 2026-12-08: the sales manager sees his own team here too; whoever may ring (the server's `canCall`: the
+/// general manager, the admin officer, the sales manager) taps an employee to ring his phone (CallEmployeeSheet).
 class PresenceBox extends StatefulWidget {
   final bool isDark;
   /// shows only for the administrative officer (his main dashboard), not for HR
@@ -48,7 +50,7 @@ class _PresenceBoxState extends State<PresenceBox> {
     } catch (_) {
       return;
     }
-    if (!mounted || r['success'] == false || r['hr'] != true) return;
+    if (!mounted || r['success'] == false || (r['hr'] != true && r['team'] != true)) return;
     if (widget.adminOfficerOnly && r['adminOfficer'] != true) return;
     final p = lm(r['presence']);
     setState(() { _p = p; _offline = r['_offline'] == true; });
@@ -72,9 +74,10 @@ class _PresenceBoxState extends State<PresenceBox> {
           'info' => d ? const Color(0xFF93C1FF) : const Color(0xFF3B78C4),
           _ => Glass.muted(d),
         };
+    final canCall = p['canCall'] == true;
     Widget person(Map<String, dynamic> x, double w) {
       final online = x['online'] == true;
-      return Container(
+      final tile = Container(
         width: w,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
@@ -109,7 +112,14 @@ class _PresenceBoxState extends State<PresenceBox> {
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: toneOf('${x['tone']}'))),
             ]),
           ),
+          if (canCall) Icon(Icons.ring_volume_rounded, size: 18, color: Glass.muted(d)),
         ]),
+      );
+      if (!canCall) return tile;
+      return InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => CallEmployeeSheet.open(context, isDark: d, employeeId: '${x['id']}', name: '${x['name']}'),
+        child: tile,
       );
     }
 

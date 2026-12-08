@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Two kinds of alerts:
 ///  • ring  — permission / visit requests and an overdue return: full-screen, alarm sound, keeps ringing
@@ -21,7 +23,11 @@ class RingAlert {
 
   /// 2026-12-07 (owner): the ONLY alert that rings the employee's own phone — their unauthorized departure (confirmed
   /// Wi-Fi first: office_wifi.dart wifiDepartureStep, and the server's lib/office-wifi.ts wifiFirstDeparture).
-  static const selfRingTypes = {'unauthorized_exit_self'};
+  /// 2026-12-08 (owner): + `manager_call` — the general manager / admin officer / sales manager rang this employee on
+  /// purpose («ابدأ عملك الآن» or their own words). «ابدأ عملك الآن» is never rung automatically any more.
+  static const selfRingTypes = {'unauthorized_exit_self', managerCall};
+  static const managerCall = 'manager_call';
+  static const defaultCallMessage = 'ابدأ عملك الآن';
   /// the approver's alerts about their staff keep ringing (owner's choice): a request waiting for them, an overdue
   /// return, a staff member's unauthorized exit
   static const managerRingTypes = {'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue_watch', 'unauthorized_exit'};
@@ -64,14 +70,18 @@ class RingAlert {
   }
 
   // ---------------------------------------------------------------- «Valunivo Call»
-  /// Alerts shown as an incoming call (the app's own call screen over the lock screen): a check-in made on another phone
-  /// of the account («ابدأ عملك الآن» — open the app here so this phone is followed too), and leaving the office with no
-  /// approved permission («خرجت بدون إذن»).
-  static const callCheckIn = 7100, callExit = 7001;
+  /// Alerts shown as an incoming call (the app's own call screen over the lock screen): a manager ringing the employee
+  /// (`manager_call`: «ابدأ عملك الآن» or the manager's own message — 2026-12-08, it used to ring automatically at
+  /// check-in on the account's other phones), and leaving the office with no approved permission («خرجت بدون إذن»).
+  /// 2026-12-08: the check-in call had id 7100 — the SAME id as the shift service's own pinned notification
+  /// («الحضور شغال», ShiftService.notificationId), which shows the whole shift: every time the app was opened during the
+  /// shift, [pendingCall] found «7100» showing and opened the ringing «ابدأ عملك الآن» screen (and answering it
+  /// cancelled the shift notification). The calls now have their own ids, and only a call on the ringing channel counts.
+  static const callCheckIn = 7002, callExit = 7001;
 
   /// the call screen a notification type opens: 'checkin' / 'exit', or null (a normal ringing alert)
   static String? callKind(String? payload) => switch (payload?.split('|').first) {
-        'checkin_other_phone' || 'tracking_phone_off' => 'checkin',
+        managerCall => 'checkin',
         'unauthorized_exit_self' => 'exit',
         _ => null,
       };
@@ -91,7 +101,7 @@ class RingAlert {
           return k;
         }
       }
-      final active = await _android?.getActiveNotifications() ?? const [];
+      final active = (await _android?.getActiveNotifications() ?? const []).where((n) => n.channelId == ringChannel);
       if (active.any((n) => n.id == callExit)) return 'exit';
       if (active.any((n) => n.id == callCheckIn)) return 'checkin';
     } catch (_) {}
@@ -99,6 +109,30 @@ class RingAlert {
   }
 
   static bool _answeredLaunch = false;
+
+  // ---------------------------------------------------------------- the manager's call: who rang and what he said
+  static const _callKey = 'manager_call_v1';
+
+  /// kept on the phone when the call arrives (the push isolate or the open app) so the call screen shows the manager's
+  /// own message; [id] is the notification row (marked read when the call is answered)
+  static Future<void> rememberCall(SharedPreferences p, {String? id, required String from, required String message, DateTime? at}) =>
+      p.setString(_callKey, jsonEncode({'id': id, 'from': from, 'message': message, 'at': (at ?? DateTime.now()).toIso8601String()}));
+
+  /// the last manager call: {id, from, message}; the message is «ابدأ عملك الآن» when none was kept (or it is blank)
+  static Map<String, String?> lastCall(SharedPreferences p) {
+    Map<String, dynamic> j = const {};
+    try {
+      final raw = p.getString(_callKey);
+      if (raw != null) j = (jsonDecode(raw) as Map).cast<String, dynamic>();
+    } catch (_) {}
+    final msg = '${j['message'] ?? ''}'.trim();
+    final from = '${j['from'] ?? ''}'.trim();
+    return {
+      'id': j['id']?.toString(),
+      'from': from.isEmpty || from == 'Valunivo Call' ? null : from,
+      'message': msg.isEmpty ? defaultCallMessage : msg,
+    };
+  }
 
   /// 2026-12-07: back in the office (confirmed by the office Wi-Fi) — the exit call stops ringing
   static Future<void> endExitCall() async {
@@ -149,7 +183,8 @@ class RingAlert {
       // 2026-12-06: the same call still ringing is not posted again (re-posting restarts its insistent sound)
       if (await ringing(id)) return;
       title = 'Valunivo Call';
-      body = call == 'exit' ? 'خرجت بدون إذن' : 'ابدأ عملك الآن';
+      // the manager's call shows his own message (never a fixed text)
+      body = call == 'exit' ? 'خرجت بدون إذن' : (body.trim().isEmpty ? defaultCallMessage : body.trim());
     }
     final details = AndroidNotificationDetails(
       ringChannel, 'رنين التنبيهات المهمة',

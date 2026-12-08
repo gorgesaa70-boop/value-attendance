@@ -26,6 +26,11 @@ Future<void> pushBackgroundHandler(RemoteMessage m) async {
         !await ExitAlarm.claim(await SharedPreferences.getInstance(), DateTime.now())) {
       return;
     }
+    // 2026-12-08: a manager rang him — the call screen shows who and the message he chose
+    if (m.data['type'] == RingAlert.managerCall) {
+      await RingAlert.rememberCall(await SharedPreferences.getInstance(),
+          id: m.data['id']?.toString(), from: '${m.data['title'] ?? ''}', message: '${m.data['body'] ?? ''}');
+    }
     await RingAlert.init(background: true);
     await RingAlert.show(
       id: '${m.data['id'] ?? m.messageId}'.hashCode & 0x7fffffff,

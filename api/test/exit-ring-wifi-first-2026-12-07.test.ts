@@ -92,7 +92,7 @@ test('departureAuthorized: a permission / visit covering the start of the depart
 });
 
 test('only the employee\'s own unauthorized departure rings the employee; the approvers\' alerts keep ringing', () => {
-  assert.deepEqual([...SELF_RING_TYPES], ['unauthorized_exit_self']);
+  assert.deepEqual([...SELF_RING_TYPES], ['unauthorized_exit_self', 'manager_call']); // 2026-12-08: + the call a manager rings on purpose
   for (const t of ['outing_approved', 'outing_rejected', 'outing_overdue', 'tracking_phone_off', 'checkin_other_phone',
     'checkin_reminder', 'auto_check_out', 'back_in_office', 'security_alert']) {
     assert.equal(RING_TYPES.has(t), false, `${t} is a normal notification`);
