@@ -14,6 +14,7 @@ import 'package:jph_real_estate_hr/jph/services/jph_bridge.dart';
 import 'package:jph_real_estate_hr/jph/services/app_controller.dart';
 import 'package:jph_real_estate_hr/jph/pages/attendance/attendance_expandable_cards.dart';
 import 'package:jph_real_estate_hr/jph/pages/attendance/attendance_report_page.dart';
+import 'package:jph_real_estate_hr/jph/pages/attendance/attendance_widgets.dart' show Tabs;
 
 Map<String, dynamic> day({num? deduction}) => <String, Object>{
       'date': '2026-11-10', 'workDate': '2026-11-10', 'startTime': '10:40', 'endTime': '18:00', 'startImage': '',
@@ -131,6 +132,42 @@ void main() {
     final real = errors.where((e) => !e.contains('overflowed') && !e.startsWith('---')).toList();
     expect(real, isEmpty);
     expect([boxes > 0, listed > 0, opened], [true, true, 1]);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  testWidgets('a horizontal swipe anywhere on the monthly report opens the daily report (and back)', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    JphBridge.session = Session(ApiClient(baseUrl: 'http://x', client: pageServer)..token = 'tok')
+      ..me = {'id': '11111111-1111-1111-1111-111111111111', 'code': 'E1', 'full_name': 'موظف', 'role_key': 'owner'}
+      ..permissions = {'attendance.read_all', 'employee.read_all', 'employee.salary_read'};
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    Future<void> settle() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+    final old = FlutterError.onError;
+    FlutterError.onError = (d) {
+      if (!d.exceptionAsString().contains('overflowed')) old?.call(d);
+    };
+    try {
+      await tester.pumpWidget(ChangeNotifierProvider(create: (_) => AppController(),
+          child: const MaterialApp(home: AttendanceReportPage(uid: 'E1', name: 'موظف', role: 'owner'))));
+      await settle();
+      bool monthly() => tester.widget<Tabs>(find.byType(Tabs)).isMonthly;
+      final swipe = find.byKey(const ValueKey('report-swipe'));
+      expect(monthly(), isTrue);
+      await tester.fling(swipe, const Offset(300, 0), 1500);
+      await settle();
+      expect(monthly(), isFalse); // the daily report
+      await tester.fling(swipe, const Offset(-300, 0), 1500);
+      await settle();
+      expect(monthly(), isTrue);
+    } finally {
+      FlutterError.onError = old;
+    }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   setUp(() {

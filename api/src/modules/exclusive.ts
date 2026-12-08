@@ -724,7 +724,8 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
         count = num(b, 'installmentsCount', { min: 1, max: 240, int: true })!;
         every = num(b, 'everyMonths', { min: 1, max: 12, int: true })!;
         first = date(b, 'firstDueDate')!;
-        instPct = num(b, 'installmentPct', { optional: true, min: 0, max: 100 }) ?? n(p.installment_pct);
+        // the unit's own % (kept when it was reserved: a later change to the project is for new sales only)
+        instPct = num(b, 'installmentPct', { optional: true, min: 0, max: 100 }) ?? n(u.installment_pct ?? p.installment_pct);
         if (down >= price) throw invalid('مفيش باقي للأقساط — اختار كاش', { field: 'downPayment' });
       } else {
         down = price; // كاش: the whole price
@@ -877,6 +878,9 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
         [p.id, unitNo, clientName, clientPhone, price, deposit, salesId, p.total_pct, contractPct, p.sales_pct, p.manager_pct, notes, mkId, mkPct,
           exclusive && deposit > 0 && !contract ? 'reserving' : 'reserved']);
       if (expected) await q.query(`UPDATE ex_units SET expected_contract_date = $2 WHERE id = $1`, [x.id, expected]);
+      // 2026-12-08: the project's commission per installment is kept on the unit too (with its other percentages): editing the
+      // project's commissions later changes new sales only
+      if (exclusive && p.installment_pct != null) await q.query(`UPDATE ex_units SET installment_pct = $2 WHERE id = $1`, [x.id, p.installment_pct]);
       await saveForm(q, x.id, formFields(b), price);
       await saveCashDiscount(q, x.id, cash);
       if (inv) await q.query(`UPDATE ex_units SET inventory_id = $2 WHERE id = $1`, [x.id, inv.id]);

@@ -573,21 +573,21 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
 
                     Tabs(
                       isMonthly: isMonthly,
-                      onTabChange: (value) {
-                        setState(() {
-                          isMonthly = value;
-                          _dayFilter = null;
-                        });
-                        if (value && monthly.isEmpty) loadMonthlyReport();
-                        if (!value && daily.isEmpty) loadDailyReport();
-                      },
+                      onTabChange: _switchReport,
                       isDark: appController.isDark,
                       tab1Text: monthlyReportText,
                       tab2Text: dailyReportText,
                     ),
                     const SizedBox(height: 14),
                     Expanded(
-                      child: _buildContent(
+                      // 2026-12-08 (owner): a horizontal swipe anywhere on the report switches monthly ↔ daily
+                      child: GestureDetector(
+                        key: const ValueKey('report-swipe'),
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragEnd: (e) {
+                          if ((e.primaryVelocity ?? 0).abs() >= 200) _switchReport(!isMonthly);
+                        },
+                        child: _buildContent(
                         isMonthly: isMonthly,
                         loading: loading,
                         errorMessage: errorMessage,
@@ -605,6 +605,7 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
                         retryText: retryText,
                         context: context,
                       ),
+                      ),
                     ),
                   ],
                 ),
@@ -620,6 +621,15 @@ class _AttendanceReportPageState extends State<AttendanceReportPage> {
         );
       },
     );
+  }
+
+  void _switchReport(bool value) {
+    setState(() {
+      isMonthly = value;
+      _dayFilter = null;
+    });
+    if (value && monthly.isEmpty) loadMonthlyReport();
+    if (!value && daily.isEmpty) loadDailyReport();
   }
 
   Widget _buildContent({

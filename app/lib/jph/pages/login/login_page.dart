@@ -505,6 +505,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                   controller: _uidCtrl,
                   focusNode: _uidFocusNode,
                   keyboardType: TextInputType.emailAddress,
+                  // Enter (and the phone keyboard's «next»): on to the password
+                  textInputAction: TextInputAction.next,
+                  onSubmitted: (_) => _passFocusNode.requestFocus(),
                   decoration: InputDecoration(
                     labelText: txs('كود الموظف أو الموبايل أو الإيميل'),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: subduedTextColor.withOpacity(0.3))),
@@ -529,6 +532,11 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                   controller: _passCtrl,
                   focusNode: _passFocusNode,
                   obscureText: _hidePass,
+                  // Enter on the password: log in
+                  textInputAction: TextInputAction.go,
+                  onSubmitted: (_) {
+                    if (!_loading) _login();
+                  },
                   decoration: InputDecoration(
                     labelText: txs(AppLocalizations.of(context, 'password') ?? 'كلمة المرور'),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: subduedTextColor.withOpacity(0.3))),

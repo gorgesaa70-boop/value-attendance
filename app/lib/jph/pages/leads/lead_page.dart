@@ -33,6 +33,19 @@ class _LeadPageState extends State<LeadPage> {
   Map<String, dynamic>? _d;
   Map<String, dynamic> _meta = {};
   String _tab = 'comments';
+  final _tabKeys = <String, GlobalKey>{};
+
+  /// A horizontal swipe on the follow-up: to the reading direction's «next» part (right in Arabic, left in English).
+  void _swipeTab(BuildContext context, List<String> ids, double velocity) {
+    if (velocity.abs() < 200) return;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final step = (velocity > 0) == rtl ? 1 : -1;
+    final i = ids.indexOf(_tab) + step;
+    if (i < 0 || i >= ids.length) return;
+    setState(() => _tab = ids[i]);
+    final c = _tabKeys[ids[i]]?.currentContext;
+    if (c != null) Scrollable.ensureVisible(c, duration: const Duration(milliseconds: 250), alignment: 0.5);
+  }
   /// the lead's quality and its history (GET /leads/:id/quality); empty for whoever may not read it
   Map<String, dynamic> _q = {};
 
@@ -298,6 +311,15 @@ class _LeadPageState extends State<LeadPage> {
     final kind = l['kind'] == 'cold' ? tr('مكالمات باردة') : tr('جديد');
     final rating = {'hot': (tr('ساخن 🔥'), Ar.red), 'warm': (tr('دافي'), Ar.amber), 'cold': (tr('بارد'), Ar.info)}[l['rating']];
     final actions = ll(d['actions']);
+    final tabs = [
+      ('comments', tr('التعليقات'), Icons.forum_rounded),
+      ('whatsapp', tr('واتساب'), Icons.chat_rounded),
+      ('request', tr('طلبات المشتري'), Icons.manage_search_rounded),
+      ('units', tr('الحجوزات'), Icons.home_work_rounded),
+      ('files', tr('المرفقات'), Icons.attach_file_rounded),
+      ('checkins', tr('تسجيلات الحضور'), Icons.where_to_vote_rounded),
+      if (can['log'] == true) ('log', tr('سجل الخط الزمني'), Icons.history_rounded),
+    ];
     // the other actions (F), in their old order, each only for whoever had it before
     final more = <(String, IconData, VoidCallback, Color?)>[
       if (can['reserve'] == true) (tr('حجز'), Icons.bookmark_add_rounded, () => _reserve(isDark, l), null),
@@ -414,16 +436,9 @@ class _LeadPageState extends State<LeadPage> {
           key: const ValueKey('lead-activity'),
           scrollDirection: Axis.horizontal,
           child: Row(children: [
-            for (final t in [
-              ('comments', tr('التعليقات'), Icons.forum_rounded),
-              ('whatsapp', tr('واتساب'), Icons.chat_rounded),
-              ('request', tr('طلبات المشتري'), Icons.manage_search_rounded),
-              ('units', tr('الحجوزات'), Icons.home_work_rounded),
-              ('files', tr('المرفقات'), Icons.attach_file_rounded),
-              ('checkins', tr('تسجيلات الحضور'), Icons.where_to_vote_rounded),
-              if (can['log'] == true) ('log', tr('سجل الخط الزمني'), Icons.history_rounded),
-            ])
+            for (final t in tabs)
               Padding(
+                key: _tabKeys.putIfAbsent(t.$1, GlobalKey.new),
                 padding: const EdgeInsetsDirectional.only(end: 6),
                 child: ChoiceChip(
                   selected: _tab == t.$1,
@@ -435,6 +450,13 @@ class _LeadPageState extends State<LeadPage> {
           ]),
         ),
         const SizedBox(height: 10),
+        // 2026-12-08 (owner): a swipe anywhere on the follow-up moves to the next / previous part (Arabic: to the right = next)
+        Builder(builder: (bc) => GestureDetector(
+          key: const ValueKey('lead-activity-swipe'),
+          behavior: HitTestBehavior.translucent,
+          // the direction where the follow-up is drawn (the page may be Arabic inside an English app)
+          onHorizontalDragEnd: (e) => _swipeTab(bc, tabs.map((t) => t.$1).toList(), e.primaryVelocity ?? 0),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (_tab == 'comments') ...[
           ..._comments(isDark, _allComments ? actions : actions.take(1).toList()),
           if (actions.length > 1)
@@ -453,6 +475,8 @@ class _LeadPageState extends State<LeadPage> {
         if (_tab == 'log') ..._log(isDark, ll(d['logs'])),
         if (const ['request', 'files', 'checkins'].contains(_tab))
           LeadExtra(key: ValueKey('$_tab-${l['id']}-${l['lastActionAt']}'), isDark: isDark, lead: l, meta: _meta, canWork: can['act'] == true, part: _tab),
+          ]),
+        )),
         // ------------------------------------------------ F. the other actions: three a row, then «استمارة تعارف»
         const SizedBox(height: 16),
         Column(key: const ValueKey('lead-more-actions'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [

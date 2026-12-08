@@ -152,6 +152,22 @@ void main() {
     expect(find.text('تعليق أقدم'), findsNothing);
   });
 
+  testWidgets('a swipe on the follow-up moves comments → WhatsApp and back (Arabic: to the right = next)', (tester) async {
+    await open(tester);
+    final swipe = find.byKey(const ValueKey('lead-activity-swipe'));
+    final rtl = Directionality.of(tester.element(swipe)) == TextDirection.rtl;
+    bool selected(String label) =>
+        tester.widget<ChoiceChip>(find.ancestor(of: find.text(label), matching: find.byType(ChoiceChip)).first).selected;
+    expect(selected('التعليقات'), isTrue);
+    await tester.fling(find.text('أحدث تعليق'), Offset(rtl ? 300 : -300, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(selected('واتساب'), isTrue);
+    expect(find.text('أحدث تعليق'), findsNothing);
+    await tester.fling(swipe, Offset(rtl ? -300 : 300, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(selected('التعليقات'), isTrue);
+  });
+
   testWidgets('permissions are unchanged: a reader without rights gets no edit / act / assign buttons', (tester) async {
     can = {'act': false, 'edit': false, 'reserve': false, 'assign': false, 'refer': false};
     await open(tester);

@@ -1285,6 +1285,15 @@ class _ExclusiveProjectPageState extends State<ExclusiveProjectPage> {
     final name = TextEditingController(text: '${p['name']}');
     (String, String)? img;
     var kind = exclusive ? 'exclusive' : 'marketing';
+    // 2026-12-08 (owner): the project's commissions and their split — for new sales only (a sold unit keeps its own)
+    String pv(Object? v) => v == null ? '' : '${_n(v)}';
+    final total = TextEditingController(text: pv(p['totalPct'])), contractP = TextEditingController(text: pv(p['contractPct'])),
+        instP = TextEditingController(text: pv(p['installmentPct'])), salesP = TextEditingController(text: pv(p['salesPct'])),
+        managerP = TextEditingController(text: pv(p['managerPct'])), mkP = TextEditingController(text: pv(p['marketingPct']));
+    num? pn(TextEditingController c) => num.tryParse(c.text.replaceAll(',', '').replaceAll('٪', '').trim());
+    final canPct = p['totalPct'] != null; // the office's figures: only who may see them edits them
+    Widget pctIn(String label, TextEditingController c, IconData icon) =>
+        JphUi.input(isDark: isDark, label: label, controller: c, icon: icon, number: true, suffix: '٪');
     final ok = await _form(context, isDark, 'تعديل المشروع', (set) => [
           SegmentedButton<String>(
             segments: const [
@@ -1316,8 +1325,68 @@ class _ExclusiveProjectPageState extends State<ExclusiveProjectPage> {
               if (x != null) set(() => img = x);
             },
           ),
+          if (canPct && kind == (exclusive ? 'exclusive' : 'marketing')) ...[
+            const SizedBox(height: 4),
+            Text('عمولة المشروع وتقسيمتها', style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Ar.amber.withOpacity(0.12), borderRadius: BorderRadius.circular(12)),
+              child: Text('التعديل بيتطبق على البيع الجديد بس — الوحدات اللي اتحجزت أو اتباعت قبل كده بتفضل بنسب عمولتها زي ما هي.',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: JphUi.text(isDark))),
+            ),
+            pctIn('إجمالي العمولة', total, Icons.percent_rounded),
+            if (exclusive) ...[
+              pctIn('منها عند التعاقد', contractP, Icons.handshake_rounded),
+              pctIn('عمولة كل قسط', instP, Icons.event_repeat_rounded),
+            ],
+            pctIn('السيلز', salesP, Icons.person_rounded),
+            pctIn('مدير المبيعات', managerP, Icons.supervisor_account_rounded),
+            pctIn('شركات التسويق (من نصيب المكتب)', mkP, Icons.campaign_rounded),
+            AnimatedBuilder(
+              animation: Listenable.merge([total, salesP, managerP, mkP, contractP]),
+              builder: (_, __) {
+                final t = pn(total) ?? 0, sp = pn(salesP) ?? 0, mp = pn(managerP) ?? 0, mk = pn(mkP) ?? 0, ct = pn(contractP) ?? 0;
+                final office = ((t - sp - mp) * 10000).round() / 10000;
+                String? err;
+                if (t <= 0) {
+                  err = 'إجمالي العمولة لازم يكون أكبر من صفر';
+                } else if (office < 0) {
+                  err = 'السيلز + مدير المبيعات أكبر من إجمالي العمولة';
+                } else if (mk > office) {
+                  err = 'شركات التسويق أكبر من نصيب المكتب';
+                } else if (exclusive && ct > t) {
+                  err = 'نسبة التعاقد أكبر من إجمالي العمولة';
+                } else if (exclusive && sp + mp > ct) {
+                  err = 'السيلز + مدير المبيعات لازم يكونوا من ضمن نسبة التعاقد';
+                }
+                return Text(err ?? 'نصيب المكتب: ${JphUi.pct(office)}',
+                    style: TextStyle(fontWeight: FontWeight.w800, color: err == null ? Ar.green.shade600 : Ar.red));
+              },
+            ),
+          ],
         ], () async {
       var done = true;
+      // the commissions first (while the project is still of its kind)
+      if (canPct && kind == (exclusive ? 'exclusive' : 'marketing')) {
+        final t = pn(total), sp = pn(salesP), mp = pn(managerP), mk = pn(mkP) ?? 0;
+        final changed = t != _n(p['totalPct']) || sp != _n(p['salesPct']) || mp != _n(p['managerPct']) || mk != _n(p['marketingPct']) ||
+            (exclusive && (pn(contractP) != _n(p['contractPct']) || pn(instP) != _n(p['installmentPct'])));
+        if (changed) {
+          if (t == null || sp == null || mp == null || (exclusive && (pn(contractP) == null || pn(instP) == null))) {
+            JphUi.toast(context, {'success': false, 'message': 'كمّل نسب العمولة'});
+            return false;
+          }
+          final r = exclusive
+              ? await _post('/exclusive/projects/${p['id']}', {
+                  'totalPct': t, 'contractPct': pn(contractP), 'installmentPct': pn(instP), 'salesPct': sp, 'managerPct': mp, 'marketingPct': mk,
+                }, 'اتعدّلت العمولات — على البيع الجديد ✅', method: 'patch')
+              : await _post('/commissions/projects/${p['id']}', {
+                  'totalPct': t, 'salesPct': sp, 'managerPct': mp, 'companyPct': ((t - sp - mp) * 10000).round() / 10000, 'marketingPct': mk,
+                }, 'اتعدّلت العمولات — على البيع الجديد ✅', method: 'patch');
+          if (mounted) JphUi.toast(context, r);
+          if (r['success'] != true) return false;
+        }
+      }
       if (exclusive && name.text.trim().length >= 2 && name.text.trim() != '${p['name']}') {
         final r = await _post('/exclusive/projects/${p['id']}', {'name': name.text.trim()}, 'اتعدّل المشروع ✅', method: 'patch');
         if (mounted) JphUi.toast(context, r);

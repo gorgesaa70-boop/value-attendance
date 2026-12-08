@@ -1,4 +1,5 @@
 import 'package:jph_real_estate_hr/design/glass_perf.dart';
+import 'jph/widgets/enter_next_field.dart';
 import 'package:flutter/material.dart';
 import 'core/app_lock.dart';
 import 'core/app_lock_gate.dart';
@@ -176,7 +177,7 @@ class _JPHBootstrapState extends State<JPHBootstrap> {
           builder: (context, child) => _withAppearance(context, appController.appearance, AppLockGate(
             lock: AppLock.instance,
             onSignOut: _signOutFromLock,
-            child: WindowsUpdateOverlay(child: PermissionsGate(child: TopMessenger(child: child ?? const SizedBox()))),
+            child: EnterNextField(child: WindowsUpdateOverlay(child: PermissionsGate(child: TopMessenger(child: child ?? const SizedBox())))),
           )),
           home: _home(),
         );
