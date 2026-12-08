@@ -244,66 +244,14 @@ export async function sweep(q: Q, now: Date) {
         }
       }
     }
-    // the account is open on more than one phone: EVERY phone must be followed, so whichever one leaves the office rings.
-    // A signed-in Android phone that sends no location → that phone alone rings «افتح التطبيق» (opening it starts its follow-up)
-    if (claimed.tracking_enabled && r.work_tracking && inShift && r.att_id && r.check_in_at && !r.check_out_at && !r.on_break) {
-      // never shorter than two of the phone's own reporting intervals (a working phone is never rung)
-      const grace = Math.max(10, stale > 0 ? stale : 15, 2 * (claimed.tracking_interval_minutes ?? 5) + 2);
-      if (now.getTime() - new Date(r.check_in_at).getTime() >= grace * 60000) await nudgeSilentPhones(q, r.id, l.date, now, grace);
-    }
+    // 2026-12-08 (owner): a signed-in phone that sends no location is no longer rung «ابدأ عملك الآن» automatically —
+    // that call is rung only by a manager, on purpose (employee-call.ts)
   }
 }
 
-/** the employee's signed-in Android phones (one row per phone) — optionally only those that sent no location for [grace]
- *  minutes today, and never [except] (the phone the employee is using right now) */
-async function androidPhones(q: Q, employeeId: string, now: Date, opts: { date?: string; grace?: number; except?: string | null } = {}) {
-  return (await q.query<{ session_id: string; label: string | null }>(`
-    SELECT DISTINCT ON (COALESCE(s.device_id, s.id::text)) s.id AS session_id, d.label
-      FROM sessions s JOIN push_tokens p ON p.session_id = s.id AND p.platform = 'android'
-      LEFT JOIN employee_devices d ON d.employee_id = s.employee_id AND d.device_id = s.device_id
-     WHERE s.employee_id = $1 AND s.revoked_at IS NULL AND s.expires_at > $2
-       AND ($5::uuid IS NULL OR (s.id <> $5 AND COALESCE(s.device_id, '') IS DISTINCT FROM
-                                  (SELECT COALESCE(x.device_id, '') FROM sessions x WHERE x.id = $5 AND x.device_id IS NOT NULL)))
-       AND ($4::int IS NULL OR NOT EXISTS (SELECT 1 FROM tracking_state t WHERE t.employee_id = s.employee_id
-              AND t.device_key = COALESCE(s.device_id, '') AND t.work_date = $3 AND t.last_ping_at > $2::timestamptz - make_interval(mins => $4)))
-     ORDER BY COALESCE(s.device_id, s.id::text), s.last_seen_at DESC`,
-    [employeeId, now, opts.date ?? null, opts.grace ?? null, opts.except ?? null])).rows;
-}
-
-/** «Valunivo Call»: rings like an incoming call on those phones only (the app shows its own call screen); one notification
- *  row per phone and [bucket] so it never rings twice for the same thing */
-async function callPhones(q: Q, employeeId: string, phones: { session_id: string; label: string | null }[], type: string,
-  title: string, body: string, bucket: string, auditAction: string) {
-  for (const ph of phones) {
-    const n = await q.query<{ id: string }>(`
-      INSERT INTO notifications (recipient_id, type, title, body, entity, entity_id, dedupe_key)
-      SELECT $1, $6, $2, $3, 'employee', $5, $4 WHERE EXISTS (SELECT 1 FROM employees WHERE id = $1 AND status = 'active')
-      ON CONFLICT (recipient_id, dedupe_key) DO NOTHING RETURNING id`,
-      [employeeId, title, body, `${type}:${ph.session_id}:${bucket}`, employeeId, type]);
-    if (!n.rows[0]) continue;
-    const res = await pushTo(q, employeeId, { id: n.rows[0].id, type, title, body, entity: 'employee', entityId: employeeId }, { sessionIds: [ph.session_id] });
-    await audit(q, employeeId, auditAction, 'employee', employeeId, undefined, { device: ph.label, fcm: res.fcm });
-  }
-}
-
-/** each signed-in Android phone of the employee that sent no location for [grace] minutes: rings on that phone only
- *  (at most once every 3 hours per phone) */
-async function nudgeSilentPhones(q: Q, employeeId: string, date: string, now: Date, grace: number) {
-  const phones = await androidPhones(q, employeeId, now, { date, grace });
-  await callPhones(q, employeeId, phones, 'tracking_phone_off', 'Valunivo Call', 'ابدأ عملك الآن',
-    `${date}:${Math.floor(now.getTime() / 10_800_000)}`, 'tracking.phone_nudged');
-}
-
-/** right after check-in on one phone: every OTHER signed-in Android phone of the account rings like a call («ابدأ عملك
- *  الآن»); answering it opens the app there, so that phone is followed too. Only when he is followed during work. */
-export async function ringOtherPhonesAtCheckIn(q: Q, employeeId: string, exceptSession: string, date: string, now: Date) {
-  try {
-    const e = await trackingEligibility(q, employeeId, now);
-    if (!e.on || e.afterShift) return;
-    const phones = await androidPhones(q, employeeId, now, { except: exceptSession });
-    await callPhones(q, employeeId, phones, 'checkin_other_phone', 'Valunivo Call', 'ابدأ عملك الآن', date, 'tracking.checkin_call');
-  } catch { /* a ring must never undo a check-in */ }
-}
+/* 2026-12-08 (owner): «ابدأ عملك الآن» is never rung automatically — not at check-in on the account's other phones
+ * (was ringOtherPhonesAtCheckIn), not on a phone that sends no location (was nudgeSilentPhones). Only the general manager,
+ * the administrative officer or the sales manager ring it, on purpose (employee-call.ts). */
 
 /**
  * 104 — the automatic check-out: the attendance row gets its check-out at the time he left (never before the check-in),

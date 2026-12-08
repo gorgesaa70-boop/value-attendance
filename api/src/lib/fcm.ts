@@ -49,9 +49,11 @@ async function accessToken(a: ServiceAccount): Promise<string> {
  * 2026-12-07 (owner): an employee's phone rings ONLY for their own unauthorized departure (`unauthorized_exit_self`,
  * confirmed Wi-Fi first — tracking.ts). The approver's alerts about their staff keep ringing (a request waiting for
  * them, an overdue return, a staff member's unauthorized exit). Everything else — the answer to the employee's own
- * request, their overdue-return reminder, the «start your work» calls — is a normal notification.
+ * request, their overdue-return reminder — is a normal notification.
+ * 2026-12-08 (owner): «ابدأ عملك الآن» rings only when a manager sends it on purpose (`manager_call`, employee-call.ts):
+ * never automatically.
  */
-export const SELF_RING_TYPES: ReadonlySet<string> = new Set(['unauthorized_exit_self']);
+export const SELF_RING_TYPES: ReadonlySet<string> = new Set(['unauthorized_exit_self', 'manager_call']);
 export const MANAGER_RING_TYPES: ReadonlySet<string> = new Set([
   'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue_watch', 'unauthorized_exit',
 ]);

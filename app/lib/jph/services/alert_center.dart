@@ -50,6 +50,8 @@ class AlertCenter with WidgetsBindingObserver {
   static const _ringing = {
     'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue', 'outing_overdue_watch',
     'outing_approved', 'outing_rejected', 'unauthorized_exit',
+    // 2026-12-08: a manager rang this employee on purpose — the call screen with his message, on the open app too
+    RingAlert.managerCall,
   };
 
   /// notification id → related record id (filled when the notifications list loads)
@@ -260,6 +262,10 @@ class AlertCenter with WidgetsBindingObserver {
     Future.delayed(const Duration(milliseconds: 800), Push.flushPending);
     // «Valunivo Call»: rung while the app is open → its call screen now; rung before (opened the app / screen locked) → on start
     RingAlert.onCall = (kind) => IncomingCall.show(nav, kind);
+    // the manager's call answered on its screen: it is read (never rung again by the next poll)
+    IncomingCall.onAnswered = (id) async {
+      try { await JphBridge.api.post('/notifications/$id/read', {}); } catch (_) {}
+    };
     Future.delayed(const Duration(milliseconds: 600), () => IncomingCall.check(nav));
     RingAlert.silence(); // opened the app: nothing keeps ringing in the background
     Future.delayed(const Duration(seconds: 3), poll);
@@ -448,6 +454,10 @@ class AlertCenter with WidgetsBindingObserver {
     final nav = _nav;
     if (call != null && nav != null) {
       if (await rungAlready()) return;
+      if (n['type'] == RingAlert.managerCall) {
+        await RingAlert.rememberCall(await SharedPreferences.getInstance(),
+            id: '${n['id']}', from: '${n['title'] ?? ''}', message: '${n['body'] ?? ''}');
+      }
       await IncomingCall.show(nav, call);
       try { await JphBridge.api.post('/notifications/${n['id']}/read', {}); } catch (_) {}
       return;

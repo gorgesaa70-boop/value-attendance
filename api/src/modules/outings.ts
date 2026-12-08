@@ -259,10 +259,6 @@ export const outingsModule: Module = (r, { db, clock }) => {
       return { loc, ci };
     });
     const checkedIn = 'attendance' in g.ci;
-    if (checkedIn) {
-      const { ringOtherPhonesAtCheckIn } = await import('./tracking.ts');
-      await ringOtherPhonesAtCheckIn(db, a.id, a.sessionId, l.date, now);
-    }
     return { reply: ok({ ok: true, returnedAt: now, via: viaWifi ? 'wifi' : 'button',
       checkedIn, ...(checkedIn ? { attendance: (g.ci as { attendance: any }).attendance } : { checkIn: (g.ci as { skipped: string }).skipped }) }),
       usedTime: now, overridden, locationCheck: g.loc.check };

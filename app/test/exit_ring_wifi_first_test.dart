@@ -258,7 +258,8 @@ void main() {
       }
       expect(posts, isEmpty);
       expect(RingAlert.rings('unauthorized_exit_self'), isTrue);
-      expect(RingAlert.selfRingTypes, {'unauthorized_exit_self'});
+      // 2026-12-08: + the call a manager rings on purpose (manager_call_test.dart)
+      expect(RingAlert.selfRingTypes, {'unauthorized_exit_self', 'manager_call'});
       expect(RingAlert.managerRingTypes,
           {'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue_watch', 'unauthorized_exit'});
     });

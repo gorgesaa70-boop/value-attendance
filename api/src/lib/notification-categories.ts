@@ -18,9 +18,11 @@ export const CATEGORY_AR: Record<Category, string> = {
 
 /**
  * Always delivered, whatever a preference says: security alerts, the employee's own «you are outside without
- * permission», the payment code, and the phone calls that start the in-shift follow-up.
+ * permission», the payment code, the phone calls that start the in-shift follow-up, and (2026-12-08) the call a manager
+ * rings on purpose («ابدأ عملك الآن» or the manager's own words — employee-call.ts).
  */
-export const MANDATORY_TYPES = new Set(['security_alert', 'unauthorized_exit_self', 'payout_otp', 'tracking_phone_off', 'checkin_other_phone']);
+export const MANDATORY_TYPES = new Set(['security_alert', 'unauthorized_exit_self', 'payout_otp', 'tracking_phone_off', 'checkin_other_phone',
+  'manager_call']);
 
 const EXACT: Record<string, Category> = {
   unauthorized_exit: 'unauthorized_exit',

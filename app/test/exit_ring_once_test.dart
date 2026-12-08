@@ -148,10 +148,10 @@ void main() {
     expect(File('assets/${RingAlert.ringAsset}').existsSync(), isTrue);
   });
 
-  test('ringtone: every ringing post (exit call, check-in call, other ringing alerts) uses it on the v2 channel', () async {
+  test('ringtone: every ringing post (exit call, a manager call, other ringing alerts) uses it on the v2 channel', () async {
     await RingAlert.show(id: 1, title: 't', body: 'b', payload: 'outing_overdue|x');
     await RingAlert.show(id: 2, title: 't', body: 'b', payload: 'unauthorized_exit_self');
-    await RingAlert.show(id: 3, title: 't', body: 'b', payload: 'checkin_other_phone');
+    await RingAlert.show(id: 3, title: 't', body: 'b', payload: 'manager_call');
     final shown = calls.where((c) => c.method == 'show').map((c) => (c.arguments as Map)['platformSpecifics'] as Map).toList();
     expect(shown.length, 3);
     for (final p in shown) {

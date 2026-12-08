@@ -1,4 +1,5 @@
 import '../../widgets/presence_box.dart';
+import '../../widgets/call_employee_sheet.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -673,9 +674,11 @@ class _OwnerOverviewState extends State<OwnerOverview> {
           'info' => p.info,
           _ => p.muted,
         };
+    // 2026-12-08: the general manager / admin officer tap an employee to ring his phone (CallEmployeeSheet)
+    final canCall = c['canCall'] == true;
     Widget person(Map<String, dynamic> x, double w) {
       final online = x['online'] == true;
-      return Container(
+      final tile = Container(
         width: w,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(color: p.card2, borderRadius: BorderRadius.circular(14), border: Border.all(color: p.line)),
@@ -704,7 +707,14 @@ class _OwnerOverviewState extends State<OwnerOverview> {
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: toneOf('${x['tone']}'))),
             ]),
           ),
+          if (canCall) Icon(Icons.ring_volume_rounded, size: 18, color: p.muted),
         ]),
+      );
+      if (!canCall) return tile;
+      return InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => CallEmployeeSheet.open(context, isDark: widget.isDark, employeeId: '${x['id']}', name: '${x['name']}'),
+        child: tile,
       );
     }
 

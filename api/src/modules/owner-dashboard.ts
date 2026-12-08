@@ -10,6 +10,7 @@ import { exclusiveTotals } from './exclusive.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
 import { pingDiagnosisInstalled } from './tracking.ts';
 import { checkedInPresence } from '../lib/presence-status.ts';
+import { callerRole, salesTeamIds } from './employee-call.ts';
 import { LATE as LEAD_LATE, OPEN_SQL } from './leads.ts';
 
 /**
@@ -293,7 +294,7 @@ async function financeView(db: Db, a: any, t: string, range: number, from: strin
  * outing running) / خارج المكتب بإذن ساعات / بإذن زيارة (an approved outing not back yet) / انصرف / لسه مسجلش / إجازة;
  * outside their work hours only متصل / مش متصل.
  */
-async function employeesPresence(db: Db, t: string, now: Date) {
+async function employeesPresence(db: Db, t: string, now: Date, only: string[] | null = null) {
   const diag = await pingDiagnosisInstalled(db);
   const rows = (await db.query(`
     SELECT e.id, e.full_name, e.job_title, e.attendance_exempt,
@@ -321,8 +322,8 @@ async function employeesPresence(db: Db, t: string, now: Date) {
       FROM employees e
       LEFT JOIN work_schedules ws ON ws.id = COALESCE(e.schedule_id, (SELECT id FROM work_schedules WHERE is_default LIMIT 1))
       LEFT JOIN attendance at ON at.employee_id = e.id AND at.work_date = $1
-     WHERE e.status = 'active' AND ${notSettled('e')}
-     ORDER BY e.full_name`, [t, now])).rows;
+     WHERE e.status = 'active' AND ${notSettled('e')} AND ($3::uuid[] IS NULL OR e.id = ANY($3::uuid[]))
+     ORDER BY e.full_name`, [t, now, only])).rows;
   const where = (x: any): { status: string; tone: string; state?: string; reason?: string; since?: string | null; qualifiers?: string[] } => {
     if (!x.in_hours) return x.online ? { status: 'متصل', tone: 'good' } : { status: 'مش متصل', tone: 'muted' };
     if (x.on_leave) return { status: 'في إجازة', tone: 'info' };
@@ -715,8 +716,12 @@ export const ownerDashboardModule: Module = (r, { db, clock }) => {
     // the administrative officer by his position (whatever its key — adminOfficerSql), not by a fixed key
     const me = await one(db, `SELECT e.role_key, ${adminOfficerSql('e')} AS admin_officer FROM employees e WHERE e.id = $1`, [a.id]);
     const hrSide = !!me && (me.role_key === 'hr_manager' || me.admin_officer === true);
-    if (!hrSide && !canOffice(a)) throw forbidden();
-    return ok({ presence: await employeesPresence(db, local(clock()).date, clock()), hr: hrSide, adminOfficer: me?.admin_officer === true });
+    // 2026-12-08: who may ring an employee from this box (employee-call.ts) — the sales manager sees his own team here
+    const caller = await callerRole(db, a.id);
+    if (!hrSide && !canOffice(a) && caller !== 'sales_manager') throw forbidden();
+    const team = !hrSide && !canOffice(a) ? await salesTeamIds(db, a.id) : null;
+    return ok({ presence: { ...await employeesPresence(db, local(clock()).date, clock(), team), canCall: caller !== null },
+      hr: hrSide, team: team !== null, adminOfficer: me?.admin_officer === true });
   });
 
   r.get('/dashboard/owner', async (req) => {
@@ -733,6 +738,8 @@ export const ownerDashboardModule: Module = (r, { db, clock }) => {
     ]);
     const body: Card = view === 'finance' ? redactFinance(await financeView(db, a, t, range, from), a)
       : view === 'sales' ? await salesView(db, t, range, from, clock()) : await employeesView(db, t, range, from, clock());
+    // 2026-12-08: tapping an employee in «الموظفين دلوقتي» rings him — for the general manager / admin officer (employee-call.ts)
+    if ((body as any).presence) (body as any).presence = { ...(body as any).presence, canCall: (await callerRole(db, a.id)) !== null };
     return ok({ view, date: t, range, name: me?.full_name ?? '', ...body, last: last ? { action: last.action, at: last.at, actor: last.actor } : null });
   });
 };
