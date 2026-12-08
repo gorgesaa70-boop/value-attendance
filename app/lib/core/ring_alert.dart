@@ -67,7 +67,11 @@ class RingAlert {
   /// Alerts shown as an incoming call (the app's own call screen over the lock screen): a check-in made on another phone
   /// of the account («ابدأ عملك الآن» — open the app here so this phone is followed too), and leaving the office with no
   /// approved permission («خرجت بدون إذن»).
-  static const callCheckIn = 7100, callExit = 7001;
+  /// 2026-12-08: the check-in call had id 7100 — the SAME id as the shift service's own pinned notification
+  /// («الحضور شغال», ShiftService.notificationId), which shows the whole shift: every time the app was opened during the
+  /// shift, [pendingCall] found «7100» showing and opened the ringing «ابدأ عملك الآن» screen (and answering it
+  /// cancelled the shift notification). The calls now have their own ids, and only a call on the ringing channel counts.
+  static const callCheckIn = 7002, callExit = 7001;
 
   /// the call screen a notification type opens: 'checkin' / 'exit', or null (a normal ringing alert)
   static String? callKind(String? payload) => switch (payload?.split('|').first) {
@@ -91,7 +95,7 @@ class RingAlert {
           return k;
         }
       }
-      final active = await _android?.getActiveNotifications() ?? const [];
+      final active = (await _android?.getActiveNotifications() ?? const []).where((n) => n.channelId == ringChannel);
       if (active.any((n) => n.id == callExit)) return 'exit';
       if (active.any((n) => n.id == callCheckIn)) return 'checkin';
     } catch (_) {}
