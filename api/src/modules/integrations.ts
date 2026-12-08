@@ -5,8 +5,8 @@ import { AppError, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, obj, oneOf, str } from '../http/validate.ts';
 import { actorById, audit, authenticate, has } from '../auth/context.ts';
 import type { Req } from '../http/router.ts';
-import { notify } from './notify.ts';
-import { assignable, phoneNorm, readLead } from './leads.ts';
+import { holdersOf, notify } from './notify.ts';
+import { assignable, duplicateWatchers, findDuplicate, phoneNorm, readLead, type NewLead } from './leads.ts';
 import { deliverLead, onlineAmong, ROUTE_MODES, valueAqarRoute, type RouteMode } from './lead_routing.ts';
 import { canSetup, resolveDeveloper } from './exclusive.ts';
 import { sendActionCode, takeActionCode } from '../auth/action_otp.ts';
@@ -692,6 +692,47 @@ export const integrationsModule: Module = (r, { db, clock }) => {
   });
 
   // ------------------------------------------------------------------ Value Aqar's webhooks (Supabase «Database Webhooks»)
+  /** one number at a time (a new lead and its first WhatsApp message may arrive together): no two leads for one client */
+  const lockPhone = (q: Q, phone: string) => q.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`valueaqar:${phoneNorm(phone)}`]);
+
+  /**
+   * Every lead of Value Aqar (new or repeated) is told to the managers (owner / general manager / sales manager /
+   * administrative officer) with who has it. One already alerted by «ليد مستني» (nobody online) is not told twice.
+   */
+  async function tellManagers(q: Q, l: any, title: string, now: Date, key: string, isNew = true) {
+    const who = l.assigned_to ? (await one(q, `SELECT full_name FROM employees WHERE id = $1`, [l.assigned_to]))?.full_name : null;
+    const waited = isNew && !l.assigned_to ? new Set(await holdersOf(q, 'leads.waiting_alert')) : new Set<string>();
+    for (const to of await duplicateWatchers(q)) {
+      if (waited.has(to) || to === l.assigned_to) continue;
+      await notify(q, { to, type: 'valueaqar_lead', title, body: who ? `مع ${who}` : 'لسه متوزعش', entity: 'lead', entityId: l.id, dedupeKey: key });
+    }
+  }
+
+  /**
+   * The same number again from Value Aqar: no second lead. Its new details become a comment on the lead it already has
+   * (stage, follow-up date and the salesman's figures unchanged: an automatic note by nobody), its salesman is told, and
+   * the managers are told. The same details twice within 10 minutes (a form sent twice) are written once.
+   */
+  async function repeatComment(q: Q, dup: any, x: NewLead, now: Date) {
+    const comment = `طلب جديد من فاليو عقار${x.fullName && x.fullName !== dup.full_name ? ` (${x.fullName})` : ''}: ${x.notes || 'من غير تفاصيل'}`.slice(0, 2000);
+    const same = await one(q, `SELECT id FROM lead_actions WHERE lead_id = $1 AND auto AND by_id IS NULL AND comment = $2 AND created_at > $3::timestamptz - interval '10 minutes'`,
+      [dup.id, comment, now]);
+    if (same) return { lead: dup.id, duplicate: true, repeat: 'same' };
+    const a = await one(q, `INSERT INTO lead_actions (lead_id, stage, comment, auto, by_id, created_at) VALUES ($1,$2,$3,true,NULL,$4) RETURNING id`,
+      [dup.id, dup.stage, comment, now]);
+    await q.query(`UPDATE leads SET last_comment = $2, updated_at = $3 WHERE id = $1`, [dup.id, comment.slice(0, 300), now]);
+    if (dup.assigned_to && dup.assigned_status === 'active') {
+      await notify(q, { to: dup.assigned_to, type: 'lead_repeat', title: `العميل ${dup.full_name} رجع بطلب جديد من فاليو عقار`, body: (x.notes || '').slice(0, 120),
+        entity: 'lead', entityId: dup.id, dedupeKey: `lead:action:${a.id}` });
+    }
+    // the lead and its first WhatsApp message arrive together: the managers were just told about this client
+    if (new Date(dup.created_at).getTime() < now.getTime() - 10 * 60_000) {
+      await tellManagers(q, { ...dup, assigned_to: dup.assigned_status === 'active' ? dup.assigned_to : null },
+        `ليد متكرر من فاليو عقار: ${dup.full_name}`, now, `va:repeat:${a.id}`, false);
+    }
+    return { lead: dup.id, duplicate: true, comment: a.id };
+  }
+
   r.post('/public/hooks/valueaqar', async (req) => {
     const key = String(req.headers['x-value-key'] ?? '').trim() || String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim();
     const it = await row('valueaqar');
@@ -705,8 +746,46 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     const extId = String(rec.id ?? rec.uuid ?? rec.external_id ?? '').slice(0, 80);
     try {
       let result: Record<string, unknown> = {};
-      if (/inquir|lead|request|contact|message/.test(table) || (!table && pick(rec, PHONE))) {
-        if (type === 'DELETE') return ok({ ok: true, skipped: 'delete' });
+      if (/^wa_messages$|whatsapp/.test(table)) {
+        // a WhatsApp message of Value Aqar's business number → the client's lead, «واتساب» tab (a new client: a new lead)
+        if (type !== 'INSERT') return ok({ ok: true, skipped: type.toLowerCase() });
+        const body = String(rec.body ?? rec.text ?? '').trim().slice(0, 4000);
+        const direction = String(rec.direction ?? 'in') === 'out' ? 'out' : 'in';
+        const sender = ['customer', 'bot', 'staff'].includes(String(rec.sender)) ? String(rec.sender) : direction === 'in' ? 'customer' : 'staff';
+        const phone = pick(rec, PHONE);
+        if (!body) return ok({ ok: true, skipped: 'empty' });
+        if (String(rec.sender) === 'owner') return ok({ ok: true, skipped: 'owner' });   // a listing owner's chat stays on Value Aqar
+        if (phoneNorm(phone).length < 7) throw invalid('رقم الموبايل ناقص', { field: 'phone' });
+        const msgId = String(rec.wa_message_id ?? rec.external_id ?? '').trim().slice(0, 200) || null;
+        const fullName = pick(rec, NAME) || 'عميل واتساب فاليو عقار';
+        const x = readLead({ fullName, phone, notes: `أول رسالة واتساب على فاليو عقار: ${body}`.slice(0, 1900), kind: 'fresh' });
+        const ch = await one(db, `SELECT id FROM lead_channels WHERE name = 'فاليو عقار' AND active`);
+        if (ch) x.channelId = ch.id;
+        const rule = await valueAqarRoute(db, '', '');
+        result = await db.tx(async (q) => {
+          await lockPhone(q, x.phone);
+          if (msgId && await one(q, `SELECT 1 FROM lead_whatsapp WHERE external_id = $1`, [msgId])) return { duplicate: true };
+          let lead = await findDuplicate(q, [x.phone]);
+          let created = false;
+          if (!lead) {
+            // our bot / team writing to someone who never wrote: not a lead
+            if (direction === 'out') return { skipped: 'no lead' };
+            lead = await deliverLead(q, x, (rule?.mode ?? 'online') as RouteMode, rule?.assignees ?? [], now, 'واتساب فاليو عقار', rule?.label || '');
+            lead = await one(q, `SELECT * FROM leads WHERE id = $1`, [lead.id]);
+            created = true;
+            await tellManagers(q, lead, `ليد جديد من واتساب فاليو عقار: ${lead.full_name}`, now, `va:new:${lead.id}`);
+          }
+          await q.query(`INSERT INTO lead_whatsapp (lead_id, direction, body, by_id, created_at, external_id, sender) VALUES ($1,$2,$3,NULL,$4,$5,$6)`,
+            [lead.id, direction, body, now, msgId, sender]);
+          if (direction === 'in' && !created && lead.assigned_to) {
+            // one ring per lead every 10 minutes, however many messages the client sends in a row
+            await notify(q, { to: lead.assigned_to, type: 'lead_whatsapp_in', title: `رسالة واتساب من ${lead.full_name}`, body: body.slice(0, 120),
+              entity: 'lead', entityId: lead.id, dedupeKey: `lead:${lead.id}:wa:${Math.floor(now.getTime() / 600_000)}` });
+          }
+          return { lead: lead.id, whatsapp: true, created };
+        });
+      } else if (/inquir|lead|request|contact|message/.test(table) || (!table && pick(rec, PHONE))) {
+        if (type !== 'INSERT') return ok({ ok: true, skipped: type.toLowerCase() });   // a lead is sent once, when it is made
         const fullName = pick(rec, NAME) || 'عميل فاليو عقار';
         const phone = pick(rec, PHONE);
         if (phoneNorm(phone).length < 7) throw invalid('رقم الموبايل ناقص', { field: 'phone' });
@@ -723,13 +802,15 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         if (ch && !x.channelId) x.channelId = ch.id;
         const rule = await valueAqarRoute(db, fromProperty, fromProject);
         if (!x.projectId && rule?.project_id && await one(db, `SELECT 1 FROM commission_projects WHERE id = $1`, [rule.project_id])) x.projectId = rule.project_id;
-        const lead = await db.tx(async (q) => {
-          // the same number twice on the same day from Value Aqar: once
-          if (await one(q, `SELECT 1 FROM leads WHERE channel_id IS NOT DISTINCT FROM $1 AND phone_norm = $2 AND created_at > $3::timestamptz - interval '1 day'`,
-            [x.channelId, phoneNorm(x.phone), now])) return null;
-          return deliverLead(q, x, (rule?.mode ?? 'online') as RouteMode, rule?.assignees ?? [], now, 'فاليو عقار', pname || rule?.label || '');
+        result = await db.tx(async (q) => {
+          await lockPhone(q, x.phone);
+          const dup = await findDuplicate(q, [x.phone]);
+          if (dup) return repeatComment(q, dup, x, now);
+          const lead = await deliverLead(q, x, (rule?.mode ?? 'online') as RouteMode, rule?.assignees ?? [], now, 'فاليو عقار', pname || rule?.label || '');
+          const l = await one(q, `SELECT l.*, e.full_name AS assigned_name FROM leads l LEFT JOIN employees e ON e.id = l.assigned_to WHERE l.id = $1`, [lead.id]);
+          await tellManagers(q, l, `ليد جديد من فاليو عقار: ${l.full_name}`, now, `va:new:${l.id}`);
+          return { lead: l.id, duplicate: false };
         });
-        result = { lead: lead ? lead.id : null, duplicate: !lead };
       } else if (/unit|propert|listing|inventory/.test(table)) {
         if (!extId) throw invalid('الوحدة من غير id', { field: 'id' });
         const projectExt = String(rec.project_id ?? rec.compound_id ?? rec.projectId ?? '').slice(0, 80);
