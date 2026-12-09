@@ -31,9 +31,13 @@ for f in "$STAGE"/*; do
 done
 echo "windows update checked: $NAME"
 
-# --- publish: installer first, signed latest.json last. Only the live installer is kept (owner, 2026-12-09 — disk
-# space): earlier ones are deleted once latest.json names the new one; a signed rollback re-uploads its installer
-# from the permanent GitHub release (windows.yml → rollback), so it never needs an old file on the server.
+# --- publish: installer first, signed latest.json last. Kept on the server: the new installer and the one that was
+# live before it — nothing older (owner, 2026-12-09 — disk space; e.g. 1.0.95 live, 1.0.96 published → 1.0.94 deleted).
+# A signed rollback to anything older re-uploads its installer from the permanent GitHub release (windows.yml → rollback).
+PREV=""
+if [ -s "$WIN/latest.json" ]; then
+  PREV=$(grep -oE 'VALUNIVO-Setup-[0-9]+\.[0-9]+\.[0-9]+\.exe' "$WIN/latest.json" | head -1 || true)
+fi
 mkdir -p "$WIN"
 cp "$STAGE/$NAME" "$WIN/$NAME.tmp" && mv "$WIN/$NAME.tmp" "$WIN/$NAME"
 # fixed link for a first install: a hard link to the same file (a copy if linking fails), swapped in whole
@@ -63,7 +67,8 @@ HT
 if [ -s "$WIN/latest.json" ]; then cp "$WIN/latest.json" "$WIN/latest.prev.json"; fi
 cp "$STAGE/latest.json" "$WIN/latest.json.tmp" && mv "$WIN/latest.json.tmp" "$WIN/latest.json"
 for f in "$WIN"/VALUNIVO-Setup-*.exe "$WIN"/*.tmp; do
-  [ -e "$f" ] && [ "$(basename "$f")" != "$NAME" ] && rm -f "$f"
+  [ -e "$f" ] || continue
+  case "$(basename "$f")" in "$NAME"|"$PREV") ;; *) rm -f "$f";; esac
 done
 find "$WIN" -type d -exec chmod 755 {} +
 find "$WIN" -type f -exec chmod 644 {} +
@@ -71,4 +76,4 @@ rm -rf "$STAGE"
 
 AFTER=$(outside)
 [ "$BEFORE" = "$AFTER" ] || { echo "files outside valunivo/windows/ changed during the Windows deploy!"; exit 1; }
-echo "windows update live: $NAME (older installers deleted; nothing outside valunivo/windows/ changed)"
+echo "windows update live: $NAME (kept the previous ${PREV:-none}, older installers deleted; nothing outside valunivo/windows/ changed)"

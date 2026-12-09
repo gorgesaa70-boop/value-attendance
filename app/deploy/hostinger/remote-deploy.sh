@@ -38,15 +38,22 @@ if [ -e "$STAGE/web/windows" ]; then echo "web build contains windows/ — refus
 cp "$STAGE/web/flutter_bootstrap.js" "$STAGE/web/index.html" "$APP/"
 
 # Android update: the APK first, latest.json last (phones only see a version once its file is fully there).
-# Only the live APK is kept on the server (owner, 2026-12-09 — the account ran out of disk space): older ones are deleted
-# before the new one is copied and again once latest.json names it; the fixed links are hard links (no extra space).
-prune_apks() {  # $1 = an android/ folder: keep only the APK its latest.json names
-  local A=$1 CUR f
-  [ -s "$A/latest.json" ] || return 0
-  CUR=$(sed -n 's/.*"apk" *: *"\([^"]*\)".*/\1/p' "$A/latest.json")
-  [[ "$CUR" =~ ^value-attendance-1\.0\.[0-9]+\.apk$ ]] && [ -s "$A/$CUR" ] || return 0
+# Kept on the server: the new APK and the one that was live before it — nothing older (owner, 2026-12-09: the account
+# ran out of disk space). E.g. 1.0.95 live, 1.0.96 published → 1.0.96 + 1.0.95 stay, 1.0.94 is deleted. Older ones go
+# before the new APK is copied (room for it) and again once latest.json names it; the fixed links are hard links.
+live_apk() {  # $1 = an android/ folder → the APK its latest.json names (empty if none / missing)
+  local CUR
+  [ -s "$1/latest.json" ] || return 0
+  CUR=$(sed -n 's/.*"apk" *: *"\([^"]*\)".*/\1/p' "$1/latest.json")
+  [[ "$CUR" =~ ^value-attendance-1\.0\.[0-9]+\.apk$ ]] && [ -s "$1/$CUR" ] && echo "$CUR"
+  return 0
+}
+prune_apks() {  # $1 = an android/ folder, $2 = one more APK to keep (the previous version): keeps the live one + $2
+  local A=$1 KEEP=${2:-} CUR f
+  CUR=$(live_apk "$A"); [ -n "$CUR" ] || return 0
   for f in "$A"/value-attendance-*.apk "$A"/*.tmp; do
-    [ -e "$f" ] && [ "$(basename "$f")" != "$CUR" ] && rm -f "$f"
+    [ -e "$f" ] || continue
+    case "$(basename "$f")" in "$CUR"|"$KEEP") ;; *) rm -f "$f";; esac
   done
   return 0
 }
@@ -59,7 +66,8 @@ if [ -s "$STAGE/android/latest.json" ]; then
   mkdir -p "$APP/android" "$OLD/android"
   APK=$(sed -n 's/.*"apk" *: *"\([^"]*\)".*/\1/p' "$STAGE/android/latest.json")
   test -n "$APK" && test -s "$STAGE/android/$APK" || { echo "android update incomplete"; exit 1; }
-  prune_apks "$APP/android"; prune_apks "$OLD/android"
+  PREV_APP=$(live_apk "$APP/android"); PREV_OLD=$(live_apk "$OLD/android")   # the versions live before this one
+  prune_apks "$APP/android"; prune_apks "$OLD/android"                        # anything older than those goes now
   cp "$STAGE/android/$APK" "$APP/android/$APK.tmp" && mv -f "$APP/android/$APK.tmp" "$APP/android/$APK"
   place "$APP/android/$APK" "$APP/android/value-attendance.apk"   # fixed link for a first / manual install
   place "$APP/android/$APK" "$APP/android/valunivo.apk"           # the same, under the app's name (2026-12-02, owner)
@@ -68,8 +76,8 @@ if [ -s "$STAGE/android/latest.json" ]; then
   place "$APP/android/$APK" "$OLD/android/$APK"
   place "$APP/android/$APK" "$OLD/android/value-attendance.apk"
   cp "$STAGE/android/latest.json" "$OLD/android/latest.json"
-  prune_apks "$APP/android"; prune_apks "$OLD/android"
-  echo "android update: $APK (older APKs deleted)"
+  prune_apks "$APP/android" "$PREV_APP"; prune_apks "$OLD/android" "$PREV_OLD"
+  echo "android update: $APK (kept the previous ${PREV_APP:-none}; older APKs deleted)"
 fi
 
 # the old address → the new one (everything except android/, which older phones still read)
