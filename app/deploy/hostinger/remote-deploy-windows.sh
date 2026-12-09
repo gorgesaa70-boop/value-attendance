@@ -31,10 +31,16 @@ for f in "$STAGE"/*; do
 done
 echo "windows update checked: $NAME"
 
-# --- publish: installer first, signed latest.json last; earlier installers stay (a signed rollback can point at one)
+# --- publish: installer first, signed latest.json last. Only the live installer is kept (owner, 2026-12-09 — disk
+# space): earlier ones are deleted once latest.json names the new one; a signed rollback re-uploads its installer
+# from the permanent GitHub release (windows.yml → rollback), so it never needs an old file on the server.
 mkdir -p "$WIN"
 cp "$STAGE/$NAME" "$WIN/$NAME.tmp" && mv "$WIN/$NAME.tmp" "$WIN/$NAME"
-cp "$STAGE/$NAME" "$WIN/VALUNIVO-Setup.exe.tmp" && mv "$WIN/VALUNIVO-Setup.exe.tmp" "$WIN/VALUNIVO-Setup.exe"   # fixed link for a first install
+# fixed link for a first install: a hard link to the same file (a copy if linking fails), swapped in whole
+if ! [ "$WIN/$NAME" -ef "$WIN/VALUNIVO-Setup.exe" ]; then
+  ln -f "$WIN/$NAME" "$WIN/VALUNIVO-Setup.exe.tmp" 2>/dev/null || cp "$WIN/$NAME" "$WIN/VALUNIVO-Setup.exe.tmp"
+  mv -f "$WIN/VALUNIVO-Setup.exe.tmp" "$WIN/VALUNIVO-Setup.exe"
+fi
 cat > "$WIN/.htaccess" <<'HT'
 # VALUNIVO Windows updates — plain files only (no web-app rewrites here: a missing file is a real 404)
 Options -Indexes
@@ -56,10 +62,13 @@ Options -Indexes
 HT
 if [ -s "$WIN/latest.json" ]; then cp "$WIN/latest.json" "$WIN/latest.prev.json"; fi
 cp "$STAGE/latest.json" "$WIN/latest.json.tmp" && mv "$WIN/latest.json.tmp" "$WIN/latest.json"
+for f in "$WIN"/VALUNIVO-Setup-*.exe "$WIN"/*.tmp; do
+  [ -e "$f" ] && [ "$(basename "$f")" != "$NAME" ] && rm -f "$f"
+done
 find "$WIN" -type d -exec chmod 755 {} +
 find "$WIN" -type f -exec chmod 644 {} +
 rm -rf "$STAGE"
 
 AFTER=$(outside)
 [ "$BEFORE" = "$AFTER" ] || { echo "files outside valunivo/windows/ changed during the Windows deploy!"; exit 1; }
-echo "windows update live: $NAME (nothing outside valunivo/windows/ changed)"
+echo "windows update live: $NAME (older installers deleted; nothing outside valunivo/windows/ changed)"

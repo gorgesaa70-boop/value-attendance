@@ -1,0 +1,75 @@
+name: Hostinger — delete old app files (keep only the live APK + Windows installer)
+# Run by hand (Actions → this workflow → Run workflow, main only). Sends app/deploy/hostinger/remote-prune.sh to the
+# server: it keeps only the APK named by each android/latest.json and the installer named by windows/latest.json,
+# deletes every older APK / installer, the old Android backups and stale staging folders. The web app and WordPress
+# are fingerprinted before / after; nothing is deleted from a folder whose latest.json does not name a file that is there.
+# Every earlier APK / installer stays available as a GitHub release (permanent copy), so nothing is lost.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: { group: hostinger-cleanup, cancel-in-progress: false }
+jobs:
+  prune:
+    if: github.ref == 'refs/heads/main'
+    environment: production-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SSH_HOST: 82.198.227.7
+      SSH_PORT: '65002'
+      SSH_USER: u258219607
+      SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+      SSH_PASS: ${{ secrets.HOSTINGER_SSH_PASSWORD }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: app/deploy/hostinger }
+      - name: What is live before (must stay live)
+        run: |
+          for u in valunivo/android/latest.json value-attendance/android/latest.json valunivo/windows/latest.json; do
+            curl -fsS --max-time 30 "https://jaurea.com/$u?t=$(date +%s)" > "before-$(echo "$u" | tr / -)" || { echo "::error::$u not served"; exit 1; }
+          done
+      - name: Delete the old files on the server
+        run: |
+          [ -n "$SSH_KEY" ] || [ -n "$SSH_PASS" ] || { echo "::error::Hostinger secret missing"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          cat > ~/.ssh/known_hosts <<'KH'
+          [82.198.227.7]:65002 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINIEVbKu9K7AVrGNwujYEUbrw0wvECMboXFOKfpiiw3h
+          [82.198.227.7]:65002 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCHeIP4sUl5WiCE5CU68sEpg0WFGfq/jyVGW0RqVzi3v56HYIJhINFOZvD3XxttLN/k7t2ZEjA52H73cegg6QGY=
+          KH
+          sed -i 's/^ *//' ~/.ssh/known_hosts
+          O="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -p $SSH_PORT"
+          if [ -n "$SSH_KEY" ]; then
+            trap 'rm -f "$HOME/.ssh/deploy"' EXIT
+            printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+            SSH="ssh $O -i $HOME/.ssh/deploy"
+          else
+            sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y sshpass >/dev/null
+            export SSHPASS="$SSH_PASS"; SSH="sshpass -e ssh $O"
+          fi
+          $SSH "$SSH_USER@$SSH_HOST" 'bash -s' < app/deploy/hostinger/remote-prune.sh
+      - name: Check — the live files are unchanged and still served, old ones are gone
+        run: |
+          set -euo pipefail
+          head_code() { curl -s -o /dev/null -I -w '%{http_code}' --max-time 30 "$1"; }
+          size() { curl -sI --max-time 30 "$1" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}'; }
+          for u in valunivo/android/latest.json value-attendance/android/latest.json valunivo/windows/latest.json; do
+            curl -fsS --max-time 30 "https://jaurea.com/$u?t=$(date +%s)" | cmp -s - "before-$(echo "$u" | tr / -)" || { echo "::error::$u changed"; exit 1; }
+          done
+          for d in valunivo value-attendance; do
+            J=$(cat "before-$d-android-latest.json")
+            APK=$(echo "$J" | sed -n 's/.*"apk" *: *"\([^"]*\)".*/\1/p'); SZ=$(echo "$J" | sed -n 's/.*"size" *: *\([0-9]*\).*/\1/p')
+            V=$(echo "$APK" | sed -n 's/.*-1\.0\.\([0-9]*\)\.apk/\1/p')
+            [ "$(head_code "https://jaurea.com/$d/android/$APK")" = 200 ] || { echo "::error::$d live APK not served"; exit 1; }
+            [ "$(size "https://jaurea.com/$d/android/$APK")" = "$SZ" ] || { echo "::error::$d live APK size differs"; exit 1; }
+            [ "$(size "https://jaurea.com/$d/android/value-attendance.apk")" = "$SZ" ] || { echo "::error::$d fixed link differs"; exit 1; }
+            c=$(head_code "https://jaurea.com/$d/android/value-attendance-1.0.$((V-1)).apk"); echo "$d previous APK -> $c"
+            [ "$c" = 404 ] || { echo "::error::$d previous APK still there"; exit 1; }
+            echo "$d: $APK live ($SZ bytes)"
+          done
+          [ "$(size https://jaurea.com/valunivo/android/valunivo.apk)" = "$(size "https://jaurea.com/valunivo/android/$(sed -n 's/.*"apk" *: *"\([^"]*\)".*/\1/p' before-valunivo-android-latest.json)")" ] || { echo "::error::valunivo.apk differs"; exit 1; }
+          EXE=$(grep -oE 'VALUNIVO-Setup-[0-9]+\.[0-9]+\.[0-9]+\.exe' before-valunivo-windows-latest.json | head -1)
+          [ "$(head_code "https://jaurea.com/valunivo/windows/$EXE")" = 200 ] || { echo "::error::live installer not served"; exit 1; }
+          [ "$(size "https://jaurea.com/valunivo/windows/VALUNIVO-Setup.exe")" = "$(size "https://jaurea.com/valunivo/windows/$EXE")" ] || { echo "::error::VALUNIVO-Setup.exe differs"; exit 1; }
+          echo "windows: $EXE live"
+          for u in https://jaurea.com/ https://jaurea.com/valunivo/; do c=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 30 "$u"); echo "$u -> $c"; [ "$c" = 200 ] || exit 1; done

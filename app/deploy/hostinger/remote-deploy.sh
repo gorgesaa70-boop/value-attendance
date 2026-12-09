@@ -37,21 +37,39 @@ if [ -e "$STAGE/web/windows" ]; then echo "web build contains windows/ — refus
 (cd "$STAGE/web" && tar cf - --exclude=./index.html --exclude=./flutter_bootstrap.js .) | (cd "$APP" && tar xf -)
 cp "$STAGE/web/flutter_bootstrap.js" "$STAGE/web/index.html" "$APP/"
 
-# Android update: the APK first, latest.json last (phones only see a version once its file is fully there)
+# Android update: the APK first, latest.json last (phones only see a version once its file is fully there).
+# Only the live APK is kept on the server (owner, 2026-12-09 — the account ran out of disk space): older ones are deleted
+# before the new one is copied and again once latest.json names it; the fixed links are hard links (no extra space).
+prune_apks() {  # $1 = an android/ folder: keep only the APK its latest.json names
+  local A=$1 CUR f
+  [ -s "$A/latest.json" ] || return 0
+  CUR=$(sed -n 's/.*"apk" *: *"\([^"]*\)".*/\1/p' "$A/latest.json")
+  [[ "$CUR" =~ ^value-attendance-1\.0\.[0-9]+\.apk$ ]] && [ -s "$A/$CUR" ] || return 0
+  for f in "$A"/value-attendance-*.apk "$A"/*.tmp; do
+    [ -e "$f" ] && [ "$(basename "$f")" != "$CUR" ] && rm -f "$f"
+  done
+  return 0
+}
+place() {  # $1 source, $2 target: a hard link (a copy if linking fails), swapped in whole — never written in place
+  [ "$1" -ef "$2" ] && return 0   # already the same file
+  ln -f "$1" "$2.tmp" 2>/dev/null || cp "$1" "$2.tmp"
+  mv -f "$2.tmp" "$2"
+}
 if [ -s "$STAGE/android/latest.json" ]; then
-  mkdir -p "$APP/android"
+  mkdir -p "$APP/android" "$OLD/android"
   APK=$(sed -n 's/.*"apk" *: *"\([^"]*\)".*/\1/p' "$STAGE/android/latest.json")
   test -n "$APK" && test -s "$STAGE/android/$APK" || { echo "android update incomplete"; exit 1; }
-  cp "$STAGE/android/$APK" "$APP/android/$APK"
-  cp "$STAGE/android/$APK" "$APP/android/value-attendance.apk"   # fixed link for a first / manual install
-  cp "$STAGE/android/$APK" "$APP/android/valunivo.apk"           # the same, under the app's name (2026-12-02, owner)
+  prune_apks "$APP/android"; prune_apks "$OLD/android"
+  cp "$STAGE/android/$APK" "$APP/android/$APK.tmp" && mv -f "$APP/android/$APK.tmp" "$APP/android/$APK"
+  place "$APP/android/$APK" "$APP/android/value-attendance.apk"   # fixed link for a first / manual install
+  place "$APP/android/$APK" "$APP/android/valunivo.apk"           # the same, under the app's name (2026-12-02, owner)
   cp "$STAGE/android/latest.json" "$APP/android/latest.json"
   # phones on a version from before the move still ask the old address
-  mkdir -p "$OLD/android"
-  cp "$STAGE/android/$APK" "$OLD/android/$APK"
-  cp "$STAGE/android/$APK" "$OLD/android/value-attendance.apk"
+  place "$APP/android/$APK" "$OLD/android/$APK"
+  place "$APP/android/$APK" "$OLD/android/value-attendance.apk"
   cp "$STAGE/android/latest.json" "$OLD/android/latest.json"
-  echo "android update: $APK"
+  prune_apks "$APP/android"; prune_apks "$OLD/android"
+  echo "android update: $APK (older APKs deleted)"
 fi
 
 # the old address → the new one (everything except android/, which older phones still read)
