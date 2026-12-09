@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { harness, cast, insertEmployee, PW, type Harness, confirmPayout, RELEASE_2026_11_23, RELEASE_R2, RELEASE_HANDOVER, RELEASE_094 } from './helpers.ts';
+import { harness, cast, insertEmployee, PW, type Harness, confirmPayout, RELEASE_2026_11_23, RELEASE_R2, RELEASE_HANDOVER, RELEASE_094, RELEASE_112 } from './helpers.ts';
 
 /**
  * db/ops/2026-11-18-keep-active-employees.sql on a database with every kind of record: the activity goes, the employees
@@ -18,7 +18,7 @@ const count = async (t: string, where = 'TRUE', p: unknown[] = []) => (await h.d
 before(async () => {
   // the schema this (superseded, never-to-run-again) file was written for: before 107 (project forms), whose generated
   // documents point at the units it would empty (the same database as every other suite, without 107) — on a database with 107 the file stops instead (last test)
-  h = await harness('2026-03-10T08:00:00Z', { migrationsExcept: [...RELEASE_2026_11_23, ...RELEASE_R2, ...RELEASE_HANDOVER, ...RELEASE_094, '107_project_documents.sql'] }); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { migrationsExcept: [...RELEASE_2026_11_23, ...RELEASE_R2, ...RELEASE_HANDOVER, ...RELEASE_094, ...RELEASE_112, '107_project_documents.sql'] }); c = await cast(h);
   // activity of the employees on the job
   await h.call(c.t.e1, 'POST', '/attendance/check-in', {});
   await h.call(c.t.e1, 'POST', '/requests', { type: 'full_day_absence', startDate: '2026-03-20', endDate: '2026-03-20', absenceType: 'annual', reason: 'ظرف' });

@@ -26,6 +26,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
   Map<String, dynamic> _oauth = {};
   bool _loading = true;
   String _filter = 'new';
+  String _lFilter = 'new';   // العقارات الواردة: جديدة / مستوردة
 
   bool get isDark => widget.isDark;
 
@@ -247,6 +248,184 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         if (st == 'ignored') TextButton(onPressed: () => _ignore(p, true), child: Text(tr('رجّعه'))),
       ]),
     );
+  }
+
+  // ------------------------------------------------------------------ Value Aqar properties → إعادة بيع / إيجار (112)
+  static const _finishing = {'none': 'بدون تشطيب', 'semi': 'نص تشطيب', 'full': 'تشطيب كامل', 'super_lux': 'سوبر لوكس', 'ultra_super_lux': 'الترا سوبر لوكس'};
+  String _kindAr(String k) => switch (k) { 'rental' => tr('إيجار'), 'resale' => tr('إعادة بيع'), _ => tr('مش محدد') };
+
+  /// «استيراد»: the fields as Value Aqar sent them, to review / complete, then into «إعادة بيع» or «إيجار»
+  Future<void> _importListing(Map<String, dynamic> x) async {
+    final d = lm(x['draft']);
+    String kind = '${x['kind']}' == 'rental' || '${x['kind']}' == 'resale' ? '${x['kind']}' : (lm(x['imported'])['kind'] ?? '').toString();
+    String fin = _finishing.containsKey('${d['finishing']}') ? '${d['finishing']}' : '';
+    final ag = lm(x['agent']);
+    String? by = lm(ag['employee'])['id']?.toString();
+    String num0(Object? v) => v == null ? '' : (v is num && v == v.roundToDouble() ? v.toInt().toString() : '$v');
+    final title = TextEditingController(text: '${d['title'] ?? ''}');
+    final address = TextEditingController(text: '${d['address'] ?? ''}');
+    final area = TextEditingController(text: num0(d['area']));
+    final price = TextEditingController(text: num0(d['price']));
+    final desc = TextEditingController(text: '${d['description'] ?? ''}');
+    final ownerName = TextEditingController(text: '${d['ownerName'] ?? ''}');
+    final ownerPhone = TextEditingController(text: '${d['ownerPhone'] ?? ''}');
+    Widget drop<T>(String label, T? value, Map<T, String> items, void Function(T?) on, {Key? key}) => Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: DropdownButtonFormField<T>(
+            key: key,
+            initialValue: value,
+            isExpanded: true,
+            decoration: JphUi.field(isDark, label),
+            items: [for (final e in items.entries) DropdownMenuItem<T>(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis))],
+            onChanged: on,
+          ),
+        );
+    final ok = await leadForm(context, isDark, '${tr('استيراد من فاليو عقار')} — ${x['code']}', (set) => [
+          if (x['imported'] != null)
+            Padding(padding: const EdgeInsets.only(bottom: 8),
+                child: Text(tr('متستورد قبل كده — الحفظ هيحدّث نفس العقار، مش هيعمل واحد تاني'), style: TextStyle(color: Ar.accent, fontWeight: FontWeight.w700))),
+          drop<String>(tr('النوع'), kind.isEmpty ? null : kind, {'resale': tr('إعادة بيع'), 'rental': tr('إيجار')}, (v) => set(() => kind = v ?? ''),
+              key: const ValueKey('va-import-kind')),
+          JphUi.input(isDark: isDark, label: tr('اسم / نوع العقار'), controller: title, icon: Icons.home_work_rounded, big: false),
+          JphUi.input(isDark: isDark, label: tr('العنوان'), controller: address, icon: Icons.place_rounded, big: false),
+          JphUi.input(isDark: isDark, label: tr('المساحة (م²)'), controller: area, number: true, icon: Icons.square_foot_rounded, big: false),
+          JphUi.input(isDark: isDark, label: kind == 'rental' ? tr('الإيجار الشهري (جنيه)') : tr('السعر (جنيه)'), controller: price, number: true, icon: Icons.payments_rounded, big: false),
+          drop<String>(tr('التشطيب'), fin.isEmpty ? null : fin, {for (final e in _finishing.entries) e.key: tr(e.value)}, (v) => set(() => fin = v ?? '')),
+          JphUi.input(isDark: isDark, label: tr('التفاصيل'), controller: desc, icon: Icons.notes_rounded, big: true),
+          JphUi.input(isDark: isDark, label: tr('اسم المالك'), controller: ownerName, icon: Icons.person_rounded, big: false),
+          JphUi.input(isDark: isDark, label: tr('موبايل المالك'), controller: ownerPhone, number: true, icon: Icons.phone_rounded, big: false),
+          drop<String>(tr('مسجّل باسم'), by, {for (final e in _people) '${e['id']}': '${e['name']}'}, (v) => set(() => by = v)),
+          if ((x['photos'] ?? 0) > 0) Text('${tr('هيتنقل معاه صور')}: ${x['photos']}', style: TextStyle(color: JphUi.sub(isDark))),
+        ], () async {
+      if (kind.isEmpty) {
+        JphUi.toast(context, {'success': false, 'message': tr('اختار إعادة بيع ولا إيجار')});
+        return false;
+      }
+      final r = await lpost('/integrations/listings/${Uri.encodeComponent('${x['externalId']}')}/import', {
+        'kind': kind,
+        'title': title.text.trim(), 'address': address.text.trim(),
+        if (area.text.trim().isNotEmpty) 'area': num.tryParse(area.text.replaceAll(',', '').trim()),
+        if (price.text.trim().isNotEmpty) 'price': num.tryParse(price.text.replaceAll(',', '').trim()),
+        if (fin.isNotEmpty) 'finishing': fin,
+        'description': desc.text.trim(), 'ownerName': ownerName.text.trim(), 'ownerPhone': ownerPhone.text.trim(),
+        if (by != null) 'listedBy': by,
+      }, ok: tr('اتستورد ✅'));
+      if (mounted) {
+        JphUi.toast(context, r['success'] == false
+            ? r
+            : {'success': true, 'message': '${r['duplicate'] == true ? tr('اتحدّث ✅') : tr('اتستورد ✅')}${(r['photos'] ?? 0) > 0 ? ' — ${tr('صور')}: ${r['photos']}' : ''}'});
+      }
+      return r['success'] != false;
+    }, saveLabel: tr('استيراد'), saveIcon: Icons.download_rounded);
+    if (ok) _load();
+  }
+
+  Widget _listingTile(Map<String, dynamic> x) {
+    final d = lm(x['draft']);
+    final imp = lm(x['imported']);
+    final ag = lm(x['agent']);
+    final emp = lm(ag['employee']);
+    final kind = imp.isNotEmpty ? '${imp['kind']}' : '${x['kind']}';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(border: Border.all(color: JphUi.sub(isDark).withValues(alpha: 0.25)), borderRadius: BorderRadius.circular(12)),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${d['title'] ?? x['code']}', style: TextStyle(fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
+            Text([
+              '${tr('كود')}: ${x['code']}',
+              if ('${d['address'] ?? ''}'.isNotEmpty) '${d['address']}',
+              if (d['area'] != null) '${d['area']} ${tr('م²')}',
+              if (d['price'] != null) '${d['price']} ${tr('جنيه')}',
+            ].join(' · '), style: TextStyle(color: JphUi.sub(isDark))),
+            const SizedBox(height: 4),
+            Wrap(spacing: 6, runSpacing: 4, children: [
+              pill(_kindAr(kind), kind == 'rental' ? Ar.info : (kind == 'resale' ? Ar.green : Ar.grey)),
+              if (ag.isNotEmpty) pill(emp.isNotEmpty ? '${tr('السيلز')}: ${emp['name']}' : '${tr('حساب فاليو عقار')}: ${ag['name']?.toString().isNotEmpty == true ? ag['name'] : ag['id']}',
+                  emp.isNotEmpty ? Ar.accent : Ar.grey),
+              if (imp.isNotEmpty) pill(imp['status'] == 'withdrawn' ? tr('اتشال من العرض') : tr('متستورد'), imp['status'] == 'withdrawn' ? Ar.grey : Ar.green),
+            ]),
+          ]),
+        ),
+        if (imp.isEmpty || imp['status'] == 'available')
+          dirBtn(isDark, imp.isEmpty ? tr('استيراد') : tr('تحديث'), Icons.download_rounded, () => _importListing(x), primary: imp.isEmpty),
+      ]),
+    );
+  }
+
+  /// a Value Aqar account ↔ one of our salespeople (his properties come in under his name)
+  Future<void> _linkAgent({Map<String, dynamic>? a}) async {
+    final ext = TextEditingController(text: '${a?['externalId'] ?? ''}');
+    String? emp = lm(a?['employee'])['id']?.toString();
+    final ok = await leadForm(context, isDark, tr('ربط حساب فاليو عقار بسيلز'), (set) => [
+          Text(tr('العقارات اللي الحساب ده بينزلها على فاليو عقار بتتستورد باسم السيلز اللي تختاره. كل سيلز له حساب واحد.'), style: TextStyle(color: JphUi.sub(isDark))),
+          const SizedBox(height: 8),
+          JphUi.input(isDark: isDark, label: tr('رقم / اسم الحساب على فاليو عقار'), controller: ext, icon: Icons.badge_rounded, big: false),
+          DropdownButtonFormField<String>(
+            initialValue: emp,
+            isExpanded: true,
+            decoration: JphUi.field(isDark, tr('السيلز')),
+            items: [
+              DropdownMenuItem<String>(value: '', child: Text(tr('— فك الربط —'))),
+              for (final e in _people) DropdownMenuItem<String>(value: '${e['id']}', child: Text('${e['name']}', overflow: TextOverflow.ellipsis)),
+            ],
+            onChanged: (v) => set(() => emp = v),
+          ),
+        ], () async {
+      if (ext.text.trim().isEmpty) return false;
+      final r = await lpost('/integrations/valueaqar/agents', {'externalId': ext.text.trim(), 'employeeId': (emp ?? '').isEmpty ? null : emp},
+          method: 'put', ok: tr('اتحفظ ✅'));
+      if (mounted) JphUi.toast(context, r);
+      return r['success'] != false;
+    });
+    if (ok) _load();
+  }
+
+  List<Widget> _vaListings() {
+    if (_d['vaImport'] != true) {
+      return [
+        Text(tr('العقارات الواردة (إعادة بيع / إيجار)'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
+        Text(tr('محتاجة تحديث قاعدة البيانات (112) قبل ما تشتغل.'), style: TextStyle(color: JphUi.sub(isDark))),
+      ];
+    }
+    final all = ll(_d['listings']);
+    final shown = all.where((x) => (x['imported'] != null) == (_lFilter == 'imported')).toList();
+    final agents = ll(_d['agents']);
+    return [
+      Text(tr('العقارات الواردة (إعادة بيع / إيجار)'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
+      Text(tr('كل عقار بكوده على فاليو عقار — لو استوردته تاني بيتحدّث نفس العقار.'), style: TextStyle(color: JphUi.sub(isDark))),
+      const SizedBox(height: 6),
+      Wrap(spacing: 6, children: [
+        for (final (k, l) in [('new', tr('جديدة')), ('imported', tr('متستوردة'))])
+          ChoiceChip(selected: _lFilter == k, label: Text('$l (${all.where((x) => (x['imported'] != null) == (k == 'imported')).length})'),
+              onSelected: (_) => setState(() => _lFilter = k)),
+      ]),
+      const SizedBox(height: 8),
+      if (shown.isEmpty) Text(tr('مفيش'), style: TextStyle(color: JphUi.sub(isDark))),
+      for (final x in shown) _listingTile(x),
+      const Divider(height: 26),
+      Row(children: [
+        Expanded(child: Text(tr('حسابات السيلز على فاليو عقار'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark)))),
+        dirBtn(isDark, tr('ربط حساب'), Icons.link_rounded, () => _linkAgent()),
+      ]),
+      if (agents.isEmpty) Text(tr('لسه مفيش حسابات — هتظهر هنا أول ما عقاراتهم توصل، أو اربط حساب بإيدك.'), style: TextStyle(color: JphUi.sub(isDark))),
+      for (final a in agents)
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(lm(a['employee']).isEmpty ? Icons.link_off_rounded : Icons.link_rounded, color: lm(a['employee']).isEmpty ? Ar.grey : Ar.green),
+          title: Text('${(a['name'] ?? '').toString().isNotEmpty ? a['name'] : a['externalId']}', style: const TextStyle(fontWeight: FontWeight.w800)),
+          subtitle: Text([
+            '${tr('الحساب')}: ${a['externalId']}',
+            '${tr('عقارات')}: ${a['properties'] ?? 0}',
+            lm(a['employee']).isEmpty ? tr('مش مربوط بسيلز') : '${tr('السيلز')}: ${lm(a['employee'])['name']}',
+          ].join(' · ')),
+          trailing: const Icon(Icons.edit_rounded, size: 18),
+          onTap: () => _linkAgent(a: a),
+        ),
+    ];
   }
 
   // ------------------------------------------------------------------ Meta
@@ -755,6 +934,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         ..._routes(),
         const Divider(height: 26),
         Text(tr('المشاريع الواردة'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
+        Text(tr('اعتماد المشروع بيستورده بكل وحداته، والوحدات بتفضل متزامنة مع فاليو عقار.'), style: TextStyle(color: JphUi.sub(isDark))),
         const SizedBox(height: 6),
         Wrap(spacing: 6, children: [
           for (final (k, l) in [('new', tr('جديدة')), ('adopted', tr('معتمدة')), ('ignored', tr('متجاهلة'))])
@@ -763,6 +943,8 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         const SizedBox(height: 8),
         if (shown.isEmpty) Text(tr('مفيش'), style: TextStyle(color: JphUi.sub(isDark))),
         for (final p in shown) _project(p),
+        const Divider(height: 26),
+        ..._vaListings(),
       ]),
       _card(tr('إعلانات Meta (فيسبوك وإنستجرام)'), Icons.facebook_rounded, const Color(0xFF1877F2), [
         _status(meta),

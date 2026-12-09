@@ -1,6 +1,6 @@
 import { createHash, randomInt } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
-import { one, type Q } from '../db.ts';
+import { one, type Db, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, can, type Actor } from '../auth/context.ts';
@@ -203,8 +203,8 @@ async function closeIfCollected(q: Q, a: Actor, d: any, at: Date) {
 
 // ------------------------------------------------------------------ listings (088): a property offered for resale / rent
 export const FINISHING = { none: 'بدون تشطيب', semi: 'نص تشطيب', full: 'تشطيب كامل', super_lux: 'سوبر لوكس', ultra_super_lux: 'الترا سوبر لوكس' } as const;
-const FIN_KEYS = Object.keys(FINISHING) as (keyof typeof FINISHING)[];
-const MAX_PHOTOS = 8;
+export const FIN_KEYS = Object.keys(FINISHING) as (keyof typeof FINISHING)[];
+export const MAX_PHOTOS = 8;
 
 export async function listingsInstalled(q: Q) {
   return !!(await one(q, `SELECT to_regclass('public.brokerage_listings') IS NOT NULL AS ok`))?.ok;
@@ -260,7 +260,7 @@ async function syncListing(q: Q, dealId: string) {
                                                   WHEN d.status = 'collected' THEN 'sold' ELSE 'available' END, updated_at = now()
       FROM brokerage_deals d WHERE d.id = $1 AND d.listing_id = l.id AND l.status <> 'withdrawn'`, [dealId]);
 }
-function listingFields(b: Record<string, unknown>, partial = false) {
+export function listingFields(b: Record<string, unknown>, partial = false) {
   const o = { optional: partial };
   const f: Record<string, unknown> = {};
   const t = str(b, 'title', { ...o, min: 2, max: 160 }); if (t != null) f.title = t.trim();
@@ -278,6 +278,24 @@ function photoInput(b: Record<string, unknown>) {
   const data = str(b, 'image', { min: 16, max: 1_400_000 })!;
   if (!/^[A-Za-z0-9+/=]+$/.test(data)) throw invalid('الصورة مش سليمة', { field: 'image' });
   return { mime, data };
+}
+
+/**
+ * One photo onto a listing outside the request flow (the Value Aqar import, 112): the same storage and limit as
+ * «إضافة صورة». Returns false when the listing already has its MAX_PHOTOS.
+ */
+export async function addListingPhoto(db: Db, listingId: string,
+  mime: 'image/jpeg' | 'image/png' | 'image/webp', base64: string, by: string, now: Date): Promise<boolean> {
+  if (Number((await one(db, `SELECT count(*)::int n FROM brokerage_listing_photos WHERE listing_id = $1 AND NOT removed`, [listingId])).n) >= MAX_PHOTOS) return false;
+  const fileId = await storeFile(db, { category: 'listing_photo', bytes: Buffer.from(base64, 'base64'), mime, name: 'photo', createdBy: by });
+  return db.tx(async (q) => {
+    const n = Number((await one(q, `SELECT count(*)::int n FROM brokerage_listing_photos WHERE listing_id = $1 AND NOT removed`, [listingId])).n);
+    if (n >= MAX_PHOTOS) return false;
+    const pos = Number((await one(q, `SELECT COALESCE(max(position), -1) + 1 p FROM brokerage_listing_photos WHERE listing_id = $1`, [listingId])).p);
+    await q.query(...withFile(`INSERT INTO brokerage_listing_photos (listing_id, mime, data, position, added_by, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [listingId, mime, base64, pos, by, now], 'data', fileId));
+    return true;
+  });
 }
 
 /** 089: brokerage_deals.lead_id exists */

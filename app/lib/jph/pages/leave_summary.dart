@@ -9,6 +9,8 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../services/app_controller.dart';
 import '../services/leave_request_api.dart';
+import '../services/api_service.dart' show JphRouter;
+import '../services/jph_bridge.dart';
 import '../widgets/app_background.dart';
 import '../theme/app_colors.dart';
 import '../l10n/app_localizations.dart';
@@ -52,6 +54,16 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
   int _filterMonth = DateTime.now().month;
   int _filterYear = DateTime.now().year;
   String _statusFilter = 'all';
+  // 2026-12-09 (owner): two buttons — «الإجازات» (leave requests) and «الإذونات» (hourly permissions + visits)
+  String _tab = 'leave';
+  // the month filter applies once the filter sheet was used (the page opens on every month, as before)
+  bool _monthOn = false;
+  // «الموظف» in the filter sheet: the owner / general manager / admin officer only
+  String _employeeFilter = 'all';
+  static bool get canPickEmployee {
+    final s = JphBridge.session;
+    return s.ownerOrAdminOfficer || s.role == 'manager' || s.positionKey == 'general_manager';
+  }
 
   // For searching
   final TextEditingController _searchController = TextEditingController();
@@ -152,6 +164,7 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
           _loading = false;
           _expandedCards = newExpandedCards;
         });
+        _applyFilters(month: false);
 
         print('✅ تم تحميل ${_leaveRequests.length} طلب');
         print('📊 الإحصائيات: $_stats');
@@ -175,9 +188,36 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
     }
   }
 
-  void _applyFilters() {
+  /// the employees who have a request on this page (for «الموظف» in the filter sheet), by name
+  List<MapEntry<String, String>> _employeesInRequests() {
+    final m = <String, String>{};
+    for (final r in _leaveRequests) {
+      final id = '${r['employeeUid'] ?? ''}';
+      if (id.isNotEmpty) m[id] = '${r['employeeName'] ?? ''}';
+    }
+    return m.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+  }
+
+  void _switchTab(String tab) {
+    if (tab == _tab) return;
+    setState(() => _tab = tab);
+    _applyFilters(month: false);
+  }
+
+  int _countIn(String tab) => _leaveRequests.where((r) => (r['category'] ?? 'leave') == tab).length;
+
+  void _applyFilters({bool month = true}) {
+    if (month) _monthOn = true;
     try {
       List<dynamic> filtered = List.from(_leaveRequests);
+
+      // «الإجازات» / «الإذونات»
+      filtered = filtered.where((r) => (r['category'] ?? 'leave') == _tab).toList();
+
+      // the employee (owner / general manager / admin officer only)
+      if (canPickEmployee && _employeeFilter != 'all') {
+        filtered = filtered.where((r) => '${r['employeeUid'] ?? ''}' == _employeeFilter).toList();
+      }
 
       // Apply status filter
       if (_statusFilter != 'all') {
@@ -188,6 +228,7 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
       }
 
       // Apply date filter (monthly only)
+      if (_monthOn) {
       filtered = filtered.where((request) {
         try {
           final dateStr = request['fromDate'] ?? request['startDate'] ?? '';
@@ -198,6 +239,7 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
           return false;
         }
       }).toList();
+      }
 
       // Apply search filter
       if (_searchController.text.isNotEmpty) {
@@ -270,10 +312,11 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
       _filterMonth = DateTime.now().month;
       _filterYear = DateTime.now().year;
       _statusFilter = 'all';
+      _employeeFilter = 'all';
+      _monthOn = false;
       _searchController.clear();
-      _filteredRequests = List.from(_leaveRequests);
-      _updateFilteredStats();
     });
+    _applyFilters(month: false);
   }
 
   Future<void> _showFilterSheet() async {
@@ -405,6 +448,34 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
                       ),
 
                       const SizedBox(height: 14),
+
+                      // the employee — the owner / general manager / admin officer only
+                      if (canPickEmployee) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                          decoration: Glass.panel(isDark, r: 18),
+                          child: InputDecorator(
+                            decoration: JphUi.field(isDark, 'الموظف').copyWith(contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+                            isEmpty: false,
+                            child: DropdownButtonHideUnderline(child: DropdownButton<String>(
+                              key: const ValueKey('leave-employee-filter'),
+                              value: _employeesInRequests().any((e) => e.key == _employeeFilter) ? _employeeFilter : 'all',
+                              isExpanded: true,
+                              icon: Icon(Icons.arrow_drop_down_rounded, color: isDark ? AppColors.primaryLight : AppColors.primary, size: 28),
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: isDark ? Colors.white : Colors.black),
+                              dropdownColor: isDark ? const Color(0xFF35342F) : Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              onChanged: (v) => setState(() => _employeeFilter = v ?? 'all'),
+                              items: [
+                                const DropdownMenuItem(value: 'all', child: Text('كل الموظفين')),
+                                for (final e in _employeesInRequests())
+                                  DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis)),
+                              ],
+                            )),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
 
                       // Status Dropdown
                       Container(
@@ -845,6 +916,10 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
                           slivers: [
                             SliverToBoxAdapter(
                               child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    // «الإجازات» / «الإذونات»
+                    _buildTabs(isDark, textColor),
+                    const SizedBox(height: 8),
+
                     // Search Bar
                     _buildSearchBar(isDark, textColor),
 
@@ -854,7 +929,7 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
                     _buildStatsSection(isDark),
 
                     // Filter Info
-                    if (_statusFilter != 'all' || _searchController.text.isNotEmpty)
+                    if (_statusFilter != 'all' || _searchController.text.isNotEmpty || _employeeFilter != 'all' || _monthOn)
                       Padding(
                         padding:
                         const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -961,9 +1036,49 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
       filters.add('بحث: ${_searchController.text}');
     }
 
-    filters.add('التاريخ: ${_filterMonth}/${_filterYear}');
+    if (_employeeFilter != 'all') {
+      final e = _employeesInRequests().where((x) => x.key == _employeeFilter);
+      if (e.isNotEmpty) filters.add('الموظف: ${e.first.value}');
+    }
+
+    if (_monthOn) filters.add('التاريخ: ${_filterMonth}/${_filterYear}');
 
     return filters.join(' • ');
+  }
+
+  Widget _buildTabs(bool isDark, Color textColor) {
+    final primary = isDark ? AppColors.primaryLight : AppColors.primary;
+    Widget tab(String key, String label, IconData icon) {
+      final on = _tab == key;
+      return Expanded(
+        child: GestureDetector(
+          key: ValueKey('leave-tab-$key'),
+          onTap: () => _switchTab(key),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            decoration: on
+                ? BoxDecoration(color: primary, borderRadius: BorderRadius.circular(14))
+                : Glass.panel(isDark, r: 14),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 18, color: on ? Colors.white : textColor),
+              const SizedBox(width: 6),
+              Text('$label (${_countIn(key)})',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: on ? Colors.white : textColor)),
+            ]),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(children: [
+        tab('leave', 'الإجازات', Icons.beach_access_rounded),
+        const SizedBox(width: 10),
+        tab('permission', 'الإذونات', Icons.timer_rounded),
+      ]),
+    );
   }
 
   Widget _buildStatsSection(bool isDark) {
@@ -1115,7 +1230,7 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
             ),
             const SizedBox(height: 16),
             Text(
-              'لا توجد طلبات إجازة',
+              _tab == 'permission' ? 'لا توجد طلبات إذن' : 'لا توجد طلبات إجازة',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w600,
@@ -1296,9 +1411,9 @@ class _LeaveSummaryPageState extends State<LeaveSummaryPage> {
       ),
       const Spacer(),
 
-      // Days count
+      // Days count — a permission / visit in hours («1:05 ساعة», «2 ساعة»)
       Text(
-        '$days يوم',
+        request['category'] == 'permission' ? JphRouter.hoursLabel(request['minutes'] as num?) : '$days يوم',
         style: TextStyle(
           fontSize: 18,
           fontWeight: FontWeight.w900,

@@ -9,6 +9,7 @@ import { holdersOf, notify } from './notify.ts';
 import { assignable, duplicateWatchers, findDuplicate, phoneNorm, readLead, type NewLead } from './leads.ts';
 import { deliverLead, onlineAmong, ROUTE_MODES, valueAqarRoute, type RouteMode } from './lead_routing.ts';
 import { canSetup, resolveDeveloper } from './exclusive.ts';
+import { addListingPhoto, FIN_KEYS, listingFields, listingsInstalled, MAX_PHOTOS } from './brokerage.ts';
 import { sendActionCode, takeActionCode } from '../auth/action_otp.ts';
 import { seal, unseal } from '../lib/secretbox.ts';
 import { deletionStatusPage, processDeletionRequest, processPendingDeletions, recordDeletionRequest } from './meta_deletion.ts';
@@ -57,6 +58,94 @@ const PHONE = ['phone', 'phone_number', 'mobile', 'mobile_number', 'whatsapp', '
 const EMAIL = ['email', 'mail', 'contact_email'];
 const MSG = ['message', 'notes', 'note', 'details', 'body', 'comment', 'inquiry', 'description'];
 const PROJECT_NAME = ['project_name', 'project_title', 'compound_name', 'project'];
+
+// ------------------------------------------------------------------ Value Aqar properties → «إعادة بيع» / «إيجار» (112)
+/** 112 installed: brokerage_listings.external_ref and partner_agent_links */
+export async function vaImportInstalled(q: Q) {
+  return !!(await one(q, `SELECT to_regclass('public.partner_agent_links') IS NOT NULL
+      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'brokerage_listings' AND column_name = 'external_ref') AS ok`))?.ok;
+}
+async function needVaImport(q: Q) {
+  if (!(await listingsInstalled(q)) || !(await vaImportInstalled(q))) {
+    throw new AppError('conflict', 'استيراد عقارات فاليو عقار محتاج تحديث قاعدة البيانات (112)', { reason: 'valueaqar_import_not_installed' });
+  }
+}
+const KIND_KEYS = ['listing_type', 'offer_type', 'purpose', 'deal_type', 'transaction_type', 'for', 'listing_purpose', 'ad_type', 'category'];
+/** what a Value Aqar property is: a unit of one of its projects, a rental, a resale — '' when its data does not say */
+export function vaKindOf(d: Record<string, any>, projectExt = ''): 'project_unit' | 'rental' | 'resale' | '' {
+  if (projectExt) return 'project_unit';
+  const k = pick(d, KIND_KEYS).toLowerCase();
+  if (/rent|lease|إيجار|ايجار|للايجار|للإيجار/.test(k)) return 'rental';
+  if (/resale|sale|sell|buy|بيع/.test(k)) return 'resale';
+  return '';
+}
+/** the property's code on Value Aqar (its own code when it has one, else its id) */
+export function vaCodeOf(d: Record<string, any>, extId: string) {
+  return (pick(d, ['code', 'property_code', 'listing_code', 'ref_code', 'reference', 'ref', 'serial']) || extId).slice(0, 60);
+}
+/** who posted it on Value Aqar (his account there) */
+export function vaAgentOf(d: Record<string, any>) {
+  return {
+    id: pick(d, ['agent_id', 'broker_id', 'user_id', 'posted_by', 'created_by', 'account_id', 'profile_id']).slice(0, 120),
+    name: pick(d, ['agent_name', 'broker_name', 'posted_by_name', 'user_name', 'account_name']).slice(0, 120),
+  };
+}
+const FIN_WORDS: [RegExp, typeof FIN_KEYS[number]][] = [
+  [/ultra|الترا|ألترا/i, 'ultra_super_lux'], [/super|سوبر/i, 'super_lux'], [/semi|half|نص|نصف/i, 'semi'],
+  [/^(none|core|shell|no|without)|بدون|طوب|محارة/i, 'none'], [/full|fully|finished|كامل|متشطب|تشطيب/i, 'full'],
+];
+export function vaFinishingOf(d: Record<string, any>): string {
+  const f = pick(d, ['finishing', 'finishing_type', 'finish', 'finishing_status']);
+  for (const [re, k] of FIN_WORDS) if (re.test(f)) return k;
+  return '';
+}
+/** a listing's fields from what Value Aqar sent (the person reviews them before the import) */
+export function vaListingDraft(d: Record<string, any>, extId: string, kind: string) {
+  const code = vaCodeOf(d, extId);
+  const type = pick(d, ['property_type', 'unit_type', 'type', 'category_name']);
+  const title = (pick(d, ['title', 'name', 'property_title', 'listing_title']) || [type || 'عقار', code].join(' ')).slice(0, 160);
+  const addr = [...new Set(['address', 'street', 'district', 'neighborhood', 'area_name', 'compound', 'compound_name', 'city', 'governorate', 'location', 'region']
+    .map((k) => pick(d, [k])).filter(Boolean))].join('، ').slice(0, 300);
+  const price = numOf(pick(d, kind === 'rental' ? ['monthly_rent', 'rent', 'rent_price', 'price', 'asking_price', 'total_price'] : ['price', 'asking_price', 'total_price', 'unit_price']));
+  const area = numOf(pick(d, ['area_m2', 'area', 'size', 'bua', 'built_up_area', 'gross_area']));
+  const facts = [
+    ['الكود على فاليو عقار', code], ['النوع', type], ['الدور', pick(d, ['floor', 'floor_no', 'level'])],
+    ['الغرف', pick(d, ['bedrooms', 'rooms', 'beds'])], ['الحمامات', pick(d, ['bathrooms', 'baths'])],
+    ['مفروش', pick(d, ['furnished', 'is_furnished'])], ['طريقة الدفع', pick(d, ['payment_method', 'payment', 'payment_type'])],
+  ].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`);
+  const description = [pick(d, ['description', 'details', 'about', 'body']), facts.join('\n')].filter(Boolean).join('\n\n').slice(0, 3000);
+  return {
+    title, address: addr, area, price, finishing: vaFinishingOf(d), description,
+    ownerName: pick(d, ['owner_name', 'landlord_name', 'seller_name']).slice(0, 120),
+    ownerPhone: pick(d, ['owner_phone', 'landlord_phone', 'seller_phone']).slice(0, 30),
+    code,
+  };
+}
+/** the photo addresses Value Aqar sent (https only, at most MAX_PHOTOS) */
+export function vaPhotoUrls(d: Record<string, any>): string[] {
+  const out: string[] = [];
+  const take = (v: unknown) => {
+    if (typeof v === 'string') { for (const u of v.split(/[\s,]+/)) if (/^https:\/\/[^\s/]+\.[^\s/]+\//i.test(u)) out.push(u); }
+    else if (Array.isArray(v)) v.forEach(take);
+    else if (v && typeof v === 'object') take((v as any).url ?? (v as any).src ?? (v as any).path);
+  };
+  for (const k of ['cover_image', 'image', 'image_url', 'main_image', 'images', 'photos', 'gallery', 'media', 'image_urls']) take(d?.[k]);
+  return [...new Set(out)].filter((u) => {
+    try { const h = new URL(u).hostname; return !/^(localhost|[\d.]+|\[.*\])$/i.test(h) && !h.endsWith('.local') && !h.endsWith('.internal'); } catch { return false; }
+  }).slice(0, MAX_PHOTOS);
+}
+/** one photo from Value Aqar (best effort: 8 s, at most ~1 MB, JPEG / PNG / WebP) */
+async function fetchPhoto(url: string): Promise<{ mime: 'image/jpeg' | 'image/png' | 'image/webp'; data: string } | null> {
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: 'error' });
+    if (!r.ok) return null;
+    const mime = (r.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp') return null;
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 16 || buf.length > 1_000_000) return null;
+    return { mime, data: buf.toString('base64') };
+  } catch { return null; }
+}
 
 /** a Meta campaign's place in the list: running, then paused / pending, then archived / deleted */
 export function campaignRank(status: string): number {
@@ -128,6 +217,8 @@ export const integrationsModule: Module = (r, { db, clock }) => {
              (SELECT count(*) FROM partner_units u WHERE u.source = pp.source AND u.external_project_id = pp.external_id AND NOT u.deleted)::int AS units
         FROM partner_projects pp LEFT JOIN commission_projects p ON p.id = pp.project_id
        WHERE pp.status <> 'deleted' ORDER BY pp.status = 'new' DESC, pp.updated_at DESC LIMIT 300`);
+    const va112 = await vaImportInstalled(db) && await listingsInstalled(db);
+    const vaL = await vaListings(va112);
     const shapeI = (x: any) => ({ source: x.source, active: x.active, campaignId: x.campaign_id, keyHint: x.key_hint, hasKey: !!x.key_hash,
       hasToken: !!x.access_token, verifyToken: x.source === 'meta' ? x.verify_token : undefined, lastAt: iso(x.last_at), lastError: x.last_error });
     return ok({
@@ -147,7 +238,122 @@ export const integrationsModule: Module = (r, { db, clock }) => {
       projects: projects.rows.map((x) => ({ id: x.id, externalId: x.external_id, name: x.name, developer: x.developer, location: x.location,
         status: x.status, units: x.units, project: x.project_id ? { id: x.project_id, name: x.project_name, kind: x.project_kind } : null,
         receivedAt: iso(x.received_at), updatedAt: iso(x.updated_at) })),
+      // 112: Value Aqar's resale / rental properties (to import) and its accounts linked to our salespeople
+      vaImport: va112, listings: vaL.listings, agents: vaL.agents,
     });
+  });
+
+  /** the resale / rental properties of Value Aqar (not units of its projects) with their import state, and its accounts */
+  async function vaListings(installed: boolean) {
+    if (!installed) return { listings: [], agents: [] };
+    const rows = (await db.query(`
+      SELECT u.external_id, u.data, u.updated_at, l.id AS listing_id, l.kind AS listing_kind, l.status AS listing_status
+        FROM partner_units u LEFT JOIN brokerage_listings l ON l.external_ref = 'valueaqar:' || u.external_id
+       WHERE u.source = 'valueaqar' AND NOT u.deleted AND u.external_project_id = ''
+       ORDER BY (l.id IS NULL) DESC, u.updated_at DESC LIMIT 500`)).rows;
+    const links = (await db.query(`SELECT k.external_id, k.employee_id, e.full_name FROM partner_agent_links k JOIN employees e ON e.id = k.employee_id
+                                     WHERE k.source = 'valueaqar' AND k.employee_id IS NOT NULL ORDER BY e.full_name`)).rows;
+    const linked = new Map(links.map((k) => [String(k.external_id), { id: k.employee_id, name: k.full_name }]));
+    const agents = new Map<string, { name: string; properties: number }>();
+    const listings = rows.map((u) => {
+      const d = u.data ?? {};
+      const kind = vaKindOf(d);
+      const draft = vaListingDraft(d, u.external_id, kind);
+      const ag = vaAgentOf(d);
+      if (ag.id) { const x = agents.get(ag.id) ?? { name: ag.name, properties: 0 }; x.properties++; x.name ||= ag.name; agents.set(ag.id, x); }
+      return { externalId: u.external_id, code: draft.code, kind, draft: { ...draft, code: undefined }, photos: vaPhotoUrls(d).length,
+        agent: ag.id ? { id: ag.id, name: ag.name, employee: linked.get(ag.id) ?? null } : null,
+        imported: u.listing_id ? { id: u.listing_id, kind: u.listing_kind, status: u.listing_status } : null, updatedAt: iso(u.updated_at) };
+    });
+    for (const k of links) if (!agents.has(String(k.external_id))) agents.set(String(k.external_id), { name: '', properties: 0 });
+    return { listings, agents: [...agents].map(([id, x]) => ({ externalId: id, name: x.name, properties: x.properties, employee: linked.get(id) ?? null })) };
+  }
+
+  /**
+   * «استيراد»: one Value Aqar property into «إعادة بيع» or «إيجار», with the fields the person reviewed (what Value Aqar
+   * sent, corrected / completed) and its photos. Keyed by its Value Aqar id: importing it again changes the same listing
+   * (while it is still offered), never a second one. It is listed under the salesperson linked to the Value Aqar account
+   * that posted it (or the one chosen here, else the person importing).
+   */
+  r.post('/integrations/listings/:ext/import', async (req) => {
+    const a = await admin(req);
+    if (!canSetup(a)) throw forbidden('الاستيراد للإدارة بس');
+    await needVaImport(db);
+    const ext = String(req.params.ext ?? '').slice(0, 80);
+    const u = await one(db, `SELECT * FROM partner_units WHERE source = 'valueaqar' AND external_id = $1 AND NOT deleted`, [ext]);
+    if (!u) throw notFound('العقار مش موجود في الوارد من فاليو عقار');
+    if (u.external_project_id) throw invalid('ده وحدة في مشروع — اعتمد المشروع وهيدخل بكل وحداته', { field: 'kind' });
+    const b = obj(req.body);
+    const kind = oneOf(b, 'kind', ['resale', 'rental'] as const)!;
+    const d = u.data ?? {};
+    const dr = vaListingDraft(d, ext, kind);
+    const f = listingFields({
+      title: dr.title, address: dr.address, area: dr.area ?? undefined, price: dr.price ?? undefined, finishing: dr.finishing || undefined,
+      description: dr.description, ownerName: dr.ownerName, ownerPhone: dr.ownerPhone,
+      ...Object.fromEntries(['title', 'address', 'area', 'price', 'finishing', 'description', 'ownerName', 'ownerPhone'].filter((k) => b[k] != null && b[k] !== '').map((k) => [k, b[k]])),
+    });
+    // who it is listed under: chosen here, else the salesperson linked to the Value Aqar account that posted it, else me
+    let by: string = a.id;
+    const chosen = typeof b.listedBy === 'string' && b.listedBy ? b.listedBy : null;
+    if (chosen) {
+      if (!isUuid(chosen) || !(await one(db, `SELECT 1 FROM employees WHERE id = $1 AND status = 'active'`, [chosen]))) throw invalid('اختار موظف شغال', { field: 'listedBy' });
+      by = chosen;
+    } else {
+      const ag = vaAgentOf(d);
+      const k = ag.id ? await one(db, `SELECT k.employee_id FROM partner_agent_links k JOIN employees e ON e.id = k.employee_id
+                                         WHERE k.source = 'valueaqar' AND k.external_id = $1 AND e.status = 'active'`, [ag.id]) : null;
+      if (k) by = k.employee_id;
+    }
+    const ref = `valueaqar:${ext}`;
+    const now = clock();
+    const out = await db.tx(async (q) => {
+      await q.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`listing:${ref}`]);
+      const old = await one(q, `SELECT id, status FROM brokerage_listings WHERE external_ref = $1 FOR UPDATE`, [ref]);
+      if (old) {
+        if (old.status !== 'available') return { id: old.id, duplicate: true, updated: false };
+        await q.query(`UPDATE brokerage_listings SET kind = $2, title = $3, address = $4, area_m2 = $5, price_egp = $6, finishing = $7, description = $8,
+                         owner_name = $9, owner_phone = $10, listed_by = $11, updated_at = $12 WHERE id = $1`,
+          [old.id, kind, f.title, f.address, f.area_m2, f.price_egp, f.finishing, f.description ?? '', f.owner_name ?? '', f.owner_phone ?? '', by, now]);
+        await audit(q, a.id, 'integration.listing_reimport', 'brokerage_listing', old.id, undefined, { ref, kind, listedBy: by });
+        return { id: old.id, duplicate: true, updated: true };
+      }
+      const l = await one(q, `
+        INSERT INTO brokerage_listings (kind, title, address, area_m2, price_egp, finishing, description, owner_name, owner_phone, listed_by, external_ref, created_at, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12) RETURNING id`,
+        [kind, f.title, f.address, f.area_m2, f.price_egp, f.finishing, f.description ?? '', f.owner_name ?? '', f.owner_phone ?? '', by, ref, now]);
+      await audit(q, a.id, 'integration.listing_import', 'brokerage_listing', l.id, undefined, { ref, kind, listedBy: by });
+      return { id: l.id, duplicate: false, updated: false };
+    });
+    // its photos (first import only; best effort — a photo that cannot be read is skipped)
+    let photos = 0;
+    if (!out.duplicate) {
+      for (const url of vaPhotoUrls(d)) {
+        const p = await fetchPhoto(url);
+        if (p && await addListingPhoto(db, out.id, p.mime, p.data, by, clock()).catch(() => false)) photos++;
+      }
+    }
+    return ok({ listing: { id: out.id, kind }, duplicate: out.duplicate, updated: out.updated, photos, listedBy: by }, out.duplicate ? 200 : 201);
+  });
+
+  /** a salesperson ↔ his Value Aqar account (employeeId null: unlink). One account per person, one person per account. */
+  r.put('/integrations/valueaqar/agents', async (req) => {
+    const a = await admin(req);
+    if (!canSetup(a)) throw forbidden('ربط الحسابات للإدارة بس');
+    await needVaImport(db);
+    const b = obj(req.body);
+    const ext = str(b, 'externalId', { min: 1, max: 120 })!.trim();
+    const emp = b.employeeId == null || b.employeeId === '' ? null : String(b.employeeId);
+    if (emp && (!isUuid(emp) || !(await one(db, `SELECT 1 FROM employees WHERE id = $1 AND status = 'active'`, [emp])))) throw invalid('اختار موظف شغال', { field: 'employeeId' });
+    await db.tx(async (q) => {
+      // unlinking clears the person (no DELETE for the runtime role); the person's earlier account (if any) is let go
+      if (emp) await q.query(`UPDATE partner_agent_links SET employee_id = NULL, linked_by = $2, linked_at = $3 WHERE source = 'valueaqar' AND employee_id = $1 AND external_id <> $4`,
+        [emp, a.id, clock(), ext]);
+      await q.query(`INSERT INTO partner_agent_links (source, external_id, employee_id, linked_by, linked_at) VALUES ('valueaqar',$1,$2,$3,$4)
+                     ON CONFLICT (source, external_id) DO UPDATE SET employee_id = EXCLUDED.employee_id, linked_by = EXCLUDED.linked_by, linked_at = EXCLUDED.linked_at`,
+        [ext, emp, a.id, clock()]);
+      await audit(q, a.id, 'integration.agent_link', 'employee', emp, undefined, { source: 'valueaqar', externalId: ext, unlink: !emp });
+    });
+    return ok({ ok: true });
   });
 
   /** the Meta campaigns the saved token reaches (its ad accounts) — to pick which ones come in */
@@ -821,6 +1027,12 @@ export const integrationsModule: Module = (r, { db, clock }) => {
                 external_project_id = CASE WHEN EXCLUDED.deleted AND EXCLUDED.external_project_id = '' THEN partner_units.external_project_id ELSE EXCLUDED.external_project_id END,
                 data = CASE WHEN EXCLUDED.deleted THEN partner_units.data ELSE EXCLUDED.data END,
                 deleted = EXCLUDED.deleted, updated_at = EXCLUDED.updated_at`, [extId, projectExt, JSON.stringify(rec), type === 'DELETE', now]);
+          // an imported resale / rental listing (112) follows its property while it is still offered: removed there → withdrawn here
+          if (type === 'DELETE' && await vaImportInstalled(q)) {
+            const l = await one(q, `UPDATE brokerage_listings SET status = 'withdrawn', updated_at = $2 WHERE external_ref = $1 AND status = 'available' RETURNING id`,
+              [`valueaqar:${extId}`, now]);
+            if (l) await audit(q, null, 'integration.listing_withdrawn', 'brokerage_listing', l.id, undefined, { ref: `valueaqar:${extId}` });
+          }
           const u = await one(q, `SELECT external_project_id FROM partner_units WHERE source = 'valueaqar' AND external_id = $1`, [extId]);
           const pp = await one(q, `SELECT * FROM partner_projects WHERE source = 'valueaqar' AND external_id = $1 AND status = 'adopted'`, [u?.external_project_id ?? projectExt]);
           if (pp) await syncUnits(q, pp);

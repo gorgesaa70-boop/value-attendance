@@ -41,7 +41,7 @@ async function ensureTemplate() {
         try {
           // the database as production had it before the 2026-11-23 release; the suites that test 066 / 083–087 apply
           // them themselves (and release-migrations.test.ts runs the whole db/migrations the way the deploy does)
-          await migrate(db, MIGRATIONS_DIR, { skip: (f) => RELEASE_2026_11_23.includes(f) || RELEASE_R2.includes(f) || RELEASE_HANDOVER.includes(f) || RELEASE_094.includes(f) });
+          await migrate(db, MIGRATIONS_DIR, { skip: (f) => RELEASE_2026_11_23.includes(f) || RELEASE_R2.includes(f) || RELEASE_HANDOVER.includes(f) || RELEASE_094.includes(f) || RELEASE_112.includes(f) });
           // most suites create employees without files; the documents suite turns this back on
           await db.query(`UPDATE company_settings SET require_employee_documents = false, gps_required = false,
             payroll_auto_deductions = false, deduction_mode = 'per_minute'`); // suites that test the office check turn it on
@@ -63,6 +63,8 @@ export const RELEASE_R2 = ['091_r2_file_objects.sql'];
 export const RELEASE_HANDOVER = ['090_brokerage_handover.sql'];
 /** the shift attendance policies (PR #22, production 2026-11-26): not in the template either; suites apply it */
 export const RELEASE_094 = ['094_shift_attendance_policies.sql'];
+/** the Value Aqar import (112: brokerage_listings.external_ref, partner_agent_links) needs 088, which the template leaves out */
+export const RELEASE_112 = ['112_valueaqar_listings_agents.sql'];
 
 export interface Harness {
   db: Db; base: string; now: { value: Date }; server: Server; dbName: string;
