@@ -6,6 +6,7 @@ import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, has, teamMemberIds, type Actor } from '../auth/context.ts';
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
+import { refreshClientInDrafts } from './project-forms.ts';
 
 /**
  * نظام الليدز — see db/migrations/055_leads.sql.
@@ -1156,6 +1157,17 @@ export const leadsModule: Module = (r, { db, clock }) => {
       vals.push(now);
       await q.query(`UPDATE leads SET ${set.join(', ')}, updated_at = $${vals.length} WHERE id = $1`, vals);
       await log(q, l.id, 'edit', a.id, { fields: changed });
+      // 2026-12-10 (owner): the lead's reservations follow its name / phone (a unit of a lead takes its client from the lead),
+      // and so do their forms that are still drafts
+      if (changed.includes('fullName') || changed.includes('phone')) {
+        const nl = await one(q, `SELECT full_name, phone FROM leads WHERE id = $1`, [l.id]);
+        const units = (await q.query(`UPDATE ex_units SET client_name = $2, client_phone = $3 WHERE lead_id = $1 AND status <> 'cancelled'
+            AND (client_name IS DISTINCT FROM $2 OR client_phone IS DISTINCT FROM $3) RETURNING id`, [l.id, nl.full_name, nl.phone])).rows.map((x) => x.id as string);
+        for (const id of units) await audit(q, a.id, 'exclusive.unit.client_from_lead', 'ex_unit', id, undefined, { leadId: l.id, fields: changed });
+        const all = (await q.query(`SELECT id FROM ex_units WHERE lead_id = $1 AND status <> 'cancelled'`, [l.id])).rows.map((x) => x.id as string);
+        await refreshClientInDrafts(q, all, { ...(changed.includes('fullName') ? { client_name: nl.full_name } : {}),
+          ...(changed.includes('phone') ? { client_phone: nl.phone } : {}) }, a.id, now);
+      }
     });
     const [l] = (await db.query(`${LIST_SELECT} WHERE l.id = $1`, [req.params.id])).rows;
     return ok({ lead: shape(l, now, await pendingMinutes(db)) });

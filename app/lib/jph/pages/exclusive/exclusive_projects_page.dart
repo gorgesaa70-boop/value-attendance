@@ -23,7 +23,6 @@ import '../../widgets/jph_form_ui.dart';
 import '../../widgets/lead_client_picker.dart';
 import '../commissions/commission_project_page.dart';
 import '../attendance/attendance_widgets.dart' show SquareIconButton;
-import '../../forms/reservation_form_pdf.dart';
 import '../../forms/unit_quote_pdf.dart';
 import 'unit_files.dart';
 import '../project_forms/unit_documents_page.dart';
@@ -1841,6 +1840,30 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
     if (ok) _load();
   }
 
+  /// حذف الحجز: only while the deposit is not confirmed (nothing was collected) — no approval needed, nothing to refund
+  Future<void> _deleteReservation(bool isDark) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => Directionality(
+        textDirection: ui.TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('حذف الحجز؟'),
+          content: const Text('الحجز هيتشال والوحدة ترجع متاحة، وطلب تأكيد العربون هيتلغي، والعميل يرجع لمرحلة المتابعة. '
+              'ده متاح بس قبل تأكيد استلام العربون.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('رجوع')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), style: FilledButton.styleFrom(backgroundColor: Ar.red), child: const Text('حذف')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final r = await _post('/exclusive/units/${widget.unitId}/delete', {}, 'اتحذف الحجز ✅');
+    if (!mounted) return;
+    JphUi.toast(context, r);
+    if (r['success'] == true) Navigator.pop(context, true);
+  }
+
   Future<void> _refund(bool isDark) async {
     final money = _m(_u['money']);
     final left = _n(money['collected']) - _n(money['refunded']);
@@ -1916,8 +1939,9 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
         ],
         if ('${u['cancelReason'] ?? ''}'.isNotEmpty) _kv(isDark, 'سبب الإلغاء', '${u['cancelReason']}', color: Ar.red),
       ]),
-      if (u['projectKind'] == 'marketing' || _l(_d!['files']).isNotEmpty)
-        _section(isDark, 'المستندات', [
+      // the signed form: uploaded once the deposit is confirmed (2026-12-10, owner) — a marketing unit's papers as before
+      if (u['projectKind'] == 'marketing' || _l(_d!['files']).isNotEmpty || ['reserved', 'contract_pending', 'contracted', 'completed', 'cancel_pending'].contains(st))
+        _section(isDark, 'الاستمارة بعد التوقيع', [
           UnitFilesSection(
             unitId: widget.unitId,
             isDark: isDark,
@@ -1988,18 +2012,21 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => UnitDocumentsPage(unitId: '${u['id']}',
                 title: '${u['projectName'] ?? ''} — وحدة ${u['unitNo'] ?? ''}'))),
             icon: const Icon(Icons.description_rounded),
-            label: const Text('استمارة الحجز / التعاقد (من قالب المشروع)', style: TextStyle(fontWeight: FontWeight.w800)),
+            label: const Text('إنشاء وطباعة الاستمارة', style: TextStyle(fontWeight: FontWeight.w800)),
             style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
           ),
         ),
-      if (st != 'cancelled')
+      // 2026-12-10 (owner): a reservation whose deposit is not confirmed yet can be deleted (no approval: no money came in)
+      if (can['delete'] == true)
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: OutlinedButton.icon(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReservationFormPage(unit: u))),
-            icon: const Icon(Icons.print_rounded),
-            label: const Text('طباعة استمارة الحجز', style: TextStyle(fontWeight: FontWeight.w800)),
-            style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+            key: const ValueKey('unit-delete'),
+            onPressed: () => _deleteReservation(isDark),
+            icon: const Icon(Icons.delete_forever_rounded, color: Ar.red),
+            label: const Text('حذف الحجز (العربون لسه ما اتأكدش)', style: TextStyle(color: Ar.red, fontWeight: FontWeight.w800)),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 48), side: const BorderSide(color: Ar.red),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
           ),
         ),
       // the reservation's two buttons: إلغاء الحجز / تعاقد

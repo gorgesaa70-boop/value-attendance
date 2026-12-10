@@ -55,7 +55,7 @@ test('employees view: «الموظفين دلوقتي» — online dot and where
                     VALUES ($1, 'visit', '2026-11-10', '2026-11-10T09:00:00Z', '2026-11-10T14:00:00Z', 'معاينة عميل', 'approved')`, [c.ids.e1]);
   r = await h.call(c.t.owner, 'GET', '/dashboard/owner?view=employees');
   assert.equal(at(r).status, 'خارج المكتب بإذن معاينة');
-  await h.db.query(`UPDATE sessions SET last_seen_at = now() - interval '30 days' WHERE employee_id = $1`, [c.ids.e1]);
+  await h.db.query(`UPDATE sessions SET last_seen_at = '2026-10-01T00:00:00Z' WHERE employee_id = $1`, [c.ids.e1]);
   r = await h.call(c.t.owner, 'GET', '/dashboard/owner?view=employees');
   assert.equal(at(r).online, false);
   // the routes of the cards open their own pages

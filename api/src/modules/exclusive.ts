@@ -180,6 +180,8 @@ function shapeUnit(u: any, a: Actor) {
       // السيلز (or the management) edits the reservation / the contract's client details
       edit: (ownUnit(a, u) || canManage(a)) && ['reserving', 'reserved', 'contracted'].includes(u.status),
       refund: hrDesk(a) && u.status === 'cancelled' && n(u.collected) - n(u.refunded) > 0,
+      // 2026-12-10 (owner): a reservation still waiting for its deposit (nothing collected) is deleted without an approval
+      delete: (ownUnit(a, u) || canManage(a)) && u.status === 'reserving' && n(u.collected) <= 0,
     },
   };
 }
@@ -795,13 +797,16 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
    * One unit / one client per project: the unit number is never taken twice; a contract (تعاقد جديد) for a client or
    * a unit that already has an open reservation is refused — that reservation is the one to turn into the contract.
    */
-  async function noDuplicate(q: Q, projectId: string, x: { unitNo: string; clientName: string; clientPhone: string }, exceptId: string | null, contract: boolean) {
-    const others = (await q.query(`SELECT id, unit_no, client_name, client_phone, status FROM ex_units
+  async function noDuplicate(q: Q, projectId: string, x: { unitNo: string; clientName: string; clientPhone: string; inventoryId?: string | null },
+      exceptId: string | null, contract: boolean) {
+    const others = (await q.query(`SELECT id, unit_no, client_name, client_phone, status, inventory_id FROM ex_units
                                     WHERE project_id = $1 AND status <> 'cancelled' AND ($2::uuid IS NULL OR id <> $2)`, [projectId, exceptId])).rows;
     const digits = (v: string) => String(v ?? '').replace(/\D/g, '').slice(-10);
     const same = (a: string, b: string) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
-    if (others.some((o) => same(o.unit_no, x.unitNo))) {
-      const o = others.find((o) => same(o.unit_no, x.unitNo))!;
+    // the same unit: the same number, or a reservation made from the same unit of the project's list (renamed since)
+    const hitUnit = (o: any) => same(o.unit_no, x.unitNo) || (!!x.inventoryId && o.inventory_id === x.inventoryId);
+    if (others.some(hitUnit)) {
+      const o = others.find(hitUnit)!;
       throw conflict(['contracted'].includes(o.status) ? 'الوحدة دي متعاقد عليها بالفعل في المشروع ده'
         : contract ? 'الوحدة دي عليها حجز — حوّل الحجز لتعاقد من صفحة الحجز' : 'الوحدة دي محجوزة بالفعل في المشروع ده');
     }
@@ -864,7 +869,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       const deposit = contract ? 0 : exclusive ? num(b, 'depositAmount', { min: 1, max: 10_000_000_000 }) ?? 0
         : num(b, 'depositAmount', { min: 0, max: 10_000_000_000, optional: true }) ?? 0;
       if (deposit > price) throw invalid('العربون أكبر من سعر الوحدة', { field: 'depositAmount' });
-      await noDuplicate(q, p.id, { unitNo, clientName, clientPhone }, null, !!contract);
+      await noDuplicate(q, p.id, { unitNo, clientName, clientPhone, inventoryId: inv?.id ?? null }, null, !!contract);
       let mkPct = 0;
       if (mk) {
         mkPct = n(p.marketing_pct) > 0 ? n(p.marketing_pct) : n(mk.default_pct);
@@ -1205,6 +1210,36 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     });
     const [full] = await loadUnits(db, 'u.id = $1', [req.params.id]);
     return ok({ unit: shapeUnit(full, a) });
+  });
+
+  /**
+   * حذف الحجز (2026-12-10, owner): a reservation still waiting for its deposit — nothing collected — is taken off at once by
+   * its salesperson or the management (no approval, nothing to refund). Kept as a cancelled row (nothing is ever deleted
+   * from ex_units — the payments, the lead's history and the audit point at it): the unit is free again, the deposit's
+   * pending request is closed and the lead goes back to follow-up.
+   */
+  r.post('/exclusive/units/:id/delete', async (req) => {
+    const a = await authenticate(db, req);
+    if (!isUuid(req.params.id)) throw notFound();
+    await db.tx(async (q) => {
+      const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!u) throw notFound();
+      if (!ownUnit(a, u) && !canManage(a)) throw forbidden();
+      if (u.status !== 'reserving') throw conflict('الحذف للحجز اللي لسه مستني تأكيد العربون بس — بعد كده «إلغاء الحجز»');
+      const paid = await one(q, `SELECT COALESCE(sum(amount_egp), 0) AS s FROM cash_receipts WHERE ex_unit_id = $1 AND status = 'posted'`, [u.id]);
+      if (n(paid.s) > 0) throw conflict('في فلوس اتحصّلت على الحجز ده — استخدم «إلغاء الحجز»');
+      await q.query(`UPDATE ex_units SET status = 'cancelled', previous_status = status, cancel_reason = $2, cancel_requested_by = $3,
+          cancelled_by = $3, cancelled_at = $4 WHERE id = $1`, [u.id, 'اتحذف قبل تأكيد استلام العربون', a.id, clock()]);
+      const closed = (await q.query(`UPDATE ex_payments SET status = 'cancelled' WHERE unit_id = $1 AND status = 'pending' RETURNING id`, [u.id])).rows;
+      await leadFromUnit(q, u.id, 'cancel', a.id, clock());
+      await audit(q, a.id, 'exclusive.unit.deleted', 'ex_unit', u.id, { status: u.status },
+        { status: 'cancelled', reason: 'deleted_before_deposit', closedPayments: closed.map((x) => x.id) });
+      if (u.sales_id && u.sales_id !== a.id) {
+        await notify(q, { to: u.sales_id, type: 'exclusive_cancel_decided', title: `اتحذف حجز وحدة ${u.unit_no}`, body: `${u.client_name} — قبل تأكيد العربون`,
+          entity: 'ex_unit', entityId: u.id, dedupeKey: `ex:${u.id}:deleted` });
+      }
+    });
+    return ok({ deleted: true });
   });
 
   r.post('/exclusive/units/:id/cancel/decision', async (req) => {
@@ -1554,7 +1589,10 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       ? { clientName: x.deal_client ?? null, dealId: x.deal_id ?? null } : { clientName: null, dealId: null }) });
   const invSelect = `SELECT i.*, d.status AS deal_status, d.client_name AS deal_client, d.id AS deal_id, d.sales_id AS deal_sales FROM ex_inventory i
       LEFT JOIN LATERAL (SELECT u.id, u.status, u.client_name, u.sales_id FROM ex_units u WHERE u.project_id = i.project_id AND u.status <> 'cancelled'
-                           AND lower(trim(u.unit_no)) = lower(trim(i.unit_no)) ORDER BY u.created_at DESC LIMIT 1) d ON true`;
+                           -- the reservation made from this unit (its number may have been edited since — 2026-12-10, owner: it stays
+                           -- reserved), or one typed by hand with the same number
+                           AND (u.inventory_id = i.id OR (u.inventory_id IS NULL AND lower(trim(u.unit_no)) = lower(trim(i.unit_no))))
+                         ORDER BY u.created_at DESC LIMIT 1) d ON true`;
   function invBody(b: Record<string, unknown>) {
     const s0 = (k: string, max: number) => (str(b, k, { optional: true, max }) ?? '').trim();
     const n0 = (k: string, min: number, max: number) => (b[k] === undefined || b[k] === null || b[k] === '' ? null : num(b, k, { min, max })!);

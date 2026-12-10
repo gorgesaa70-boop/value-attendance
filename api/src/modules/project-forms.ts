@@ -8,7 +8,7 @@ import { readFileBytes } from '../lib/files.ts';
 import { canHrOperate, canOffice } from './cash.ts';
 import { DEFAULTS } from '../lib/project-form-defaults.ts';
 import { FIELD_GROUPS, FIELDS, rawValues } from '../lib/project-form-fields.ts';
-import { cleanPage, cleanTemplateHtml, fieldsIn, resolveHtml } from '../lib/project-form-html.ts';
+import { cleanPage, cleanTemplateHtml, fieldsIn, PROJECT_CATALOG, resolveHtml } from '../lib/project-form-html.ts';
 import { buildPrintHtml } from '../lib/project-form-print.ts';
 
 /**
@@ -643,6 +643,35 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     return ok({ recorded: true });
   });
 };
+
+/**
+ * 2026-12-10 (owner): the client's name / phone changed on the lead → its units' DRAFT forms show the new one (the value
+ * written into each `data-field` span). A final document and an earlier one stay as they were (they may be signed); the
+ * snapshot of what was written at generation (field_values) is never changed. Returns how many drafts changed.
+ */
+export async function refreshClientInDrafts(q: Q, unitIds: string[], values: { client_name?: string; client_phone?: string },
+    actorId: string | null, now: Date): Promise<number> {
+  if (!unitIds.length || !Object.keys(values).length) return 0;
+  if (!(await one(q, `SELECT to_regclass('project_form_documents') IS NOT NULL AS ok`)).ok) return 0;   // 107 not installed
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const docs = (await q.query(`SELECT id, html FROM project_form_documents WHERE unit_id = ANY($1::uuid[]) AND status = 'draft' FOR UPDATE`, [unitIds])).rows;
+  let changed = 0;
+  for (const d of docs) {
+    let html = String(d.html);
+    for (const [k, v] of Object.entries(values)) {
+      const def = PROJECT_CATALOG.byKey.get(k);
+      if (!def || v == null) continue;
+      const text = esc(String(PROJECT_CATALOG.format(def, v)));
+      html = html.replace(new RegExp(`(<span[^>]*\\bdata-field="${k}"[^>]*>)[^<]*(</span>)`, 'g'), (_m, open, close) => `${open}${text}${close}`);
+    }
+    if (html === d.html) continue;
+    await q.query(`UPDATE project_form_documents SET html = $2, rev = rev + 1, updated_by = COALESCE($3, updated_by), updated_at = $4 WHERE id = $1`,
+      [d.id, html, actorId, now]);
+    await audit(q, actorId, 'project_forms.document.client_refreshed', 'project_form_document', d.id, undefined, { fields: Object.keys(values) });
+    changed++;
+  }
+  return changed;
+}
 
 /** a contract form once the deposit is confirmed (the unit is reserved) — its status is never changed here */
 const CONTRACT_OK = ['reserved', 'contract_pending', 'contracted', 'cancel_pending'];

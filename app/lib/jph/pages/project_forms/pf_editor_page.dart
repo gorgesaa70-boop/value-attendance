@@ -305,6 +305,21 @@ class _PfEditorPageState extends State<PfEditorPage> {
     }
   }
 
+  /// 2026-12-10 (owner): a template's edits never reached the forms because they stayed a draft — leaving the editor with
+  /// edits that are not published yet asks to publish them (forms are always made from the published version)
+  bool get _unpublished => _isTemplate && _can['versions'] == true && _item['unpublishedChanges'] == true;
+
+  Future<bool> _publishQuick() async {
+    try {
+      final r = _isAppDoc ? await DocTemplatesApi.publish(widget.id, rev: _auto!.rev) : await PfApi.publish(widget.id, rev: _auto!.rev);
+      if (mounted) JphUi.toast(context, {'success': true, 'message': 'اتعمد الإصدار ${(r['template'] as Map)['currentVersionNo']} ✅'});
+      return true;
+    } catch (e) {
+      if (mounted) JphUi.toast(context, {'success': false, 'message': _msg(e)});
+      return false;
+    }
+  }
+
   Future<void> _finalize() async {
     if (!await _saveNow()) return;
     final ok = await _ask('حفظ نهائي',
@@ -356,7 +371,7 @@ class _PfEditorPageState extends State<PfEditorPage> {
         OutlinedButton.icon(onPressed: _preview, icon: const Icon(Icons.preview_rounded), label: const Text('معاينة')),
         if (!_isTemplate || kIsWeb) OutlinedButton.icon(onPressed: _print, icon: const Icon(Icons.print_rounded), label: const Text('طباعة / PDF')),
         if (_isTemplate && _can['versions'] == true)
-          FilledButton.icon(onPressed: _publish, icon: const Icon(Icons.verified_rounded), label: const Text('اعتماد إصدار')),
+          FilledButton.icon(onPressed: _publish, icon: const Icon(Icons.verified_rounded), label: const Text('حفظ واعتماد')),
         if (!_isTemplate && _can['edit'] == true && docStatus == 'draft')
           FilledButton.icon(onPressed: _finalize, icon: const Icon(Icons.lock_rounded), label: const Text('حفظ نهائي')),
       ]),
@@ -407,13 +422,20 @@ class _PfEditorPageState extends State<PfEditorPage> {
     final isDark = context.watch<AppController>().isDark;
     return PopScope(
       // Android: the editor's last keystrokes reach the app a moment later — leaving always goes through «حفظ» first
-      canPop: !(_auto?.hasUnsaved ?? false) && !(_editable && !kIsWeb),
+      canPop: !(_auto?.hasUnsaved ?? false) && !(_editable && !kIsWeb) && !_unpublished,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         final nav = Navigator.of(context);
         final saved = await _saveNow();
         if (!mounted) return;
         if (saved) {
+          if (_unpublished) {
+            final pub = await _ask('تعتمد التعديلات؟',
+                'تعديلاتك اتحفظت كمسودة. الاستمارات الجديدة بتتعمل من الإصدار المعتمد بس — من غير اعتماد مش هتظهر فيها.',
+                'اعتماد', 'خروج من غير اعتماد');
+            if (pub == null || !mounted) return;
+            if (pub == true && !await _publishQuick()) return;
+          }
           nav.pop();
           return;
         }
@@ -431,6 +453,16 @@ class _PfEditorPageState extends State<PfEditorPage> {
             body: SafeArea(
               child: Column(children: [
                 JphUi.header(context, isDark: isDark, isRTL: true, title: _loading ? (_isTemplate ? 'تعديل القالب' : 'المستند') : _title),
+                if (!_loading && _error == null && _isTemplate && !_isAppDoc && _item['unpublishedChanges'] == true)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    color: Colors.amber.withValues(alpha: .22),
+                    child: Text(_can['versions'] == true
+                        ? 'التعديلات دي لسه مسودة — الاستمارات بتتعمل من الإصدار المعتمد. اضغط «حفظ واعتماد» عشان تظهر في الاستمارات.'
+                        : 'التعديلات دي لسه مسودة — محتاجة اعتماد من المالك / المدير العام عشان تظهر في الاستمارات.',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                  ),
                 if (!_loading && _error == null && _isAppDoc && _item['status'] == 'builtin')
                   Container(
                     width: double.infinity,

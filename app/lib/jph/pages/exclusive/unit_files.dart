@@ -14,7 +14,7 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 /// مستندات وحدة في مشروع تسويق: «استمارة الحجز» و«عقد التعاقد» — صورة أو PDF (لحد 3 ميجا للملف).
 /// In the reservation / contract forms the files are only picked; they are uploaded once the unit is saved.
 
-const unitFileKinds = {'reservation_form': 'استمارة الحجز', 'contract': 'عقد التعاقد'};
+const unitFileKinds = {'reservation_form': 'استمارة الحجز بعد التوقيع', 'contract': 'عقد التعاقد بعد التوقيع'};
 const _maxBytes = 3000000;
 
 class PickedUnitFile {
