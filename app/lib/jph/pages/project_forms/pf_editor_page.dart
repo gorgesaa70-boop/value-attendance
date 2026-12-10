@@ -358,7 +358,7 @@ class _PfEditorPageState extends State<PfEditorPage> {
           label: Text(a?.label ?? '', style: TextStyle(color: _statusColor(s), fontWeight: FontWeight.w700, fontSize: 12.5)),
         ),
         if (_isTemplate)
-          Text('الإصدار الحالي: ${_item['currentVersionNo'] ?? '—'}${_item['unpublishedChanges'] == true ? ' · المسودة فيها تعديلات لسه متعمدتش' : ''}',
+          Text('الإصدار الحالي: ${_item['currentVersionNo'] ?? '—'}${_item['unpublishedChanges'] == true ? ' · المسودة فيها تعديلات لسه ما اتعمدتش' : ''}',
               style: TextStyle(color: JphUi.sub(isDark), fontSize: 12.5))
         else
           Text('من القالب «${_item['templateName']}» إصدار ${_item['versionNo']} · ${docStatus == 'final' ? 'نسخة نهائية' : docStatus == 'superseded' ? 'اتعمل بداله نسخة أحدث' : 'مسودة'}',

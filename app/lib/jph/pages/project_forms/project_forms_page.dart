@@ -332,7 +332,7 @@ class _ProjectTemplatesPageState extends State<ProjectTemplatesPage> {
               subtitle: [
                 if (t['isDefault'] == true) 'الافتراضي',
                 'إصدار ${t['currentVersionNo'] ?? '—'}',
-                if (t['unpublishedChanges'] == true) 'مسودة فيها تعديلات لسه متعمدتش',
+                if (t['unpublishedChanges'] == true) 'مسودة فيها تعديلات لسه ما اتعمدتش',
                 if (t['status'] == 'archived') 'مؤرشف',
               ].join(' • '),
               trailing: Icon(Icons.more_vert_rounded, color: JphUi.sub(isDark)),

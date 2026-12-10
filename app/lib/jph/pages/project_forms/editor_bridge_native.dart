@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'editor_bridge_windows.dart' as win;
+
 import '../../widgets/doc_logos.dart';
 
 /// The document editor on the phone (Android): the web app's own editor (app/web_editor: Jodit, the same toolbar, fields,
@@ -12,15 +14,19 @@ import '../../widgets/doc_logos.dart';
 /// — nothing is loaded from the network and no page can be navigated to. The editor sends its state ({html, page}) with
 /// every change, so [state] always answers at once (autosave, preview and leaving the screen read it).
 ///
-/// iOS would work the same way (webview_flutter), but the app has no iOS build; the Windows app has no editor.
-bool supported() => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+/// The Windows app (2026-12-10, owner): the same bundled editor in Edge WebView2 (editor_bridge_windows.dart).
+/// iOS would work the same way (webview_flutter), but the app has no iOS build.
+bool supported() => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.windows);
+
+bool get _windows => defaultTargetPlatform == TargetPlatform.windows;
 
 class _Ed {
-  final WebViewController c;
+  /// runs a script in the editor page (WebView on Android, WebView2 on Windows)
+  final Future<void> Function(String js) run;
   String? state;
   final void Function(String event) onEvent;
   Completer<void>? flushing;
-  _Ed(this.c, this.onEvent);
+  _Ed(this.run, this.onEvent);
 }
 
 final Map<String, _Ed> _eds = {};
@@ -31,25 +37,40 @@ const _host = 'web_editor/host.html';
 
 Widget editorView({Key? key, required String config, required void Function(String id) onMounted, required void Function(String event) onEvent,
         void Function(String error)? onError}) =>
-    _NativeEditor(key: key, config: config, onMounted: onMounted, onEvent: onEvent, onError: onError);
+    _windows
+        ? win.WindowsEditor(key: key, config: config, onMounted: onMounted, onEvent: onEvent, onError: onError, host: _hostHandlers)
+        : _NativeEditor(key: key, config: config, onMounted: onMounted, onEvent: onEvent, onError: onError);
+
+/// what the Windows editor shares with the Android one: the same registry of open editors and the same message handling
+final win.EditorHost _hostHandlers = win.EditorHost(
+  register: (id, run, onEvent) => _eds[id] = _Ed(run, onEvent),
+  unregister: (id) => _eds.remove(id),
+  setState: (id, s) => _eds[id]?.state = s,
+  flushed: (id) {
+    final e = _eds[id];
+    final f = e?.flushing;
+    e?.flushing = null;
+    if (f != null && !f.isCompleted) f.complete();
+  },
+);
 
 String? state(String id) => _eds[id]?.state;
 
-void setPage(String id, String pageJson) => _eds[id]?.c.runJavaScript('VaHost.setPage(${jsonEncode(pageJson)})');
-void setReadOnly(String id, bool readOnly) => _eds[id]?.c.runJavaScript('VaHost.setReadOnly($readOnly)');
+void setPage(String id, String pageJson) => _eds[id]?.run('VaHost.setPage(${jsonEncode(pageJson)})');
+void setReadOnly(String id, bool readOnly) => _eds[id]?.run('VaHost.setReadOnly($readOnly)');
 /// the editor's latest state now (what was typed in the last 250 ms too) — before saving, previewing or leaving
 Future<void> flush(String id) async {
   final e = _eds[id];
   if (e == null) return;
   final done = e.flushing ??= Completer<void>();
-  await e.c.runJavaScript('VaHost.flush()').catchError((_) {});
+  await e.run('VaHost.flush()').catchError((_) {});
   await done.future.timeout(const Duration(seconds: 2), onTimeout: () {});
   if (identical(e.flushing, done)) e.flushing = null;
 }
 
 void destroy(String id) {
   final e = _eds.remove(id);
-  e?.c.runJavaScript('VaHost.destroy()').catchError((_) {});
+  e?.run('VaHost.destroy()').catchError((_) {});
 }
 
 class _NativeEditor extends StatefulWidget {
@@ -82,7 +103,7 @@ class _NativeEditorState extends State<_NativeEditor> {
         },
       ))
       ..addJavaScriptChannel('VaBridge', onMessageReceived: (m) => _onMessage(m.message));
-    _eds[_id] = _Ed(_c, widget.onEvent);
+    _eds[_id] = _Ed(_c.runJavaScript, widget.onEvent);
     _c.loadFlutterAsset(_host);
   }
 

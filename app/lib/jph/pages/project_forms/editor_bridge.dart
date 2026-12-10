@@ -6,7 +6,7 @@ import 'editor_bridge_native.dart' if (dart.library.js_interop) 'editor_bridge_n
 /// The in-app document editor — the same editor (app/web_editor/va-editor.js: Jodit + Paged.js) everywhere it runs:
 ///  • the web app: loaded by index.html (editor_bridge_web.dart);
 ///  • Android: the bundled files in a WebView (editor_bridge_native.dart) — real editing on the phone;
-///  • Windows: no editor (documents are previewed and printed there, and edited on the phone or the web app).
+///  • Windows: the same bundled files in Edge WebView2 (editor_bridge_windows.dart, 2026-12-10).
 /// Preview / print stay each platform's own (web: Paged.js; phone: the PDF made from the same page).
 class DocEditorBridge {
   DocEditorBridge._();

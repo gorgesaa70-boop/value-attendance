@@ -225,7 +225,7 @@ class _DocTemplatesPageState extends State<DocTemplatesPage> {
                             title: '${t['nameAr']}',
                             subtitle: [
                               t['status'] == 'template' ? 'قالب مخصص — إصدار ${t['currentVersionNo']}' : 'التصميم الأساسي',
-                              if (t['unpublishedChanges'] == true) 'في مسودة لسه متعمدتش',
+                              if (t['unpublishedChanges'] == true) 'في مسودة لسه ما اتعمدتش',
                               '${t['printedFrom']}',
                             ].join(' • '),
                             trailing: Icon(Icons.chevron_left_rounded, color: JphUi.sub(isDark)),
