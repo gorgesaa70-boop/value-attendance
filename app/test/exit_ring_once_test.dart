@@ -165,7 +165,7 @@ void main() {
     expect(src, isNot(contains('ring_work')));
     // the in-app players: the call screen and the ringing-alert player use the tone; nothing else does
     final users = Directory('lib').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart'))
-        .where((f) => f.readAsStringSync().contains('RingAlert.ringAsset')).map((f) => f.path.split('/').last).toSet();
+        .where((f) => f.readAsStringSync().contains('RingAlert.ringAsset')).map((f) => f.uri.pathSegments.last).toSet();
     expect(users, {'incoming_call.dart', 'alert_center.dart'});
   });
 }
