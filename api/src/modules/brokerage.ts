@@ -621,10 +621,13 @@ export const brokerageModule: Module = (r, { db, clock }) => {
       listedBy: { id: l.listed_by, name: l.listed_by_name }, createdAt: l.created_at, updatedAt: l.updated_at,
       photos: photos.filter((p) => p.listing_id === l.id).map((p) => p.id),
       deal: l.deal_id ? { id: l.deal_id, status: l.deal_status } : null,
+      // 116: reserved / sold on Value Aqar (an imported listing) — can't be sold here meanwhile
+      externalState: l.external_state ?? null,
+      externalStateAr: l.external_state === 'sold' ? 'اتباع على فاليو عقار' : l.external_state === 'reserved' ? 'محجوز على فاليو عقار' : null,
       can: {
         edit: l.status === 'available' && (own || all),
         withdraw: l.status === 'available' && (own || all),
-        sell: l.status === 'available' && canPropose(a),
+        sell: l.status === 'available' && !l.external_state && canPropose(a),
       },
     };
   };
@@ -829,6 +832,7 @@ export const brokerageModule: Module = (r, { db, clock }) => {
       const l = await one(q, `SELECT * FROM brokerage_listings WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!l) throw notFound();
       if (l.status !== 'available') throw new AppError('conflict', l.status === 'withdrawn' ? 'العقار ده اتشال من العرض' : 'العقار ده اتباع أو عليه بيع قبل كده', { reason: 'listing_not_available' });
+      if (l.external_state) throw new AppError('conflict', l.external_state === 'sold' ? 'العقار ده اتباع على فاليو عقار' : 'العقار ده محجوز على فاليو عقار', { reason: 'listing_taken_on_valueaqar' });
       // the client is ALWAYS an existing lead of the sales board (whoever sells — the owner included): never typed by hand.
       // Its name and phone come from the lead; clientName / clientPhone in the request are ignored.
       const leadId = typeof b.leadId === 'string' && b.leadId ? b.leadId : null;

@@ -65,6 +65,22 @@ export async function vaImportInstalled(q: Q) {
   return !!(await one(q, `SELECT to_regclass('public.partner_agent_links') IS NOT NULL
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'brokerage_listings' AND column_name = 'external_ref') AS ok`))?.ok;
 }
+/** 116 installed: partner_changes + ex_inventory.external_state (Value Aqar both ways) */
+export async function vaTwoWayInstalled(q: Q) {
+  return !!(await one(q, `SELECT to_regclass('public.partner_changes') IS NOT NULL
+      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ex_inventory' AND column_name = 'external_state') AS ok`))?.ok;
+}
+/** 116: the listing part installed (brokerage_listings.external_state) */
+async function vaListingStateInstalled(q: Q) {
+  return !!(await one(q, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'brokerage_listings' AND column_name = 'external_state') AS ok`))?.ok;
+}
+/** reserved / sold ON VALUE AQAR (null: free there) — from the status it sends */
+export function vaStateOf(d: Record<string, any>): 'reserved' | 'sold' | null {
+  const s = pick(d, ['status', 'availability']).toLowerCase();
+  return s === 'reserved' ? 'reserved' : s === 'sold' || s === 'rented' ? 'sold' : null;
+}
+/** a change that came from Value Aqar is not sent back to it (116's triggers read this, for this transaction) */
+async function fromValueAqar(q: Q) { await q.query(`SELECT set_config('va.remote', '1', true)`); }
 async function needVaImport(q: Q) {
   if (!(await listingsInstalled(q)) || !(await vaImportInstalled(q))) {
     throw new AppError('conflict', 'استيراد عقارات فاليو عقار محتاج تحديث قاعدة البيانات (112)', { reason: 'valueaqar_import_not_installed' });
@@ -821,6 +837,8 @@ export const integrationsModule: Module = (r, { db, clock }) => {
   async function syncUnits(q: Q, pp: any) {
     if (!pp.project_id) return 0;
     const units = (await q.query(`SELECT * FROM partner_units WHERE source = $1 AND external_project_id = $2`, [pp.source, pp.external_id])).rows;
+    const twoWay = await vaTwoWayInstalled(q);
+    if (twoWay) await fromValueAqar(q);
     let n = 0;
     for (const u of units) {
       const d = u.data ?? {};
@@ -831,8 +849,15 @@ export const integrationsModule: Module = (r, { db, clock }) => {
       const meter = numOf(pick(d, ['meter_price', 'price_per_meter', 'price_per_m2']));
       const ref = `${pp.source}:${u.external_id}`;
       const vals = [unitNo, pick(d, ['unit_type', 'type', 'property_type', 'category']).slice(0, 60), pick(d, ['floor', 'floor_no', 'level']).slice(0, 60),
-        net, area, meter, price, pick(d, ['activity', 'usage']).slice(0, 200), !u.deleted && !/^(sold|reserved|hidden|inactive)$/i.test(pick(d, ['status', 'availability']))];
-      const old = await one(q, `SELECT id FROM ex_inventory WHERE external_ref = $1`, [ref]);
+        net, area, meter, price, pick(d, ['activity', 'usage']).slice(0, 200),
+        // 116: reserved / sold on Value Aqar stays on, marked «محجوزة / مباعة على فاليو عقار» (before 116: switched off)
+        !u.deleted && !(twoWay ? /^(hidden|inactive|unavailable)$/i : /^(sold|reserved|hidden|inactive)$/i).test(pick(d, ['status', 'availability']))];
+      let old = await one(q, `SELECT id FROM ex_inventory WHERE external_ref = $1`, [ref]);
+      // a unit added here and sent to Value Aqar comes back with this id: link it, never a second one
+      if (!old && twoWay && typeof d.valunivo_id === 'string' && isUuid(d.valunivo_id)) {
+        old = await one(q, `UPDATE ex_inventory SET external_ref = $2 WHERE id = $1 AND project_id = $3 AND external_ref IS NULL RETURNING id`, [d.valunivo_id, ref, pp.project_id]);
+      }
+      if (old && twoWay) await q.query(`UPDATE ex_inventory SET external_state = $2 WHERE id = $1`, [old.id, vaStateOf(d)]);
       if (old) {
         await q.query(`UPDATE ex_inventory SET unit_no = $2, unit_type = $3, floor = $4, net_area_m2 = $5, area_m2 = $6, meter_price = $7, unit_price = $8,
                          activity = $9, active = $10 WHERE id = $1`, [old.id, ...vals]);
@@ -841,8 +866,9 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         const same = await one(q, `SELECT id FROM ex_inventory WHERE project_id = $1 AND lower(trim(unit_no)) = lower(trim($2)) AND external_ref IS NULL`, [pp.project_id, unitNo]);
         if (same) await q.query(`UPDATE ex_inventory SET external_ref = $2 WHERE id = $1`, [same.id, ref]);
         else {
-          await q.query(`INSERT INTO ex_inventory (project_id, unit_no, unit_type, floor, net_area_m2, area_m2, meter_price, unit_price, activity, active, notes, external_ref)
-              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'من فاليو عقار',$11)`, [pp.project_id, ...vals, ref]);
+          const x = await one(q, `INSERT INTO ex_inventory (project_id, unit_no, unit_type, floor, net_area_m2, area_m2, meter_price, unit_price, activity, active, notes, external_ref)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'من فاليو عقار',$11) RETURNING id`, [pp.project_id, ...vals, ref]);
+          if (twoWay) await q.query(`UPDATE ex_inventory SET external_state = $2 WHERE id = $1`, [x.id, vaStateOf(d)]);
         }
       }
       n++;
@@ -880,6 +906,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         }
       }
       await q.query(`UPDATE partner_projects SET status = 'adopted', project_id = $2, adopted_by = $3, updated_at = $4 WHERE id = $1`, [pp.id, pid, a.id, clock()]);
+      if (await vaTwoWayInstalled(q)) await fromValueAqar(q);
       const units = await syncUnits(q, { ...pp, project_id: pid });
       await audit(q, a.id, 'integration.adopt', 'partner_project', pp.id, undefined, { as, projectId: pid, units });
       return { projectId: pid, units };
@@ -938,6 +965,23 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     }
     return { lead: dup.id, duplicate: true, comment: a.id };
   }
+
+  /**
+   * 116: what the office did here to Value Aqar's items (reservations, contracts, cancellations, deals and withdrawals of
+   * imported listings, edits, units added to adopted projects), after Value Aqar's last one. Value Aqar asks every minute.
+   */
+  r.get('/public/hooks/valueaqar/changes', async (req) => {
+    const key = String(req.headers['x-value-key'] ?? '').trim() || String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim();
+    const it = await row('valueaqar');
+    if (!it?.key_hash || !key || sha(key) !== it.key_hash) throw new AppError('unauthenticated', 'Wrong key');
+    if (!it.active || !(await vaTwoWayInstalled(db))) return ok({ changes: [], more: false });
+    const after = Math.max(0, Math.floor(Number(req.query.get('after') ?? 0)) || 0);
+    const limit = Math.min(500, Math.max(1, Math.floor(Number(req.query.get('limit') ?? 200)) || 200));
+    const rows = (await db.query(`SELECT id, ref, kind, state, data, at FROM partner_changes WHERE source = 'valueaqar' AND id > $1 ORDER BY id LIMIT $2`,
+      [after, limit + 1])).rows;
+    return ok({ changes: rows.slice(0, limit).map((x) => ({ id: Number(x.id), ref: x.ref, kind: x.kind, state: x.state, data: x.data ?? {}, at: iso(x.at) })),
+      more: rows.length > limit });
+  });
 
   r.post('/public/hooks/valueaqar', async (req) => {
     const key = String(req.headers['x-value-key'] ?? '').trim() || String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim();
@@ -1021,6 +1065,9 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         if (!extId) throw invalid('الوحدة من غير id', { field: 'id' });
         const projectExt = String(rec.project_id ?? rec.compound_id ?? rec.projectId ?? '').slice(0, 80);
         await db.tx(async (q) => {
+          const twoWay = await vaTwoWayInstalled(q);
+          if (twoWay) await fromValueAqar(q);
+          const before = twoWay ? await one(q, `SELECT data FROM partner_units WHERE source = 'valueaqar' AND external_id = $1`, [extId]) : null;
           await q.query(`INSERT INTO partner_units (source, external_id, external_project_id, data, deleted, received_at, updated_at)
               VALUES ('valueaqar',$1,$2,$3,$4,$5,$5)
               ON CONFLICT (source, external_id) DO UPDATE SET
@@ -1033,6 +1080,22 @@ export const integrationsModule: Module = (r, { db, clock }) => {
               [`valueaqar:${extId}`, now]);
             if (l) await audit(q, null, 'integration.listing_withdrawn', 'brokerage_listing', l.id, undefined, { ref: `valueaqar:${extId}` });
           }
+          // 116: an imported resale / rental listing follows what changed on Value Aqar (its own edits here stay) and its state there
+          if (type !== 'DELETE' && twoWay && await vaImportInstalled(q) && await vaListingStateInstalled(q)) {
+            const l = await one(q, `SELECT id, kind FROM brokerage_listings WHERE external_ref = $1 AND status IN ('available', 'pending') FOR UPDATE`, [`valueaqar:${extId}`]);
+            if (l) {
+              const nw = vaListingDraft(rec, extId, l.kind), od = before ? vaListingDraft(before.data ?? {}, extId, l.kind) : null;
+              const set: string[] = []; const vals: unknown[] = [l.id];
+              const put = (col: string, v: unknown) => { vals.push(v); set.push(`${col} = $${vals.length}`); };
+              if (nw.title && nw.title !== od?.title) put('title', nw.title);
+              if (nw.price != null && nw.price !== od?.price) put('price_egp', nw.price);
+              if (nw.area != null && nw.area !== od?.area) put('area_m2', nw.area);
+              if (nw.description && nw.description !== od?.description) put('description', nw.description);
+              put('external_state', vaStateOf(rec));
+              put('updated_at', now);
+              await q.query(`UPDATE brokerage_listings SET ${set.join(', ')} WHERE id = $1`, vals);
+            }
+          }
           const u = await one(q, `SELECT external_project_id FROM partner_units WHERE source = 'valueaqar' AND external_id = $1`, [extId]);
           const pp = await one(q, `SELECT * FROM partner_projects WHERE source = 'valueaqar' AND external_id = $1 AND status = 'adopted'`, [u?.external_project_id ?? projectExt]);
           if (pp) await syncUnits(q, pp);
@@ -1041,6 +1104,8 @@ export const integrationsModule: Module = (r, { db, clock }) => {
       } else if (/project|compound|development/.test(table)) {
         if (!extId) throw invalid('المشروع من غير id', { field: 'id' });
         await db.tx(async (q) => {
+          const twoWay = await vaTwoWayInstalled(q);
+          if (twoWay) await fromValueAqar(q);
           await q.query(`INSERT INTO partner_projects (source, external_id, name, developer, location, data, status, received_at, updated_at)
               VALUES ('valueaqar',$1,$2,$3,$4,$5,$6,$7,$7)
               ON CONFLICT (source, external_id) DO UPDATE SET name = EXCLUDED.name, developer = EXCLUDED.developer, location = EXCLUDED.location,
@@ -1048,6 +1113,12 @@ export const integrationsModule: Module = (r, { db, clock }) => {
                 status = CASE WHEN $6 = 'deleted' THEN 'deleted' WHEN partner_projects.status = 'deleted' THEN 'new' ELSE partner_projects.status END`,
             [extId, pick(rec, ['name', 'title', 'project_name', 'name_ar']).slice(0, 160), pick(rec, ['developer', 'developer_name', 'company', 'developer_title']).slice(0, 160),
              pick(rec, ['location', 'city', 'area', 'address', 'region']).slice(0, 160), JSON.stringify(rec), type === 'DELETE' ? 'deleted' : 'new', now]);
+          const nm = pick(rec, ['name', 'title', 'project_name', 'name_ar']).trim().slice(0, 120);
+          if (twoWay && type !== 'DELETE' && nm.length >= 2) {
+            await q.query(`UPDATE commission_projects c SET name = $2 FROM partner_projects pp
+                WHERE pp.source = 'valueaqar' AND pp.external_id = $1 AND pp.status = 'adopted' AND c.id = pp.project_id AND c.name <> $2
+                  AND NOT EXISTS (SELECT 1 FROM commission_projects o WHERE o.id <> c.id AND lower(trim(o.name)) = lower(trim($2)))`, [extId, nm]);
+          }
         });
         result = { project: extId };
       } else {

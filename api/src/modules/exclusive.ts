@@ -849,6 +849,10 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const inventoryId = typeof b.inventoryId === 'string' && isUuid(b.inventoryId) ? b.inventoryId : null;
     const inv = inventoryId ? await one(db, `SELECT * FROM ex_inventory WHERE id = $1 AND project_id = $2 AND active`, [inventoryId, projectId]) : null;
     if (inventoryId && !inv) throw invalid('اختار وحدة من وحدات المشروع', { field: 'inventoryId' });
+    if (inv?.external_state) {
+      throw new AppError('conflict', inv.external_state === 'sold' ? 'الوحدة دي اتباعت على فاليو عقار' : 'الوحدة دي محجوزة على فاليو عقار',
+        { reason: 'unit_taken_on_valueaqar' });
+    }
     const unitNo = inv ? String(inv.unit_no) : str(b, 'unitNo', { min: 1, max: 60 })!.trim();
     const listPrice = num(b, 'unitPrice', { min: 1, max: 10_000_000_000 })!;
     // كاش بخصم: the unit is kept at the price after the cash discount — the commission is reckoned on it
@@ -1600,8 +1604,12 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     meterPrice: x.meter_price == null ? null : n(x.meter_price), unitPrice: x.unit_price == null ? null : n(x.unit_price),
     activity: x.activity, notes: x.notes, active: x.active,
     // فاضية / محجوزة / متعاقد عليها — from the deal on it (not cancelled)
-    state: x.deal_status == null ? 'free' : x.deal_status === 'contracted' ? 'contracted' : 'reserved',
-    stateAr: x.deal_status == null ? 'فاضية' : x.deal_status === 'contracted' ? 'متعاقد عليها' : 'محجوزة',
+    // 116: no deal here, but reserved / sold on Value Aqar → «محجوزة / مباعة على فاليو عقار»
+    state: x.deal_status == null ? (x.external_state === 'sold' ? 'contracted' : x.external_state === 'reserved' ? 'reserved' : 'free')
+      : x.deal_status === 'contracted' ? 'contracted' : 'reserved',
+    stateAr: x.deal_status == null ? (x.external_state === 'sold' ? 'مباعة على فاليو عقار' : x.external_state === 'reserved' ? 'محجوزة على فاليو عقار' : 'فاضية')
+      : x.deal_status === 'contracted' ? 'متعاقد عليها' : 'محجوزة',
+    externalState: x.external_state ?? null,
     ...(!a || canSeeAll(a) || (x.deal_sales === a.id && canReserve(a))
       ? { clientName: x.deal_client ?? null, dealId: x.deal_id ?? null } : { clientName: null, dealId: null }) });
   const invSelect = `SELECT i.*, d.status AS deal_status, d.client_name AS deal_client, d.id AS deal_id, d.sales_id AS deal_sales FROM ex_inventory i

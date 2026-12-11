@@ -688,7 +688,7 @@ class _BrokeragePageState extends State<BrokeragePage> {
 
   Widget _listingCard(bool isDark, Map<String, dynamic> l) {
     final photos = ((l['photos'] as List?) ?? const []).map((e) => '$e').toList();
-    final (label, color) = _listingStatus(l['status'] as String?, _resale);
+    final (label, color) = l['externalStateAr'] != null && l['status'] == 'available' ? ('${l['externalStateAr']}', Colors.orange) : _listingStatus(l['status'] as String?, _resale);
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: () => _openListing(isDark, l),
@@ -891,7 +891,7 @@ class _BrokeragePageState extends State<BrokeragePage> {
   Future<void> _openListing(bool isDark, Map<String, dynamic> l) async {
     final photos = ((l['photos'] as List?) ?? const []).map((e) => '$e').toList();
     final can = _map(l['can']);
-    final (label, color) = _listingStatus(l['status'] as String?, _resale);
+    final (label, color) = l['externalStateAr'] != null && l['status'] == 'available' ? ('${l['externalStateAr']}', Colors.orange) : _listingStatus(l['status'] as String?, _resale);
     final dealRef = _map(l['deal']);
     final deal = _deals.firstWhere((d) => d['id'] == dealRef['id'], orElse: () => <String, dynamic>{});
     final owner = _map(l['owner']);
