@@ -88,11 +88,11 @@ test('with 107 (project forms) installed, the file runs and keeps every template
     const p = await h2.call(c2.t.owner, 'POST', '/exclusive/projects', { name: 'مشروع النماذج', ownerName: 'أ. سامي' });
     assert.equal(p.status, 201, JSON.stringify(p.body));
     const n = async (t: string) => (await h2.db.query(`SELECT count(*)::int AS n FROM ${t}`)).rows[0].n as number;
-    assert.equal(await n('project_form_templates'), 2, 'booking + contract templates provisioned');
+    assert.equal(await n('project_form_templates'), 3, 'booking + contract + cancellation (114) templates provisioned');
     const versions = await n('project_form_template_versions');
     await h2.db.tx(async (q) => { await q.query(SQL); });
     assert.equal(await n('commission_projects'), 0, 'the projects went, as the file says');
-    assert.equal(await n('project_form_templates'), 2, 'the templates stayed');
+    assert.equal(await n('project_form_templates'), 3, 'the templates stayed');
     assert.equal(await n('project_form_template_versions'), versions, 'every version stayed');
     const t = (await h2.db.query(`SELECT project_id, project_name FROM project_form_templates LIMIT 1`)).rows[0];
     assert.equal(t.project_id, p.body.project.id, 'the historical reference is kept');

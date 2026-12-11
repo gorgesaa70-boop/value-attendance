@@ -31,6 +31,7 @@ export const FIELD_GROUPS: { key: string; nameAr: string }[] = [
   { key: 'booking', nameAr: 'الحجز' },
   { key: 'price', nameAr: 'السعر وخطة السداد' },
   { key: 'contract', nameAr: 'التعاقد' },
+  { key: 'cancellation', nameAr: 'إلغاء الحجز' },
   { key: 'document', nameAr: 'المستند' },
 ];
 
@@ -40,6 +41,7 @@ const F = (group: string, key: string, labelAr: string, format: FieldFormat, sou
 export const FIELDS: FieldDef[] = [
   F('company', 'company_name', 'اسم الشركة (المطور)', 'text', 'المطور (أو اسم الشركة الافتراضي)'),
   F('company', 'developer_logo', 'لوجو المطور', 'image', 'المطورين ← لوجو'),
+  F('company', 'office_logo', 'لوجو الشركة (المكتب)', 'image', 'إعدادات الشركة ← اللوجو'),
   F('company', 'project_name', 'اسم المشروع', 'text', 'المشروع'),
   F('company', 'project_owner_name', 'مالك المشروع', 'text', 'المشروع ← المالك'),
   F('unit', 'unit_no', 'رقم الوحدة', 'text', 'الوحدة'),
@@ -80,6 +82,12 @@ export const FIELDS: FieldDef[] = [
   F('contract', 'contract_down_payment_words', 'مقدم التعاقد (تفقيط)', 'words', 'التعاقد'),
   F('contract', 'first_due_date', 'تاريخ أول قسط', 'date', 'التعاقد'),
   F('contract', 'contracted_at', 'تاريخ اعتماد التعاقد', 'date', 'التعاقد'),
+  // 114 (2026-12-10): «استمارة إلغاء حجز»
+  F('cancellation', 'cancelled_on', 'تاريخ إلغاء الحجز', 'date', 'الحجز ← تاريخ الإلغاء'),
+  F('cancellation', 'refund_amount', 'المبلغ المسترد', 'money', 'رد العربون المصروف (أو العربون لو لسه ما اتصرفش)'),
+  F('cancellation', 'refund_amount_words', 'المبلغ المسترد (تفقيط)', 'words', 'المبلغ المسترد'),
+  F('cancellation', 'refund_method', 'طريقة صرف المبلغ المسترد', 'text', 'رد العربون ← نقدي / بنك'),
+  F('cancellation', 'refund_paid_on', 'تاريخ صرف المبلغ المسترد', 'date', 'رد العربون ← التاريخ'),
   F('document', 'today', 'تاريخ اليوم', 'date', 'تاريخ إنشاء المستند'),
 ];
 export const FIELD_KEYS = new Set(FIELDS.map((f) => f.key));
@@ -154,7 +162,7 @@ const METHOD_AR: Record<string, string> = { cash: 'نقداً', bank_transfer: '
  * The raw values of one unit (null = not recorded). `row` is the unit joined with its project, developer, salesperson
  * and the reservation payment's method (see loadUnitRow in project-forms.ts); `today` is the local date.
  */
-export function rawValues(row: any, today: string, logo: string | null): Record<string, string | number | null> {
+export function rawValues(row: any, today: string, logo: string | null, officeLogo: string | null = null): Record<string, string | number | null> {
   const price = num(row.unit_price) ?? 0;
   const deposit = num(row.deposit_amount) ?? 0;
   const area = num(row.area_m2);
@@ -166,9 +174,13 @@ export function rawValues(row: any, today: string, logo: string | null): Record<
   const ev = num(row.planned_every_months) ?? (row.payment_type === 'installments' ? num(row.every_months) : null);
   const maintenance = num(row.maintenance_deposit);
   const dev = txt(row.developer_name);
+  // the money given back: what was paid out as «رد عربون حجز» for this unit; before that is paid, the deposit itself
+  const refunded = num(row.refunded) ?? 0;
+  const refund = refunded > 0 ? refunded : deposit > 0 ? deposit : null;
   return {
     company_name: dev ?? DEFAULT_COMPANY,
     developer_logo: logo,
+    office_logo: officeLogo,
     project_name: txt(row.project_name),
     project_owner_name: txt(row.owner_name),
     unit_no: txt(row.unit_no),
@@ -209,6 +221,11 @@ export function rawValues(row: any, today: string, logo: string | null): Record<
     contract_down_payment_words: contractDown && contractDown > 0 ? contractDown : null,
     first_due_date: iso(row.first_due_date),
     contracted_at: row.contracted_at ? iso(row.contracted_local ?? row.contracted_at) : null,
+    cancelled_on: iso(row.cancelled_local),
+    refund_amount: refund,
+    refund_amount_words: refund,
+    refund_method: row.refund_method === 'cash' ? 'نقداً' : row.refund_method === 'bank' ? 'بتحويل بنكي' : row.refund_method === 'mixed' ? 'نقداً وبتحويل بنكي' : null,
+    refund_paid_on: iso(row.refund_local),
     today,
   };
 }

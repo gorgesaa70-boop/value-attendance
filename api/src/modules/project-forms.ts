@@ -30,9 +30,12 @@ import { buildPrintHtml } from '../lib/project-form-print.ts';
  * exclusive.view_client.
  */
 
-type Kind = 'booking' | 'contract';
-const KINDS = ['booking', 'contract'] as const;
-const KIND_AR: Record<Kind, string> = { booking: 'استمارة حجز', contract: 'استمارة تعاقد' };
+type Kind = 'booking' | 'contract' | 'cancellation';
+const KINDS = ['booking', 'contract', 'cancellation'] as const;
+const KIND_AR: Record<Kind, string> = { booking: 'استمارة حجز', contract: 'استمارة تعاقد', cancellation: 'استمارة إلغاء حجز' };
+/** «استمارة إلغاء حجز» (114): the client signs it when the money is given back — so once the cancellation is approved and
+ *  the refund is paid (its amount and نقدي / بنك come from that payment; nothing is written in by hand) */
+const cancellationReady = (u: any) => u.status === 'cancelled' && Number(u.refunded) > 0;
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v == null ? null : String(v));
 
 // ------------------------------------------------------------------ permissions
@@ -40,7 +43,7 @@ const tplView = (a: Actor) => has(a, 'forms.templates.view') || has(a, 'forms.te
 const tplEdit = (a: Actor) => has(a, 'forms.templates.edit');
 const tplVersions = (a: Actor) => has(a, 'forms.templates.versions');
 const tplArchive = (a: Actor) => has(a, 'forms.templates.archive');
-const docGenerate = (a: Actor, k: Kind) => has(a, k === 'booking' ? 'forms.documents.generate_booking' : 'forms.documents.generate_contract');
+const docGenerate = (a: Actor, k: Kind) => has(a, k === 'contract' ? 'forms.documents.generate_contract' : 'forms.documents.generate_booking');
 const docEdit = (a: Actor) => has(a, 'forms.documents.edit');
 const docExport = (a: Actor) => has(a, 'forms.documents.export');
 const docAny = (a: Actor) => docEdit(a) || docExport(a) || docGenerate(a, 'booking') || docGenerate(a, 'contract');
@@ -67,6 +70,17 @@ const notInstalled = () => new AppError('service_unavailable', 'استمارات
 export const resetProjectFormsInstalled = () => { installed = false; installedAt = 0; };
 
 // ------------------------------------------------------------------ provisioning
+let kindsCache: { at: number; kinds: Kind[] } | null = null;
+/** the kinds this database accepts: «إلغاء حجز» only once 114 widened the check (an older database keeps the two) */
+async function kindsHere(q: Q): Promise<Kind[]> {
+  if (kindsCache && Date.now() - kindsCache.at < 60_000) return kindsCache.kinds;
+  const r = await one(q, `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'project_form_templates_kind'`);
+  const kinds = KINDS.filter((k) => k !== 'cancellation' || String(r?.def ?? '').includes('cancellation'));
+  kindsCache = { at: Date.now(), kinds };
+  return kinds;
+}
+/** for the tests: forget the cached kinds */
+export const resetProjectFormKinds = () => { kindsCache = null; };
 /**
  * The project's two default templates, created once (each with its version 1, current). Safe to call any number of
  * times and from two requests at once: the second insert finds the default already there and does nothing.
@@ -76,7 +90,7 @@ export async function ensureDefaults(q: Q, projectId: string, actorId: string | 
   // the project must exist (the template keeps its id as a historical reference, not a foreign key — 107)
   const p = await one(q, `SELECT name FROM commission_projects WHERE id = $1`, [projectId]);
   if (!p) return 0;
-  for (const kind of KINDS) {
+  for (const kind of await kindsHere(q)) {
     const d = DEFAULTS[kind];
     const t = await one(q, `
       INSERT INTO project_form_templates (project_id, project_name, kind, name, is_default, draft_html, draft_page, created_by, updated_by)
@@ -132,7 +146,11 @@ async function loadUnitRow(q: Q, unitId: string) {
   if (!isUuid(unitId)) throw notFound();
   const u = await one(q, `
     SELECT u.*, p.name AS project_name, p.owner_name, p.kind AS project_kind, p.developer_id, d.name AS developer_name, s.full_name AS sales_name,
-           (SELECT x.payment_method FROM ex_payments x WHERE x.unit_id = u.id AND x.kind = 'reservation' ORDER BY x.created_at LIMIT 1) AS deposit_method
+           (SELECT x.payment_method FROM ex_payments x WHERE x.unit_id = u.id AND x.kind = 'reservation' ORDER BY x.created_at LIMIT 1) AS deposit_method,
+           COALESCE((SELECT sum(x.amount_egp) FROM cash_expenses x WHERE x.ex_unit_id = u.id AND x.ex_kind = 'refund' AND x.status = 'posted'), 0) AS refunded,
+           (SELECT CASE WHEN count(DISTINCT x.payment_method) = 1 THEN min(x.payment_method) ELSE 'mixed' END
+              FROM cash_expenses x WHERE x.ex_unit_id = u.id AND x.ex_kind = 'refund' AND x.status = 'posted') AS refund_method,
+           (SELECT max(x.occurred_at) FROM cash_expenses x WHERE x.ex_unit_id = u.id AND x.ex_kind = 'refund' AND x.status = 'posted') AS refund_at
     FROM ex_units u JOIN commission_projects p ON p.id = u.project_id
     LEFT JOIN developers d ON d.id = p.developer_id LEFT JOIN employees s ON s.id = u.sales_id
     WHERE u.id = $1`, [unitId]);
@@ -152,11 +170,25 @@ async function developerLogo(q: Q, developerId: string | null): Promise<string |
   }
 }
 
+/** the company's own logo (إعدادات الشركة) for «استمارة إلغاء حجز»; none when it cannot be read */
+async function officeLogo(q: Q): Promise<string | null> {
+  try {
+    const x = await one(q, `SELECT * FROM company_assets WHERE key = 'logo'`);
+    if (!x) return null;
+    const b64 = x.data_file_id ? (await readFileBytes(q, null, x.data_file_id)).toString('base64') : String(x.data);
+    return `data:${x.mime};base64,${b64}`;
+  } catch {
+    return null;
+  }
+}
+
 /** The unit's values as of now, the fields this person may not see, and the formatted day. */
 async function unitValues(q: Q, a: Actor, u: any, now: Date) {
   const row = { ...u, reserved_on: local(new Date(u.created_at)).date,
-    contracted_local: u.contracted_at ? local(new Date(u.contracted_at)).date : null };
-  const values = rawValues(row, local(now).date, await developerLogo(q, u.developer_id));
+    contracted_local: u.contracted_at ? local(new Date(u.contracted_at)).date : null,
+    cancelled_local: u.cancelled_at ? local(new Date(u.cancelled_at)).date : null,
+    refund_local: u.refund_at ? local(new Date(u.refund_at)).date : null };
+  const values = rawValues(row, local(now).date, await developerLogo(q, u.developer_id), await officeLogo(q));
   const withheld = canClient(a) ? new Set<string>() : CLIENT_FIELDS;
   return { values, withheld };
 }
@@ -224,9 +256,10 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
              (SELECT count(*)::int FROM project_form_templates t WHERE t.project_id = p.id AND t.is_default) AS defaults
       FROM commission_projects p LEFT JOIN developers d ON d.id = p.developer_id
       ORDER BY (p.status = 'active') DESC, p.name`);
+    const nKinds = (await kindsHere(db)).length;
     return ok({
       projects: rows.rows.map((p) => ({ id: p.id, name: p.name, kind: p.kind, status: p.status, developerName: p.developer_name,
-        activeTemplates: p.active_templates, archivedTemplates: p.archived_templates, initialized: p.defaults >= 2 })),
+        activeTemplates: p.active_templates, archivedTemplates: p.archived_templates, initialized: p.defaults >= nKinds })),
       can: { edit: tplEdit(a), versions: tplVersions(a), archive: tplArchive(a) },
     });
   });
@@ -237,7 +270,8 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     if (!tplEdit(a)) throw forbidden();
     await requireInstalled(db);
     const ids = (await db.query(`SELECT p.id FROM commission_projects p
-      WHERE (SELECT count(*) FROM project_form_templates t WHERE t.project_id = p.id AND t.is_default) < 2 ORDER BY p.created_at`)).rows.map((x) => x.id);
+      WHERE (SELECT count(*) FROM project_form_templates t WHERE t.project_id = p.id AND t.is_default) < $1 ORDER BY p.created_at`,
+      [(await kindsHere(db)).length])).rows.map((x) => x.id);
     let created = 0;
     for (const id of ids) created += await db.tx((q) => ensureDefaults(q, id, a.id));
     return ok({ projects: ids.length, created });
@@ -523,6 +557,7 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
       can: {
         generateBooking: docGenerate(a, 'booking') && status !== 'cancelled',
         generateContract: docGenerate(a, 'contract') && CONTRACT_OK.includes(status),
+        generateCancellation: docGenerate(a, 'cancellation') && cancellationReady(u) && (await kindsHere(db)).includes('cancellation'),
         edit: docEdit(a), export: docExport(a), viewClient: canClient(a),
       },
     });
@@ -544,7 +579,9 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     const out = await db.tx(async (q) => {
       const u = await loadUnitRow(q, req.params.id);
       if (!seesUnit(a, u)) throw notFound();
-      if (u.status === 'cancelled') throw conflict('الوحدة دي حجزها اتلغى');
+      if (u.status === 'cancelled' && kind !== 'cancellation') throw conflict('الوحدة دي حجزها اتلغى');
+      if (kind === 'cancellation' && !cancellationReady(u)) throw conflict('استمارة إلغاء الحجز بعد موافقة الإلغاء ورد العربون للعميل');
+      if (kind === 'cancellation' && !(await kindsHere(q)).includes('cancellation')) throw notInstalled();
       if (kind === 'contract' && !CONTRACT_OK.includes(u.status)) throw conflict('استمارة التعاقد بعد ما العربون يتأكد (الوحدة محجوزة)');
       await q.query(`SELECT id FROM ex_units WHERE id = $1 FOR UPDATE`, [u.id]); // one generation at a time per unit
       await ensureDefaults(q, u.project_id, a.id);

@@ -18,21 +18,21 @@ after(async () => { await h.close(); });
 const tplCount = async (projectId: string) =>
   Number((await h.db.query(`SELECT count(*) FROM project_form_templates WHERE project_id = $1`, [projectId])).rows[0].count);
 
-test('a new project gets its two default templates (booking + contract), each with a current version 1 — once', async () => {
+test('a new project gets its three default templates (booking + contract + cancellation, 114), each with a current version 1 — once', async () => {
   const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'برج الاستمارات', ownerName: 'أ. سامي', ownerPhone: '0100' });
   assert.equal(pr.status, 201, JSON.stringify(pr.body));
   pid = pr.body.project.id;
-  assert.equal(await tplCount(pid), 2, 'created with the project');
+  assert.equal(await tplCount(pid), 3, 'created with the project');
   const t = await h.call(c.t.owner, 'GET', `/project-forms/projects/${pid}/templates`);
   assert.equal(t.status, 200, JSON.stringify(t.body));
   assert.deepEqual(t.body.templates.map((x: any) => [x.kind, x.name, x.isDefault, x.currentVersionNo, x.unpublishedChanges]),
-    [['booking', 'استمارة حجز', true, 1, false], ['contract', 'استمارة تعاقد', true, 1, false]]);
-  bookingTpl = t.body.templates[0].id; contractTpl = t.body.templates[1].id;
+    [['booking', 'استمارة حجز', true, 1, false], ['cancellation', 'استمارة إلغاء حجز', true, 1, false], ['contract', 'استمارة تعاقد', true, 1, false]]);
+  bookingTpl = t.body.templates.find((x: any) => x.kind === 'booking').id; contractTpl = t.body.templates.find((x: any) => x.kind === 'contract').id;
   // concurrent first uses never make a second default
   await Promise.all(Array.from({ length: 6 }, () => h.call(c.t.owner, 'GET', `/project-forms/projects/${pid}/templates`)));
-  assert.equal(await tplCount(pid), 2, 'no duplicates');
+  assert.equal(await tplCount(pid), 3, 'no duplicates');
   const created = await h.db.query(`SELECT count(*)::int AS n FROM audit_log WHERE action = 'project_forms.template.created' AND after->>'projectId' = $1`, [pid]);
-  assert.equal(created.rows[0].n, 2);
+  assert.equal(created.rows[0].n, 3);
 });
 
 test('existing projects: safe initialization, idempotent, and nothing else touched', async () => {
@@ -43,12 +43,12 @@ test('existing projects: safe initialization, idempotent, and nothing else touch
   assert.equal(list.body.projects.find((p: any) => p.id === old.id).initialized, false);
   const init = await h.call(c.t.owner, 'POST', '/project-forms/initialize', {});
   assert.equal(init.status, 200, JSON.stringify(init.body));
-  assert.ok(init.body.created >= 2);
-  assert.equal(await tplCount(old.id), 2);
+  assert.ok(init.body.created >= 3);
+  assert.equal(await tplCount(old.id), 3);
   const again = await h.call(c.t.owner, 'POST', '/project-forms/initialize', {});
   assert.deepEqual([again.body.projects, again.body.created], [0, 0], 'a second run creates nothing');
-  assert.equal(await tplCount(old.id), 2);
-  assert.equal(await tplCount(pid), 2);
+  assert.equal(await tplCount(old.id), 3);
+  assert.equal(await tplCount(pid), 3);
 });
 
 test('permissions: who may view, edit, version and archive templates', async () => {

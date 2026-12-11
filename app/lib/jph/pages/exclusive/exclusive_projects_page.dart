@@ -36,7 +36,7 @@ part '../projects/projects_hub.dart';
 
 /// المشاريع الحصري — the office holds every payment for the project's owner and earns its commission in stages.
 ///  - السيلز: حجز وحدة، طلب تعاقد، طلب إلغاء.
-///  - المحاسب: تسجيل العربون / المقدم / الأقساط (نقدي أو بنك)، رد العربون.
+///  - المحاسب: تسجيل العربون / المقدم / الأقساط (نقدي أو بنك)؛ رد العربون (المسؤول الإداري / المدير العام / المالك، نقدي أو بنك).
 ///  - المالك / المدير العام: موافقة التعاقد والإلغاء، تحويل العمولة من الأمانة، إذن صرف للمالك.
 class ExclusiveProjectsPage extends StatelessWidget {
   const ExclusiveProjectsPage({super.key});
@@ -1868,10 +1868,27 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
     final money = _m(_u['money']);
     final left = _n(money['collected']) - _n(money['refunded']);
     final a = TextEditingController(text: '$left');
+    // 2026-12-10 (owner): نقدي أو بنك — نقدي يتخصم من خزنة اللي بيصرف (المسؤول الإداري: خزنة المحاسب؛ المالك / المدير العام:
+    // خزنة المكتب)، واستمارة إلغاء الحجز بتاخد المبلغ والطريقة من هنا (مفيش كتابة يدوي)
+    String method = 'cash';
+    final box = hrBox ? 'خزنة المحاسب' : 'خزنة المكتب';
     final ok = await _form(context, isDark, 'رد العربون للعميل', (set) => [
           JphUi.input(isDark: isDark, label: 'المبلغ', controller: a, number: true, suffix: 'جنيه', icon: Icons.undo_rounded),
+          const SizedBox(height: 10),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'cash', icon: Icon(Icons.payments_rounded), label: Text('نقدي')),
+              ButtonSegment(value: 'bank_transfer', icon: Icon(Icons.account_balance_rounded), label: Text('بنك')),
+            ],
+            selected: {method},
+            onSelectionChanged: (v) => set(() => method = v.first),
+          ),
+          const SizedBox(height: 6),
+          Text(method == 'cash' ? 'هيتخصم نقدي من $box' : 'هيتسجل تحويل بنكي على $box',
+              style: TextStyle(color: JphUi.sub(isDark), fontSize: 12)),
         ], () async {
-      final r = await _post('/exclusive/units/${widget.unitId}/refund', {'amount': num.tryParse(a.text.replaceAll(',', ''))}, 'اتسجل رد العربون ✅');
+      final r = await _post('/exclusive/units/${widget.unitId}/refund',
+          {'amount': num.tryParse(a.text.replaceAll(',', '')), 'paymentMethod': method}, 'اتسجل رد العربون ✅');
       if (mounted) JphUi.toast(context, r);
       return r['success'] == true;
     }, saveLabel: 'تسجيل');
@@ -2004,8 +2021,9 @@ class _ExclusiveUnitPageState extends State<ExclusiveUnitPage> {
             style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
           ),
         ),
-      // استمارات مشاريع: the unit's booking / contract forms made from its project's templates (nothing about the unit changes)
-      if (st != 'cancelled' && UnitDocumentsPage.canOpen)
+      // استمارات مشاريع: the unit's booking / contract / cancellation forms made from its project's templates (nothing about the
+      // unit changes) — a cancelled unit too, for its «استمارة إلغاء حجز»
+      if (UnitDocumentsPage.canOpen)
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: OutlinedButton.icon(

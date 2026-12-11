@@ -16,7 +16,7 @@ import 'pf_api.dart';
 import 'pf_editor_page.dart';
 import 'pf_preview.dart';
 
-/// «قوالب الاستمارات ← استمارات مشاريع»: every project with its two forms (استمارة حجز / استمارة تعاقد) and any copies
+/// «قوالب الاستمارات ← استمارات مشاريع»: every project with its three forms (استمارة حجز / استمارة تعاقد / استمارة إلغاء حجز, 114) and any copies
 /// of them. The look of «استمارة تعارف» (forms_ui.dart) and the app's search bar (AppSearchField).
 class ProjectFormsPage extends StatefulWidget {
   const ProjectFormsPage({super.key});
@@ -101,7 +101,7 @@ class _ProjectFormsPageState extends State<ProjectFormsPage> {
                         FormsCard(
                           isDark: isDark, icon: Icons.auto_fix_high_rounded, color: Ar.accent,
                           title: '$missing مشروع لسه قوالبهم متجهزتش',
-                          subtitle: 'بيتعمل لكل مشروع استمارة حجز واستمارة تعاقد افتراضية — مرة واحدة، ومن غير ما يتغير أي حاجة تانية',
+                          subtitle: 'بيتعمل لكل مشروع استمارة حجز واستمارة تعاقد واستمارة إلغاء حجز افتراضية — مرة واحدة، ومن غير ما يتغير أي حاجة تانية',
                           trailing: FilledButton(onPressed: _initialize, child: const Text('تجهيز')),
                         ),
                       if (list.isEmpty) formsNote(isDark, _projects.isEmpty ? 'لسه مفيش مشاريع' : 'مفيش مشروع بالاسم ده'),
@@ -326,8 +326,8 @@ class _ProjectTemplatesPageState extends State<ProjectTemplatesPage> {
           for (final t in xs)
             FormsCard(
               isDark: isDark,
-              icon: kind == 'booking' ? Icons.bookmark_added_rounded : Icons.handshake_rounded,
-              color: t['status'] == 'archived' ? Colors.grey : kind == 'booking' ? JphUi.primary(isDark) : Ar.accent,
+              icon: kind == 'booking' ? Icons.bookmark_added_rounded : kind == 'cancellation' ? Icons.assignment_return_rounded : Icons.handshake_rounded,
+              color: t['status'] == 'archived' ? Colors.grey : kind == 'booking' ? JphUi.primary(isDark) : kind == 'cancellation' ? Colors.red.shade400 : Ar.accent,
               title: '${t['name']}',
               subtitle: [
                 if (t['isDefault'] == true) 'الافتراضي',
@@ -351,6 +351,7 @@ class _ProjectTemplatesPageState extends State<ProjectTemplatesPage> {
           else ...[
             section('booking', 'استمارة حجز'),
             section('contract', 'استمارة تعاقد'),
+            section('cancellation', 'استمارة إلغاء حجز'),
           ],
         ]),
       );

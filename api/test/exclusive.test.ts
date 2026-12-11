@@ -194,10 +194,10 @@ test('a direct cash contract (تعاقد جديد): the whole price in, 5% at on
   const vp = (await h.call(c.t.hr, 'GET', '/exclusive/payments')).body.payments.find((x: any) => x.unitId === v.id);
   assert.equal((await h.call(c.t.hr, 'POST', `/exclusive/payments/${vp.id}/receive`, {})).status, 200);
   assert.equal((await h.call(c.t.e2, 'POST', `/exclusive/units/${v.id}/cancel`, { reason: 'العميل اعتذر' })).status, 200);
-  assert.equal((await h.call(c.t.hr, 'POST', `/exclusive/units/${v.id}/refund`, { amount: 30_000 })).status, 409, 'not before the cancel is approved');
+  assert.equal((await h.call(c.t.hr, 'POST', `/exclusive/units/${v.id}/refund`, { amount: 30_000, paymentMethod: 'cash' })).status, 409, 'not before the cancel is approved');
   assert.equal((await h.call(c.t.owner, 'POST', `/exclusive/units/${v.id}/cancel/decision`, { decision: 'approve' })).status, 200);
-  assert.equal((await h.call(c.t.hr, 'POST', `/exclusive/units/${v.id}/refund`, { amount: 30_001 })).status, 400);
-  assert.equal((await h.call(c.t.hr, 'POST', `/exclusive/units/${v.id}/refund`, { amount: 30_000 })).status, 201);
+  assert.equal((await h.call(c.t.hr, 'POST', `/exclusive/units/${v.id}/refund`, { amount: 30_001, paymentMethod: 'cash' })).status, 400);
+  assert.equal((await h.call(c.t.hr, 'POST', `/exclusive/units/${v.id}/refund`, { amount: 30_000, paymentMethod: 'cash' })).status, 201);
   s = (await h.call(c.t.owner, 'GET', `/exclusive/projects/${pid}`)).body.project.stats;
   assert.equal(s.units.cancelled, 1);
   assert.equal(s.refunded, 30_000);

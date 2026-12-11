@@ -179,7 +179,8 @@ function shapeUnit(u: any, a: Actor) {
       decideCancel: canManage(a) && u.status === 'cancel_pending',
       // السيلز (or the management) edits the reservation / the contract's client details
       edit: (ownUnit(a, u) || canManage(a)) && ['reserving', 'reserved', 'contracted'].includes(u.status),
-      refund: hrDesk(a) && u.status === 'cancelled' && n(u.collected) - n(u.refunded) > 0,
+      // 2026-12-10 (owner): المسؤول الإداري / المحاسب (their cashbox) or المالك / المدير العام (the office's) pay it back
+      refund: (hrDesk(a) || canOffice(a)) && u.status === 'cancelled' && n(u.collected) - n(u.refunded) > 0,
       // 2026-12-10 (owner): a reservation still waiting for its deposit (nothing collected) is deleted without an approval
       delete: (ownUnit(a, u) || canManage(a)) && u.status === 'reserving' && n(u.collected) <= 0,
     },
@@ -1276,10 +1277,14 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
   /** رد العربون: the accountant gives a cancelled reservation's money back (from his cashbox). */
   r.post('/exclusive/units/:id/refund', async (req) => {
     const a = await authenticate(db, req);
-    if (!hrDesk(a)) throw forbidden('رد العربون من المحاسب بس');
+    // 2026-12-10 (owner): paid by المسؤول الإداري (or the accountant) out of their cashbox, or by المالك / المدير العام out of
+    // the office's — نقدي or بنك, chosen by who pays (the cancellation form shows it; nothing is written in by hand)
+    if (!hrDesk(a) && !canOffice(a)) throw forbidden('رد العربون من المسؤول الإداري أو المدير العام أو المالك');
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const amount = num(b, 'amount', { min: 0.01, max: 10_000_000_000 })!;
+    const method = oneOf(b, 'paymentMethod', ['cash', 'bank_transfer'] as const)! === 'cash' ? 'cash' : 'bank';
+    const box = hrDesk(a) ? 'hr' : 'office';
     const x = await db.tx(async (q) => {
       const u0 = await one(q, `SELECT id FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u0) throw notFound();
@@ -1287,10 +1292,10 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       if (u.status !== 'cancelled') throw conflict('رد العربون بيكون بعد موافقة الإلغاء');
       const left = r2(n(u.collected) - n(u.refunded));
       if (amount > left + 0.001) throw invalid(`الباقي للرد ${fmt(left)}`, { field: 'amount', max: left });
-      const e = await one(q, `INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, occurred_at, recorded_by, status, approved_by, approved_at, ex_unit_id, ex_project_id, ex_kind)
-          VALUES ('hr',$1,'رد عربون حجز',$2,$3,$4,$8,$5,'posted',$5,$8,$6,$7,'refund') RETURNING id, ref_no`,
-        [amount, `${u.project_name} — وحدة ${u.unit_no}`, u.client_name, (str(b, 'notes', { optional: true, max: 500 }) ?? '').trim(), a.id, u.id, u.project_id, clock()]);
-      await audit(q, a.id, 'exclusive.refund', 'cash_expense', e.id, undefined, { unitId: u.id, amount });
+      const e = await one(q, `INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, occurred_at, recorded_by, status, approved_by, approved_at, ex_unit_id, ex_project_id, ex_kind, payment_method)
+          VALUES ($9,$1,'رد عربون حجز',$2,$3,$4,$8,$5,'posted',$5,$8,$6,$7,'refund',$10) RETURNING id, ref_no`,
+        [amount, `${u.project_name} — وحدة ${u.unit_no}`, u.client_name, (str(b, 'notes', { optional: true, max: 500 }) ?? '').trim(), a.id, u.id, u.project_id, clock(), box, method]);
+      await audit(q, a.id, 'exclusive.refund', 'cash_expense', e.id, undefined, { unitId: u.id, amount, cashbox: box, paymentMethod: method });
       return e;
     });
     return ok({ expense: { id: x.id, refNo: Number(x.ref_no) } }, 201);

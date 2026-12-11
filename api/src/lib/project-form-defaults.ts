@@ -6,6 +6,10 @@
  * form shows only when a value exists (the maintenance deposit sentence, an amount's words) carry data-if, so they are
  * left out the same way.
  *
+ * Cancellation (114, owner 2026-12-10): «إيصال استلام مبلغ نقدي وإقرار بإلغاء حجز ومخالصة نهائية» — the wording and layout of the
+ * receipt the owner sent (Value Square), with the client's / unit's / amounts written in replaced by merge fields; the
+ * company's own name and registration numbers are written as on that receipt (editable in the template).
+ *
  * Contract: no approved contract wording exists anywhere in the system, so NONE is invented here: the default holds
  * the structure (parties, unit, price and payment, signatures) filled from the records, and one clearly marked box where
  * the legally approved clauses are to be pasted by the people who own them.
@@ -111,7 +115,64 @@ export const CONTRACT_HTML = [
 export const CONTRACT_PAGE: PageSettings = { ...DEFAULT_PAGE, margins: { top: 15, right: 20, bottom: 18, left: 20 },
   pageNumbers: { enabled: true, position: 'center', format: 'n/N' } };
 
+// ------------------------------------------------------------------ «استمارة إلغاء حجز» (114)
+const NAVY = '#13294b';
+const LBL = 'border:1px solid #c9d3df;padding:5px 10px;background-color:#eef3f8;font-weight:bold;width:22%;white-space:nowrap';
+const VAL = 'border:1px solid #c9d3df;padding:5px 10px';
+const cell = (t: string, extra = '') => `<td style="${VAL};${extra}">${t}</td>`;
+const lbl = (t: string) => `<td style="${LBL}">${t}</td>`;
+const box = (rows: string[]) => `<table style="width:100%;border-collapse:collapse;margin-top:4px"><tbody>${rows.map((r) => `<tr>${r}</tr>`).join('')}</tbody></table>`;
+const sec = (t: string) => `<p style="margin:10px 0 2px 0;font-weight:bold;font-size:12pt;border-bottom:1px solid #c9d3df;padding-bottom:3px">${t}</p>`;
+const COMPANY = 'فاليو اسكوير';
+const line = '<span style="letter-spacing:1px">______________________</span>';
+const dashed = (t: string) => `<div style="border:1px dashed #9aa7b6;height:38px;margin-top:8px;text-align:center;color:#9aa7b6;padding-top:10px">${t}</div>`;
+
+export const CANCELLATION_HTML = [
+  `<table class="va-noborder" style="width:100%;border-collapse:collapse;border-bottom:3px solid ${NAVY}"><tbody><tr>`,
+  `<td style="width:38%;text-align:right;vertical-align:middle;border:none;padding-bottom:6px"><span style="font-size:16pt;font-weight:bold;color:${NAVY}">شركة ${COMPANY}</span><br><span style="font-size:9.5pt;color:#555">س.ت: 26121 &nbsp;|&nbsp; ب.ض: 593-902-772</span></td>`,
+  `<td style="width:24%;text-align:center;vertical-align:middle;border:none"><img data-field="office_logo" class="va-field-img" alt="لوجو الشركة" style="max-width:170px;max-height:60px" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="></td>`,
+  `<td style="width:38%;text-align:left;vertical-align:middle;border:none;font-size:10pt"><b>التاريخ:</b> ${f('refund_paid_on', 'تاريخ صرف المبلغ')} م<br><b>المرجع:</b> استمارة حجز رقم ${f('unit_no', 'رقم الوحدة')}</td>`,
+  `</tr></tbody></table>`,
+  `<div style="margin:12px 0 4px 0;border:1px solid #c9d3df;border-right:6px solid ${NAVY};border-left:6px solid ${NAVY};background-color:#f5f7fa;padding:10px;text-align:center;font-size:15pt;font-weight:bold;color:${NAVY}">إيصال استلام مبلغ نقدي وإقرار بإلغاء حجز ومخالصة نهائية</div>`,
+  sec('أولاً: بيانات العميل (المُقر والمستلم)'),
+  box([
+    `${lbl('الاسم بالكامل')}<td colspan="3" style="${VAL};font-weight:bold">${f('client_name', 'اسم العميل')}</td>`,
+    `${lbl('الرقم القومي')}${cell(f('client_national_id', 'الرقم القومي'))}${lbl('رقم الهاتف')}${cell(f('client_phone', 'تليفون العميل'))}`,
+    `${lbl('العنوان')}<td colspan="3" style="${VAL}">${f('client_address', 'عنوان العميل')}</td>`,
+  ]),
+  sec('ثانياً: بيانات الوحدة محل الإلغاء'),
+  box([
+    `${lbl('نوع الوحدة')}${cell(f('unit_type', 'نوع الوحدة'))}${lbl('رقم الوحدة')}${cell(f('unit_no', 'رقم الوحدة'), 'font-weight:bold')}`,
+    `${lbl('مساحة الوحدة')}${cell(`${f('area_m2', 'المساحة')} م²`)}${lbl('إجمالي ثمن الوحدة')}${cell(`${f('unit_price', 'سعر الوحدة')} جنيه مصري`)}`,
+    `${lbl('تاريخ استمارة الحجز')}${cell(f('reserved_on', 'تاريخ الحجز'))}${lbl('مبلغ جدية الحجز')}${cell(`${f('deposit_amount', 'مبلغ الحجز')} جنيه مصري`, 'font-weight:bold')}`,
+  ]),
+  sec('ثالثاً: نص الإقرار والاستلام'),
+  p(`أقر أنا الموقع أدناه / <b>${f('client_name', 'اسم العميل')}</b>، بكامل أهليتي القانونية والمعتبرة شرعاً وقانوناً، بأنني قد استلمت اليوم من السادة / <b>شركة ${COMPANY}</b> مبلغاً وقدره <b>${f('refund_amount', 'المبلغ المسترد')} جنيه مصري</b> (فقط ${f('refund_amount_words', 'المبلغ المسترد تفقيط')} جنيه مصري لا غير) <b>${f('refund_method', 'طريقة صرف المبلغ')}</b>، وذلك قيمة <b>استرداد كامل مبلغ جدية الحجز</b> المدفوع مني بموجب استمارة الحجز المؤرخة في <b>${f('reserved_on', 'تاريخ الحجز')}</b> والخاصة بالوحدة رقم (<b>${f('unit_no', 'رقم الوحدة')}</b>).`, 'text-align:justify;line-height:1.8'),
+  sec('رابعاً: بنود الإلغاء والمخالصة النهائية'),
+  `<ol style="margin:6px 0 0 0;padding-right:22px">`,
+  `<li>أقر برغبتي التامة والنهائية في <b>إلغاء حجز</b> الوحدة الموضحة بياناتها أعلاه بناءً على طلبي ورضاي التام ودون أدنى إكراه.</li>`,
+  `<li>يُعد هذا الإيصال بمثابة <b>مخالصة نهائية وشاملة</b> تبرئ ذمة <b>شركة ${COMPANY}</b> من أي التزامات مالية أو قانونية أو تعاقدية تتعلق باستمارة الحجز المشار إليها أو بالوحدة المذكورة، وليس لي الحق في المطالبة بأي مبالغ أو تعويضات أخرى حالياً أو مستقبلاً.</li>`,
+  `<li>أقر بتسليم أصل استمارة الحجز الخاصة بي إلى إدارة الشركة لإلغائها والتأشير عليها بما يفيد الإلغاء.</li>`,
+  `</ol>`,
+  p(`<b>وهذا إقرار مني بالاستلام وإلغاء الحجز والمخالصة النهائية،،،</b>`, 'text-align:center;margin-top:10px'),
+  `<table style="width:100%;border-collapse:collapse;margin-top:12px"><tbody>`,
+  `<tr><td style="width:50%;background-color:${NAVY};color:#ffffff;font-weight:bold;text-align:center;padding:7px;border:1px solid ${NAVY}">بيانات وتوقيع المستلم (العميل)</td>`,
+  `<td style="width:50%;background-color:${NAVY};color:#ffffff;font-weight:bold;text-align:center;padding:7px;border:1px solid ${NAVY}">اعتماد إدارة الشركة</td></tr>`,
+  `<tr><td class="va-signature" style="border:1px solid #c9d3df;padding:10px;vertical-align:top">`,
+  `<p style="margin:0 0 6px 0"><b>الاسم:</b> ${f('client_name', 'اسم العميل')}</p><p style="margin:0 0 6px 0"><b>الرقم القومي:</b> ${f('client_national_id', 'الرقم القومي')}</p>`,
+  `<p style="margin:0"><b>التوقيع:</b> ${line}</p>${dashed('بصمة الإبهام (اختياري)')}</td>`,
+  `<td class="va-signature" style="border:1px solid #c9d3df;padding:10px;vertical-align:top">`,
+  `<p style="margin:0 0 6px 0"><b>الإدارة المالية:</b> ${line}</p><p style="margin:0 0 6px 0"><b>مدير المبيعات:</b> ${line}</p>`,
+  `<p style="margin:0"><b>التاريخ:</b> ${f('refund_paid_on', 'تاريخ صرف المبلغ')} م</p>${dashed('ختم الشركة الرسمي')}</td></tr>`,
+  `</tbody></table>`,
+].join('');
+
+export const CANCELLATION_PAGE: PageSettings = { ...DEFAULT_PAGE, margins: { top: 12, right: 16, bottom: 14, left: 16 }, fontSize: 10.5, lineHeight: 1.55,
+  footer: `<p style="font-size:8.5pt;color:#777;border-top:1px solid #c9d3df;padding-top:3px">شركة ${COMPANY} — إيصال استلام وإلغاء حجز</p>`,
+  pageNumbers: { enabled: true, position: 'left', format: 'n/N' } };
+
 export const DEFAULTS = {
   booking: { name: 'استمارة حجز', html: BOOKING_HTML, page: BOOKING_PAGE },
   contract: { name: 'استمارة تعاقد', html: CONTRACT_HTML, page: CONTRACT_PAGE },
+  cancellation: { name: 'استمارة إلغاء حجز', html: CANCELLATION_HTML, page: CANCELLATION_PAGE },
 } as const;

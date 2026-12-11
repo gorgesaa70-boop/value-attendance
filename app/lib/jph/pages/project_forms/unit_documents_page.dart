@@ -13,7 +13,7 @@ import 'pf_api.dart';
 import 'pf_editor_page.dart';
 import 'pf_preview.dart';
 
-/// A unit's «استمارة حجز» and «استمارة تعاقد» made from the project's templates: generate, open / edit, preview,
+/// A unit's «استمارة حجز», «استمارة تعاقد» and «استمارة إلغاء حجز» (114) made from the project's templates: generate, open / edit, preview,
 /// print / PDF, and the earlier ones (kept, never deleted). Making or finalizing a form changes nothing about the
 /// reservation, the contract, its approvals, payments or status.
 class UnitDocumentsPage extends StatefulWidget {
@@ -147,7 +147,8 @@ class _UnitDocumentsPageState extends State<UnitDocumentsPage> {
               label: Text('إنشاء $title'),
             ),
             if (!canGenerate)
-              Text(kind == 'contract' ? 'استمارة التعاقد بعد تأكيد العربون ولمن معاه صلاحيتها' : 'محتاجة صلاحية إنشاء الاستمارة',
+              Text(kind == 'contract' ? 'استمارة التعاقد بعد تأكيد العربون ولمن معاه صلاحيتها'
+                  : kind == 'cancellation' ? 'استمارة إلغاء الحجز بعد موافقة الإلغاء ورد العربون للعميل' : 'محتاجة صلاحية إنشاء الاستمارة',
                   style: TextStyle(color: JphUi.sub(isDark), fontSize: 12)),
           ] else ...[
             Text('${_status('${live['status']}')} · من «${live['templateName']}» إصدار ${live['versionNo']} · ${live['createdByName'] ?? ''} ${_day(live['createdAt'])}',
@@ -207,6 +208,7 @@ class _UnitDocumentsPageState extends State<UnitDocumentsPage> {
                     child: ListView(padding: const EdgeInsets.all(12), children: [
                       _section(isDark, 'booking', 'استمارة حجز', _can['generateBooking'] == true),
                       _section(isDark, 'contract', 'استمارة تعاقد', _can['generateContract'] == true),
+                      _section(isDark, 'cancellation', 'استمارة إلغاء حجز', _can['generateCancellation'] == true),
                       Padding(
                         padding: const EdgeInsets.all(8),
                         child: Text('الاستمارة بتتملي من بيانات الحجز / التعاقد وقت إنشائها، وبتفضل زي ما هي لو القالب اتغير بعد كده. '
