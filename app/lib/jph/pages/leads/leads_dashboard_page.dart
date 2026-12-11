@@ -131,7 +131,8 @@ class _LeadsDashboardPageState extends State<LeadsDashboardPage> {
                         LeadsMeta.clear();
                       }, wide),
                   ];
-                  return _grid(isDark, box.maxWidth, go, cols: wide ? go.length : 3, show: wide ? go.length : 3,
+                  // 2026-12-11 (owner): the computer (web / Windows) — two rows of 4; the phone — 3 a row and «المزيد»
+                  return _grid(isDark, box.maxWidth, go, cols: wide ? 4 : 3, show: wide ? go.length : 3,
                       open: _moreGo, toggle: () => setState(() => _moreGo = !_moreGo));
                 }),
                 const SizedBox(height: 12),

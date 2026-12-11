@@ -508,3 +508,105 @@ class DefaultPhoto extends StatelessWidget {
   Widget build(BuildContext context) => Image.asset(asset,
       width: size ?? double.infinity, height: size ?? double.infinity, fit: BoxFit.cover, gaplessPlayback: true);
 }
+
+/// One square of [GlassTileGrid]: an icon over its name; [selected] fills it with the app's primary colour.
+class GlassTileItem {
+  final String label;
+  final IconData icon;
+  final Color color;
+  final bool selected;
+  final VoidCallback? onTap;
+  const GlassTileItem(this.label, this.icon, this.color, {this.selected = false, this.onTap});
+}
+
+/// Glass squares in rows (owner 2026-12-11): the sections of the sales settings (2 rows of 5) and the stages of «إضافة
+/// إجراء» (split by the width of the screen). [cols] fixes the squares in a row; otherwise as many [minTile]-wide squares
+/// as fit, between [minCols] and [maxCols].
+class GlassTileGrid extends StatelessWidget {
+  final bool isDark;
+  final List<GlassTileItem> items;
+  final int? cols;
+  final double minTile;
+  final int minCols, maxCols;
+  final double spacing;
+  const GlassTileGrid({super.key, required this.isDark, required this.items, this.cols, this.minTile = 96, this.minCols = 3, this.maxCols = 6,
+      this.spacing = 8});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
+        final n = cols ?? ((c.maxWidth + spacing) / (minTile + spacing)).floor().clamp(minCols, maxCols);
+        final w = (c.maxWidth - spacing * (n - 1)) / n;
+        return Wrap(spacing: spacing, runSpacing: spacing, children: [
+          for (final t in items) SizedBox(width: w, child: _GlassTile(isDark: isDark, item: t, compact: w < 76)),
+        ]);
+      });
+}
+
+class _GlassTile extends StatelessWidget {
+  final bool isDark;
+  final GlassTileItem item;
+  final bool compact;
+  const _GlassTile({required this.isDark, required this.item, required this.compact});
+
+  @override
+  Widget build(BuildContext context) {
+    final sel = item.selected;
+    final r = BorderRadius.circular(Appearance.current.radius(16));
+    return Semantics(
+      button: true,
+      selected: sel,
+      label: item.label,
+      child: MouseRegion(
+        cursor: item.onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: item.onTap,
+          behavior: HitTestBehavior.opaque,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            curve: Glass.ease,
+            constraints: BoxConstraints(minHeight: compact ? 76 : 84),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 3 : 6, vertical: 9),
+            decoration: sel
+                ? BoxDecoration(
+                    borderRadius: r,
+                    gradient: LinearGradient(begin: Alignment.topRight, end: Alignment.bottomLeft, colors: [Glass.blueHi, Glass.blue]),
+                    border: Border.all(color: Colors.white.withOpacity(0.35)),
+                    boxShadow: Glass.glow(color: Glass.blueHi),
+                  )
+                : Glass.tile(isDark, r: 16),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: compact ? 30 : 34, height: compact ? 30 : 34,
+                decoration: BoxDecoration(borderRadius: BorderRadius.circular(10),
+                    color: sel ? Colors.white.withOpacity(0.22) : item.color.withOpacity(isDark ? 0.22 : 0.12)),
+                child: Icon(item.icon, size: compact ? 17 : 19, color: sel ? Colors.white : item.color),
+              ),
+              const SizedBox(height: 6),
+              Text(item.label, maxLines: 3, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: compact ? 10.5 : 11.5, height: 1.25, fontWeight: FontWeight.w800,
+                      color: sel ? Colors.white : Glass.ink(isDark))),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The dots under a set of pages swiped between (the one shown is the long one).
+class GlassPageDots extends StatelessWidget {
+  final int count, index;
+  const GlassPageDots({super.key, required this.count, required this.index});
+
+  @override
+  Widget build(BuildContext context) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        for (var i = 0; i < count; i++)
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            curve: Glass.ease,
+            margin: const EdgeInsets.symmetric(horizontal: 2.5),
+            width: i == index ? 18 : 7, height: 7,
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(4), color: i == index ? Glass.blueHi : Glass.track(true).withOpacity(0.5)),
+          ),
+      ]);
+}

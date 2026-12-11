@@ -800,18 +800,14 @@ Future<bool> addLeadAction(BuildContext context, bool isDark, Map<String, dynami
     final noDate = lost || cur?['needsDate'] == false;
     final meeting = stage == 'meeting' || stage == 'reschedule';
     return [
-      Wrap(spacing: 6, runSpacing: 6, children: [
+      // 2026-12-11 (owner): the stages as glass squares in each one's colour, split by the width (4 a row on the phone)
+      GlassTileGrid(isDark: isDark, minCols: 4, maxCols: 7, minTile: 92, items: [
         for (final s in stages)
-          ChoiceChip(
-            selected: stage == s['key'],
-            avatar: Icon(stageIcon('${s['key']}'), size: 18, color: stageColor('${s['key']}')),
-            label: Text('${s['name']}', style: const TextStyle(fontWeight: FontWeight.w700)),
-            onSelected: (_) => set(() {
-              stage = '${s['key']}';
-              if (stage == 'no_answer') answered = false;
-              if (stage != 'no_answer' && answered == false) answered = true;
-            }),
-          ),
+          GlassTileItem('${s['name']}', stageIcon('${s['key']}'), stageColor('${s['key']}'), selected: stage == s['key'], onTap: () => set(() {
+            stage = '${s['key']}';
+            if (stage == 'no_answer') answered = false;
+            if (stage != 'no_answer' && answered == false) answered = true;
+          })),
       ]),
       SwitchListTile(
         value: answered,
