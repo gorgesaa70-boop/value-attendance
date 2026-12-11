@@ -11,7 +11,7 @@ before(async () => { h = await harness('2026-11-10T10:00:00Z'); c = await cast(h
 after(async () => { await h.close(); });
 
 async function project(name: string) {
-  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { name, ownerName: 'أ. سامي', ownerPhone: '0100' });
+  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name, ownerName: 'أ. سامي', ownerPhone: '0100' });
   assert.equal(pr.status, 201, JSON.stringify(pr.body));
   return pr.body.project.id as string;
 }

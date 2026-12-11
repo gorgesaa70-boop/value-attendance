@@ -380,7 +380,7 @@ export async function cashOverview(q: Q, a: Actor, from: string | null, to: stri
         count(*)::int AS n FROM commission_requests WHERE status = 'approved' AND ex_unit_id IS NULL AND $1::text[] IS NOT NULL ${range('decided_at')}`, vals);
     vals.length = 1;
     const ux = await one(q, `SELECT COALESCE(sum(unit_price * sales_pct / 100), 0) AS s, COALESCE(sum(unit_price * manager_pct / 100), 0) AS m,
-        COALESCE(sum(unit_price * mk_pct / 100), 0) AS k, COALESCE(sum(unit_price * total_pct / 100), 0) AS t, count(*)::int AS n
+        COALESCE(sum(unit_price * (mk_pct + partner_pct) / 100), 0) AS k, COALESCE(sum(unit_price * total_pct / 100), 0) AS t, count(*)::int AS n
         FROM ex_units WHERE status = 'contracted' AND $1::text[] IS NOT NULL ${range('contracted_at')}`, vals);
     const sales = r2(N(cm.s) + N(ux.s)), manager = r2(N(cm.m) + N(ux.m)), marketing = r2(N(ux.k));
     const total = r2(N(cm.s) + N(cm.m) + N(cm.c) + N(ux.t));

@@ -5,6 +5,7 @@ import { local } from '../lib/time.ts';
 import { date, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, has, type Actor, can } from '../auth/context.ts';
 import { canHrOperate, canOffice, hrDesk, hrOperators } from './cash.ts';
+import { applyProjectShares, legacyShares, readPartner, readShares, sharesOf, unitShares } from '../lib/commission-shares.ts';
 import { holdersOf, notify } from './notify.ts';
 import { leadForReservation, leadFromUnit } from './leads.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
@@ -120,11 +121,12 @@ function withCommission(u: any) {
   const contracted = u.status === 'contracted';
   // the commission's split (of the unit's total commission): السيلز / مدير السيلز / شركة التسويق / المكتب
   const staff = contracted ? r2(price * (n(u.sales_pct) + n(u.manager_pct)) / 100) : 0;
-  const marketing = contracted ? r2(price * n(u.mk_pct) / 100) : 0;
+  // the marketing company of the lead's campaign + the project's marketing partner (115)
+  const marketing = contracted ? r2(price * (n(u.mk_pct) + n(u.partner_pct)) / 100) : 0;
   const collected = r2(n(u.commission_collected));
   return { ...u, earned: r2(earned), upcoming: r2(upcoming), potential: r2(potential), completed, staff, marketing,
     commissionCollected: collected, receivable: r2(Math.max(earned - collected, 0)),
-    office: contracted ? r2(price * Math.max(total - n(u.sales_pct) - n(u.manager_pct) - n(u.mk_pct), 0) / 100) : 0 };
+    office: contracted ? r2(price * Math.max(total - n(u.sales_pct) - n(u.manager_pct) - n(u.mk_pct) - n(u.partner_pct), 0) / 100) : 0 };
 }
 
 function shapeUnit(u: any, a: Actor) {
@@ -133,6 +135,7 @@ function shapeUnit(u: any, a: Actor) {
   return {
     id: u.id, refNo: Number(u.ref_no), leadId: u.lead_id ?? null, projectId: u.project_id, projectName: u.project_name, projectKind: u.project_kind, unitNo: u.unit_no,
     marketingCompanyId: u.mk_company_id, marketingCompanyName: u.mk_name, marketingPct: canSeeAll(a) ? n(u.mk_pct) : undefined,
+    partnerPct: canSeeAll(a) ? n(u.partner_pct) : undefined, partnerCompanyId: canSeeAll(a) ? u.partner_company_id ?? null : undefined,
     expectedContractDate: u.expected_contract_date ? String(u.expected_contract_date instanceof Date ? u.expected_contract_date.toISOString() : u.expected_contract_date).slice(0, 10) : null,
     depositMethod: u.deposit_method ?? null,
     form: { unitType: u.unit_type, floor: u.floor, areaM2: u.area_m2 == null ? null : n(u.area_m2), activity: u.activity,
@@ -326,11 +329,14 @@ export async function resolveDeveloper(q: Q, a: Actor, b: Record<string, unknown
   return d;
 }
 
+/** the commission a unit's split is taken from: a حصري project's at the contract, a تسويق project's whole */
+const contractPctOf = (p: any) => (p.kind === 'exclusive' ? p.contract_pct : p.total_pct);
+
 function shapeProject(p: any, stats?: any, a?: Actor) {
   // the office's figures (its % / the owner) are المالك / المدير العام's; the sales team sees its own % only
   if (a && !canSeeAll(a)) {
     // the development company's name shows to the sales team too
-    return { id: p.id, name: p.name, kind: p.kind, status: p.status, salesPct: n(p.sales_pct), createdAt: p.created_at, imageAt: p.image_at ?? null,
+    return { id: p.id, name: p.name, kind: p.kind, status: p.status, salesPct: n(p.sales_pct), salesShare: sharesOf(p).sales, createdAt: p.created_at, imageAt: p.image_at ?? null,
       developerName: p.developer_name ?? null };
   }
   return {
@@ -338,6 +344,9 @@ function shapeProject(p: any, stats?: any, a?: Actor) {
     developerId: p.developer_id ?? null, developerName: p.developer_name ?? null,
     totalPct: n(p.total_pct), contractPct: n(p.contract_pct), installmentPct: n(p.installment_pct),
     salesPct: n(p.sales_pct), managerPct: n(p.manager_pct), companyPct: n(p.company_pct), marketingPct: n(p.marketing_pct),
+    // 115: the split as shares of the commission (عند التعاقد in a حصري project, the whole in a تسويق one)
+    salesShare: sharesOf(p).sales, managerShare: sharesOf(p).manager, mkCampaignShare: sharesOf(p).mkCampaign, mkPartnerShare: sharesOf(p).mkPartner,
+    partnerCompanyId: p.partner_company_id ?? null, partnerCompanyName: p.partner_company_name ?? null,
     createdAt: p.created_at, stats, imageAt: p.image_at ?? null,
   };
 }
@@ -366,7 +375,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!canReserve(a) && !canSeeAll(a)) throw forbidden();
     const kind = req.query.get('kind') ?? 'exclusive';
     const kindSql = kind === 'all' ? 'true' : kind === 'marketing' ? `kind = 'marketing'` : `kind = 'exclusive'`;
-    const rows = await db.query(`SELECT p.*, d.name AS developer_name, pi.updated_at AS image_at FROM commission_projects p LEFT JOIN developers d ON d.id = p.developer_id
+    const rows = await db.query(`SELECT p.*, d.name AS developer_name, pi.updated_at AS image_at, pc.name AS partner_company_name FROM commission_projects p LEFT JOIN developers d ON d.id = p.developer_id LEFT JOIN marketing_companies pc ON pc.id = p.partner_company_id
                                   LEFT JOIN project_images pi ON pi.project_id = p.id
                                   WHERE ${kindSql.replace(/\bkind\b/g, 'p.kind')}
                                   ${canManage(a) ? '' : `AND p.status = 'active'`} ORDER BY p.status = 'active' DESC, p.created_at DESC`);
@@ -383,12 +392,10 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const kind = oneOf(b, 'kind', ['exclusive', 'marketing'] as const, true) ?? 'exclusive';
     let ownerName = (str(b, 'ownerName', { optional: true, max: 120 }) ?? '').trim();
     let ownerPhone = (str(b, 'ownerPhone', { optional: true, max: 30 }) ?? '').trim();
-    const total = pct(b, 'totalPct', 5), contract = pct(b, 'contractPct', 3), sales = pct(b, 'salesPct', 0.2),
-      manager = pct(b, 'managerPct', 0.1), inst = pct(b, 'installmentPct', 0.5), mkPct = pct(b, 'marketingPct', 0);
-    if (mkPct > total - sales - manager) throw invalid('عمولة شركات التسويق أكبر من نصيب المكتب', { field: 'marketingPct' });
-    if (sales + manager > total) throw invalid('نسبة السيلز + المدير أكبر من إجمالي العمولة', { field: 'salesPct' });
+    // 115: a حصري project 5% (3% at the contract, 0.5% with each installment); a تسويق one 3% — the split in shares of it
+    const total = pct(b, 'totalPct', kind === 'exclusive' ? 5 : 3), contract = pct(b, 'contractPct', 3), inst = pct(b, 'installmentPct', 0.5);
+    const shares = readShares(legacyShares(b, kind === 'exclusive' ? contract : total));
     if (kind === 'exclusive' && contract > total) throw invalid('نسبة التعاقد مينفعش تكون أكبر من إجمالي العمولة', { field: 'contractPct' });
-    if (kind === 'exclusive' && sales + manager > contract) throw invalid('نسبة السيلز + المدير لازم تكون من ضمن نسبة التعاقد', { field: 'salesPct' });
     const p = await db.tx(async (q) => {
       if (await one(q, `SELECT 1 FROM commission_projects WHERE lower(trim(name)) = lower(trim($1))`, [name])) {
         throw invalid('فيه مشروع بنفس الاسم', { field: 'name' });
@@ -397,16 +404,19 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       const dev = await resolveDeveloper(q, a, { developerName: ownerName, developerPhone: ownerPhone, ...b });
       if (!dev) throw invalid('اختار المطور', { field: 'developerName' });
       ownerName = String(dev.owner_name ?? '').trim() || dev.name; ownerPhone = ownerPhone || dev.phone;
+      const partner = await readPartner(q, b, null);
       if (kind === 'marketing') {
-        const m = await one(q, `INSERT INTO commission_projects (name, total_pct, sales_pct, manager_pct, company_pct, created_by, kind, marketing_pct, developer_id)
-          VALUES ($1,$2,$3,$4,$5,$6,'marketing',$7,$8) RETURNING *`, [name, total, sales, manager, r2(total - sales - manager), a.id, mkPct, dev.id]);
+        const m0 = await one(q, `INSERT INTO commission_projects (name, total_pct, sales_pct, manager_pct, company_pct, created_by, kind, marketing_pct, developer_id)
+          VALUES ($1,$2,0,0,$2,$3,'marketing',0,$4) RETURNING id`, [name, total, a.id, dev.id]);
+        const m = await applyProjectShares(q, m0.id, shares, partner);
         await audit(q, a.id, 'exclusive.project.create', 'commission_project', m.id, undefined, m);
         return m;
       }
-      const x = await one(q, `INSERT INTO commission_projects (name, total_pct, sales_pct, manager_pct, company_pct, created_by, kind,
+      const x0 = await one(q, `INSERT INTO commission_projects (name, total_pct, sales_pct, manager_pct, company_pct, created_by, kind,
           owner_name, owner_phone, contract_pct, installment_pct, marketing_pct, developer_id)
-        VALUES ($1,$2,$3,$4,$5,$6,'exclusive',$7,$8,$9,$10,$11,$12) RETURNING *`,
-        [name, total, sales, manager, r2(total - sales - manager), a.id, ownerName, ownerPhone, contract, inst, mkPct, dev.id]);
+        VALUES ($1,$2,0,0,$2,$3,'exclusive',$4,$5,$6,$7,0,$8) RETURNING id`,
+        [name, total, a.id, ownerName, ownerPhone, contract, inst, dev.id]);
+      const x = await applyProjectShares(q, x0.id, shares, partner);
       await audit(q, a.id, 'exclusive.project.create', 'commission_project', x.id, undefined, x);
       return x;
     });
@@ -443,15 +453,13 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       // «حصري» needs its stages (عند التعاقد / مع كل قسط) and the owner: what it had, else the defaults of a new project
       const contract = kind === 'exclusive' ? (o.contract_pct === null ? Math.min(3, n(o.total_pct)) : n(o.contract_pct)) : o.contract_pct;
       const inst = kind === 'exclusive' ? (o.installment_pct === null ? 0.5 : n(o.installment_pct)) : o.installment_pct;
-      if (kind === 'exclusive' && n(o.sales_pct) + n(o.manager_pct) > n(contract)) {
-        throw invalid('نسبة السيلز + المدير لازم تكون من ضمن نسبة التعاقد — عدّل النسب الأول', { field: 'salesPct' });
-      }
       const dev = o.developer_id ? await one(q, `SELECT name, owner_name, phone FROM developers WHERE id = $1`, [o.developer_id]) : null;
       const x = await one(q, `UPDATE commission_projects SET kind = $2, contract_pct = $3, installment_pct = $4,
           owner_name = COALESCE(owner_name, $5), owner_phone = COALESCE(owner_phone, $6), updated_at = now() WHERE id = $1 RETURNING *`,
         [o.id, kind, contract, inst, dev ? (String(dev.owner_name ?? '').trim() || dev.name) : null, dev?.phone ?? null]);
       await audit(q, a.id, 'exclusive.project.kind', 'commission_project', o.id, { kind: o.kind }, { kind });
-      return x;
+      // the split's base changes with the kind (the contract's commission ↔ the whole): its % follow the same shares
+      return (await applyProjectShares(q, x.id)) ?? x;
     });
     return ok({ project: shapeProject(p) });
   });
@@ -464,15 +472,16 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const p = await db.tx(async (q) => {
       const o = await one(q, `SELECT * FROM commission_projects WHERE id = $1 AND kind = 'exclusive' FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
-      const total = pct(b, 'totalPct', n(o.total_pct)), contract = pct(b, 'contractPct', n(o.contract_pct)),
-        sales = pct(b, 'salesPct', n(o.sales_pct)), manager = pct(b, 'managerPct', n(o.manager_pct)), inst = pct(b, 'installmentPct', n(o.installment_pct)),
-        mkPct = pct(b, 'marketingPct', n(o.marketing_pct));
-      if (contract > total || sales + manager > contract || mkPct > total - sales - manager) throw invalid('راجع النسب', { field: 'contractPct' });
-      const x = await one(q, `UPDATE commission_projects SET name = $2, owner_name = $3, owner_phone = $4, total_pct = $5, contract_pct = $6,
-          sales_pct = $7, manager_pct = $8, company_pct = $9, installment_pct = $10, status = $11, marketing_pct = $12, updated_at = now() WHERE id = $1 RETURNING *`,
+      const total = pct(b, 'totalPct', n(o.total_pct)), contract = pct(b, 'contractPct', n(o.contract_pct)), inst = pct(b, 'installmentPct', n(o.installment_pct));
+      if (contract > total) throw invalid('نسبة التعاقد مينفعش تكون أكبر من إجمالي العمولة', { field: 'contractPct' });
+      const shares = readShares(legacyShares(b, contract), sharesOf(o));
+      const partner = await readPartner(q, b, o.partner_company_id ?? null);
+      await q.query(`UPDATE commission_projects SET name = $2, owner_name = $3, owner_phone = $4,
+          installment_pct = $5, status = $6, updated_at = now() WHERE id = $1`,
         [o.id, (str(b, 'name', { optional: true, min: 2, max: 120 }) ?? o.name).trim(), (str(b, 'ownerName', { optional: true, min: 2, max: 120 }) ?? o.owner_name).trim(),
-          (str(b, 'ownerPhone', { optional: true, max: 30 }) ?? o.owner_phone).trim(), total, contract, sales, manager, r2(total - sales - manager), inst,
-          oneOf(b, 'status', ['active', 'paused', 'closed'] as const, true) ?? o.status, mkPct]);
+          (str(b, 'ownerPhone', { optional: true, max: 30 }) ?? o.owner_phone).trim(), inst,
+          oneOf(b, 'status', ['active', 'paused', 'closed'] as const, true) ?? o.status]);
+      const x = await applyProjectShares(q, o.id, shares, partner, { total, contract });
       await audit(q, a.id, 'exclusive.project.update', 'commission_project', o.id, o, x);
       return x;
     });
@@ -484,7 +493,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const a = await authenticate(db, req);
     if (!canReserve(a) && !canSeeAll(a)) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
-    const p = await one(db, `SELECT p.*, d.name AS developer_name, pi.updated_at AS image_at FROM commission_projects p LEFT JOIN developers d ON d.id = p.developer_id
+    const p = await one(db, `SELECT p.*, d.name AS developer_name, pi.updated_at AS image_at, pc.name AS partner_company_name FROM commission_projects p LEFT JOIN developers d ON d.id = p.developer_id LEFT JOIN marketing_companies pc ON pc.id = p.partner_company_id
                                   LEFT JOIN project_images pi ON pi.project_id = p.id
                               WHERE p.id = $1`, [req.params.id]);
     if (!p) throw notFound();
@@ -871,18 +880,21 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
         : num(b, 'depositAmount', { min: 0, max: 10_000_000_000, optional: true }) ?? 0;
       if (deposit > price) throw invalid('العربون أكبر من سعر الوحدة', { field: 'depositAmount' });
       await noDuplicate(q, p.id, { unitNo, clientName, clientPhone, inventoryId: inv?.id ?? null }, null, !!contract);
-      let mkPct = 0;
-      if (mk) {
-        mkPct = n(p.marketing_pct) > 0 ? n(p.marketing_pct) : n(mk.default_pct);
-        if (canManage(a)) mkPct = num(b, 'marketingPct', { optional: true, min: 0, max: 100 }) ?? mkPct;
-        if (mkPct > n(p.company_pct) + 0.00001) throw invalid(`نسبة شركة التسويق أكبر من نصيب المكتب (${n(p.company_pct)}٪)`, { field: 'marketingPct' });
+      // 115 (owner 2026-12-10): the split is a share of the commission — the project's shares, the lead channel's points,
+      // the campaign's marketing company (by commission) and the project's marketing partner, frozen on the unit
+      const sh = await unitShares(q, p, lead, mk);
+      let mkPct = sh.mkPct;
+      if (mk && canManage(a)) mkPct = num(b, 'marketingPct', { optional: true, min: 0, max: 100 }) ?? mkPct;
+      if (sh.salesPct + sh.managerPct + mkPct + sh.partnerPct > n(contractPctOf(p)) + 0.00001) {
+        throw invalid('نسب السيلز والمدير وشركات التسويق أكبر من العمولة', { field: 'marketingPct' });
       }
       // a marketing project earns its whole commission at the contract (no staging on installments)
-      const contractPct = exclusive ? p.contract_pct : p.total_pct;
+      const contractPct = contractPctOf(p);
       const x = await one(q, `INSERT INTO ex_units (project_id, unit_no, client_name, client_phone, unit_price, deposit_amount, sales_id,
-          total_pct, contract_pct, sales_pct, manager_pct, notes, mk_company_id, mk_pct, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-        [p.id, unitNo, clientName, clientPhone, price, deposit, salesId, p.total_pct, contractPct, p.sales_pct, p.manager_pct, notes, mkId, mkPct,
-          exclusive && deposit > 0 && !contract ? 'reserving' : 'reserved']);
+          total_pct, contract_pct, sales_pct, manager_pct, notes, mk_company_id, mk_pct, status, partner_company_id, partner_pct)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+        [p.id, unitNo, clientName, clientPhone, price, deposit, salesId, p.total_pct, contractPct, sh.salesPct, sh.managerPct, notes, mkId, mkPct,
+          exclusive && deposit > 0 && !contract ? 'reserving' : 'reserved', sh.partnerCompanyId, sh.partnerPct]);
       if (expected) await q.query(`UPDATE ex_units SET expected_contract_date = $2 WHERE id = $1`, [x.id, expected]);
       // 2026-12-08: the project's commission per installment is kept on the unit too (with its other percentages): editing the
       // project's commissions later changes new sales only
@@ -1034,7 +1046,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
           if (mkId) {
             const mk = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 AND status = 'active' AND kind = 'commission'`, [mkId]);
             if (!mk) throw invalid('اختار شركة التسويق', { field: 'marketingCompanyId' });
-            mkPct = n(p.marketing_pct) > 0 ? n(p.marketing_pct) : n(mk.default_pct);
+            mkPct = Math.round(n(u.contract_pct) * sharesOf(p).mkCampaign / 100 * 10_000) / 10_000;
           }
         }
         if (b.depositAmount !== undefined && p.kind === 'exclusive') {
@@ -1734,7 +1746,8 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (canFinance(a)) {
       const t = await db.query(`
         SELECT m.id,
-          COALESCE((SELECT sum(u.unit_price * u.mk_pct / 100) FROM ex_units u WHERE u.mk_company_id = m.id AND u.status = 'contracted'), 0) AS earned,
+          COALESCE((SELECT sum(u.unit_price * u.mk_pct / 100) FROM ex_units u WHERE u.mk_company_id = m.id AND u.status = 'contracted'), 0)
+            + COALESCE((SELECT sum(u.unit_price * u.partner_pct / 100) FROM ex_units u WHERE u.partner_company_id = m.id AND u.status = 'contracted'), 0) AS earned,
           COALESCE((SELECT sum(x.amount_egp) FROM cash_expenses x WHERE x.marketing_company_id = m.id AND x.status = 'posted'), 0) AS paid,
           (SELECT count(*) FROM ex_units u WHERE u.mk_company_id = m.id AND u.status <> 'cancelled')::int AS units
           FROM marketing_companies m`);

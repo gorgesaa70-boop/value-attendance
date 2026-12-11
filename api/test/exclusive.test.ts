@@ -17,8 +17,8 @@ before(async () => {
 after(async () => { await h.close(); });
 
 test('exclusive project: reservation → contract → collected → owner payout', async () => {
-  assert.equal((await h.call(c.t.e1, 'POST', '/exclusive/projects', { name: 'برج النخيل', ownerName: 'أ. سامي' })).status, 403);
-  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'برج النخيل', ownerName: 'أ. سامي', ownerPhone: '0100', marketingPct: 0.5 });
+  assert.equal((await h.call(c.t.e1, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'برج النخيل', ownerName: 'أ. سامي' })).status, 403);
+  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'برج النخيل', ownerName: 'أ. سامي', ownerPhone: '0100', marketingPct: 0.5 });
   assert.equal(pr.status, 201, JSON.stringify(pr.body));
   const pid = pr.body.project.id;
   assert.deepEqual([pr.body.project.totalPct, pr.body.project.contractPct, pr.body.project.salesPct, pr.body.project.managerPct, pr.body.project.marketingPct],
@@ -167,7 +167,7 @@ test('exclusive project: reservation → contract → collected → owner payout
 });
 
 test('a direct cash contract (تعاقد جديد): the whole price in, 5% at once; a cancelled reservation gives the deposit back', async () => {
-  const pid = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'كمبوند الواحة', ownerName: 'أ. هاني' })).body.project.id;
+  const pid = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'كمبوند الواحة', ownerName: 'أ. هاني' })).body.project.id;
   const u = await h.call(c.t.e2, 'POST', '/exclusive/units', await asLead(h, c.ids.e2, { projectId: pid, unitNo: 'V1', clientName: 'عميل كاش', unitPrice: 1_000_000,
     contract: { paymentType: 'cash' } }));
   assert.equal(u.status, 201, JSON.stringify(u.body));
@@ -210,7 +210,7 @@ test('a direct cash contract (تعاقد جديد): the whole price in, 5% at on
 });
 
 test('a direct contract for a client / unit that has a reservation is refused; the salesperson edits his reservation', async () => {
-  const pid = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'برج الأمل', ownerName: 'أ. كريم' })).body.project.id;
+  const pid = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'برج الأمل', ownerName: 'أ. كريم' })).body.project.id;
   const r = await h.call(c.t.e1, 'POST', '/exclusive/units', await asLead(h, c.ids.e1, { projectId: pid, unitNo: 'B-1', clientName: 'أحمد سمير', clientPhone: '0101 222 3333',
     unitPrice: 900_000, depositAmount: 20_000, expectedContractDate: '2027-01-10' }));
   assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -225,7 +225,7 @@ test('a direct contract for a client / unit that has a reservation is refused; t
     assert.match(k.body.error?.message ?? k.body.message ?? JSON.stringify(k.body), /حجز|حوّل/, what);
   }
   // another project: fine
-  const other = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'برج تاني', ownerName: 'أ. كريم' })).body.project.id;
+  const other = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'برج تاني', ownerName: 'أ. كريم' })).body.project.id;
   assert.equal((await h.call(c.t.e2, 'POST', '/exclusive/units', await asLead(h, c.ids.e2, { projectId: other, unitNo: 'B-1', clientName: 'أحمد سمير', unitPrice: 900_000,
     contract: { paymentType: 'cash' } }))).status, 201);
 
@@ -248,7 +248,7 @@ test('a direct contract for a client / unit that has a reservation is refused; t
 });
 
 test('project units, auto-filled reservation, client lookup, % deposits, picture; the receiver picks cash / bank; the الأقساط page shows the deal', async () => {
-  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'مول الوادي', ownerName: 'أ. وليد', ownerPhone: '0111' });
+  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'مول الوادي', ownerName: 'أ. وليد', ownerPhone: '0111' });
   assert.equal(pr.status, 201, JSON.stringify(pr.body));
   const pid = pr.body.project.id;
   // the office enters the units: the price is the loaded area × the meter price
@@ -310,7 +310,7 @@ test('developers: the company and its owner (accounts show both), its picture an
   const d = await h.call(c.t.owner, 'POST', '/exclusive/developers', { name: 'شركة النيل للتطوير', ownerName: 'م. حسام فؤاد', phone: '0122' });
   assert.equal(d.status, 201, JSON.stringify(d.body));
   const id = d.body.developer.id;
-  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'أبراج النيل', developerId: id });
+  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'أبراج النيل', developerId: id });
   assert.equal(pr.status, 201, JSON.stringify(pr.body));
   const one = (await h.call(c.t.owner, 'GET', `/exclusive/developers/${id}`)).body.developer;
   assert.deepEqual([one.name, one.ownerName, one.accountName], ['شركة النيل للتطوير', 'م. حسام فؤاد', 'م. حسام فؤاد — شركة النيل للتطوير']);
@@ -371,7 +371,7 @@ test('a marketing unit: the salesman uploads «استمارة الحجز» and �
 });
 
 test('project units from an Excel sheet at once: priced like «إضافة وحدة», repeated / existing numbers and bad rows reported, office only', async () => {
-  const pid = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'برج الاستيراد', ownerName: 'أ. حسام', ownerPhone: '0112' })).body.project.id;
+  const pid = (await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'برج الاستيراد', ownerName: 'أ. حسام', ownerPhone: '0112' })).body.project.id;
   assert.equal((await h.call(c.t.owner, 'POST', `/exclusive/projects/${pid}/inventory`, { unitNo: 'A-1' })).status, 201);
   const rows = [
     { unitNo: 'A-1', unitType: 'سكني' },                                       // already in the project

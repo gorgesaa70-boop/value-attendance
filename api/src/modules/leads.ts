@@ -918,7 +918,8 @@ export const leadsModule: Module = (r, { db, clock }) => {
     if (!canConfig(a) && !a.partner) throw forbidden();
     const pc = a.partner ?? null;   // a marketing company looks (read-only) at its own campaigns only
     const [channels, campaigns, reasons, templates, st] = await Promise.all([
-      db.query(`SELECT id, name, sort, active FROM lead_channels ORDER BY sort, name`),
+      db.query(`SELECT id, name, sort, active, COALESCE((to_jsonb(c) ->> 'sales_adj')::numeric, 0) AS sales_adj,
+                       COALESCE((to_jsonb(c) ->> 'manager_adj')::numeric, 0) AS manager_adj FROM lead_channels c ORDER BY sort, name`),
       db.query(`SELECT c.*, ch.name AS channel_name, p.name AS project_name, mk.name AS company_name,
                        (SELECT count(*) FROM leads l WHERE l.campaign_id = c.id)::int AS leads
                   FROM lead_campaigns c LEFT JOIN lead_channels ch ON ch.id = c.channel_id LEFT JOIN commission_projects p ON p.id = c.project_id
@@ -930,7 +931,11 @@ export const leadsModule: Module = (r, { db, clock }) => {
       one(db, `SELECT lead_auto_reassign_minutes FROM company_settings LIMIT 1`),
     ]);
     return ok({
-      channels: channels.rows, cancelReasons: reasons.rows, pendingMinutes: await pendingMinutes(db), templates: templates.rows,
+      // 115: each channel's points on the salesperson's / the sales manager's share of the commission (who manages commissions)
+      channels: channels.rows.map((c) => ({ id: c.id, name: c.name, sort: c.sort, active: c.active,
+        ...(has(a, 'commission.project_manage') ? { salesAdj: Number(c.sales_adj), managerAdj: Number(c.manager_adj) } : {}) })),
+      canChannelCommission: has(a, 'commission.project_manage'),
+      cancelReasons: reasons.rows, pendingMinutes: await pendingMinutes(db), templates: templates.rows,
       autoReassignMinutes: st?.lead_auto_reassign_minutes ?? null,
       campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelName: c.channel_name, projectId: c.project_id,
         projectName: c.project_name, startsOn: iso(c.starts_on)?.slice(0, 10) ?? null, endsOn: iso(c.ends_on)?.slice(0, 10) ?? null,
@@ -973,6 +978,28 @@ export const leadsModule: Module = (r, { db, clock }) => {
     });
   };
   simpleList('/leads/channels', 'lead_channels', 'القناة');
+
+  /**
+   * 115 (owner 2026-12-10): a channel's points on the shares of the commission — e.g. «بيانات الشركة»: السيلز −5 (15% instead of
+   * 20%), the difference stays with the office. Who manages the projects' commissions sets it; it applies to new
+   * reservations (a reserved unit keeps the split it was reserved with).
+   */
+  r.put('/leads/channels/:id/commission', async (req) => {
+    const a = await auth(req);
+    if (!has(a, 'commission.project_manage')) throw forbidden('تعديل عمولة القناة لمدير العمولات بس');
+    if (!isUuid(req.params.id)) throw notFound();
+    const b = obj(req.body);
+    const salesAdj = num(b, 'salesAdj', { min: -100, max: 100 })!, managerAdj = num(b, 'managerAdj', { min: -100, max: 100 })!;
+    const x = await db.tx(async (q) => {
+      const old = await one(q, `SELECT * FROM lead_channels WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!old) throw notFound();
+      const row = await one(q, `UPDATE lead_channels SET sales_adj = $2, manager_adj = $3 WHERE id = $1 RETURNING *`, [old.id, salesAdj, managerAdj]);
+      await audit(q, a.id, 'lead.channel.commission', 'lead_channels', old.id,
+        { salesAdj: Number(old.sales_adj), managerAdj: Number(old.manager_adj) }, { salesAdj, managerAdj });
+      return row;
+    });
+    return ok({ channel: { id: x.id, name: x.name, salesAdj: Number(x.sales_adj), managerAdj: Number(x.manager_adj) } });
+  });
   simpleList('/leads/cancel-reasons', 'lead_cancel_reasons', 'السبب');
 
   const readCampaign = async (q: Q, b: Record<string, unknown>, old?: any) => {

@@ -1,3 +1,4 @@
+import { applyProjectShares, legacyShares, readPartner, readShares, sharesOf } from '../lib/commission-shares.ts';
 import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
@@ -44,13 +45,18 @@ function pct(b: Record<string, unknown>, k: string, optional = false) {
 /** Project row for this person (company figures only for those allowed). */
 function shapeProject(p: any, a: Actor, stats?: any) {
   const full = canAll(a) || canTeam(a) || has(a, 'commission.project_manage');
-  const out: Record<string, unknown> = { id: p.id, name: p.name, status: p.status, salesPct: Number(p.sales_pct) };
+  const sh = sharesOf(p);
+  const out: Record<string, unknown> = { id: p.id, name: p.name, status: p.status, salesPct: Number(p.sales_pct), salesShare: sh.sales };
   if (full) {
     out.totalPct = Number(p.total_pct);
     out.managerPct = Number(p.manager_pct);
+    out.managerShare = sh.manager;
     out.updatedAt = p.updated_at;
   }
-  if (canCompany(a)) { out.companyPct = Number(p.company_pct); out.marketingPct = Number(p.marketing_pct ?? 0); }
+  if (canCompany(a)) {
+    out.companyPct = Number(p.company_pct); out.marketingPct = Number(p.marketing_pct ?? 0);
+    out.mkCampaignShare = sh.mkCampaign; out.mkPartnerShare = sh.mkPartner; out.partnerCompanyId = p.partner_company_id ?? null;
+  }
   if (stats) {
     out.units = Number(stats.units ?? 0);
     out.salesValue = Number(stats.sales_value ?? 0);
@@ -257,12 +263,12 @@ export const commissionsModule: Module = (r, { db, clock }) => {
     });
   });
 
+  // 115: the split is in shares of the commission (salesShare …); the % of the price are worked out from them
   function projectBody(b: Record<string, unknown>, partial: boolean) {
     const name = str(b, 'name', { min: 2, max: 120, optional: partial });
-    const total = pct(b, 'totalPct', partial), sales = pct(b, 'salesPct', partial);
-    const manager = pct(b, 'managerPct', partial), company = pct(b, 'companyPct', partial);
+    const total = pct(b, 'totalPct', partial);
     const status = oneOf(b, 'status', STATUS, true);
-    return { name, total, sales, manager, company, status };
+    return { name, total, status };
   }
 
   /** sales + manager + company must equal the total, exactly (checked in numeric, not in floats). */
@@ -276,29 +282,31 @@ export const commissionsModule: Module = (r, { db, clock }) => {
     }
   }
 
+  /** an older app sends the split as % of the price (salesPct + managerPct + companyPct): it must still add up exactly */
+  const legacy = (b: Record<string, unknown>) => b.salesShare === undefined && b.managerShare === undefined
+    && (b.salesPct !== undefined || b.managerPct !== undefined || b.companyPct !== undefined);
+
   r.post('/commissions/projects', async (req) => {
     const a = await authenticate(db, req);
     if (!has(a, 'commission.project_manage')) throw forbidden();
-    const b = projectBody(obj(req.body), false);
+    const body = obj(req.body);
+    const b = projectBody(body, false);
+    if (!(b.total! > 0)) throw invalid('The total commission must be more than 0', { field: 'totalPct' });
     const row = await db.tx(async (q) => {
-      await checkSplit(q, b.total!, b.sales!, b.manager!, b.company!);
+      if (legacy(body)) await checkSplit(q, b.total!, Number(body.salesPct), Number(body.managerPct ?? 0), Number(body.companyPct));
+      const shares = readShares(legacyShares(body, b.total!));
       if (await one(q, `SELECT 1 FROM commission_projects WHERE lower(trim(name)) = lower(trim($1))`, [b.name])) {
         throw conflict('A project with this name already exists');
       }
-      const p = await one(q, `INSERT INTO commission_projects (name, total_pct, sales_pct, manager_pct, company_pct, status, created_by)
-                              VALUES (trim($1),$2,$3,$4,$5,$6,$7) RETURNING *`,
-        [b.name, String(b.total), String(b.sales), String(b.manager), String(b.company), b.status ?? 'active', a.id]);
-      await audit(q, a.id, 'commission.project.create', 'commission_project', p.id, undefined,
-        { name: p.name, totalPct: b.total, salesPct: b.sales, managerPct: b.manager, companyPct: b.company });
+      const p0 = await one(q, `INSERT INTO commission_projects (name, total_pct, sales_pct, manager_pct, company_pct, status, created_by)
+                              VALUES (trim($1),$2,0,0,$2,$3,$4) RETURNING id`, [b.name, String(b.total), b.status ?? 'active', a.id]);
       // the developer (المطور) the project belongs to
-      const dev = await resolveDeveloper(q, a, obj(req.body));
-      if (dev) await q.query(`UPDATE commission_projects SET developer_id = $2 WHERE id = $1`, [p.id, dev.id]);
-      // عمولة شركات التسويق: out of the office share
-      const mk = pct(obj(req.body), 'marketingPct', true);
-      if (mk !== undefined && mk > 0) {
-        if (mk > b.company!) throw invalid('عمولة شركات التسويق أكبر من نصيب المكتب', { field: 'marketingPct' });
-        return await one(q, `UPDATE commission_projects SET marketing_pct = $2 WHERE id = $1 RETURNING *`, [p.id, mk]);
-      }
+      const dev = await resolveDeveloper(q, a, body);
+      if (dev) await q.query(`UPDATE commission_projects SET developer_id = $2 WHERE id = $1`, [p0.id, dev.id]);
+      const p = await applyProjectShares(q, p0.id, shares, await readPartner(q, body, null));
+      await audit(q, a.id, 'commission.project.create', 'commission_project', p.id, undefined,
+        { name: p.name, totalPct: b.total, salesPct: Number(p.sales_pct), managerPct: Number(p.manager_pct), companyPct: Number(p.company_pct),
+          shares, partnerCompanyId: p.partner_company_id ?? null });
       return p;
     });
     // استمارات مشاريع: the new project's two default templates (once migration 107 is applied; never fails the creation)
@@ -311,26 +319,29 @@ export const commissionsModule: Module = (r, { db, clock }) => {
     const a = await authenticate(db, req);
     if (!has(a, 'commission.project_manage')) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
-    const b = projectBody(obj(req.body), true);
+    const body = obj(req.body);
+    const b = projectBody(body, true);
     const row = await db.tx(async (q) => {
       const old = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!old) throw notFound();
-      const t = b.total ?? Number(old.total_pct), s = b.sales ?? Number(old.sales_pct);
-      const m = b.manager ?? Number(old.manager_pct), c = b.company ?? Number(old.company_pct);
-      await checkSplit(q, t, s, m, c);
+      const t = b.total ?? Number(old.total_pct);
+      if (!(t > 0)) throw invalid('The total commission must be more than 0', { field: 'totalPct' });
+      if (legacy(body)) {
+        await checkSplit(q, t, Number(body.salesPct ?? old.sales_pct), Number(body.managerPct ?? old.manager_pct), Number(body.companyPct ?? old.company_pct));
+      }
+      const shares = readShares(legacyShares(body, old.kind === 'exclusive' && old.contract_pct != null ? Number(old.contract_pct) : t), sharesOf(old));
       const name = b.name ?? old.name;
       if (await one(q, `SELECT 1 FROM commission_projects WHERE lower(trim(name)) = lower(trim($1)) AND id <> $2`, [name, old.id])) {
         throw conflict('A project with this name already exists');
       }
-      const mk = pct(obj(req.body), 'marketingPct', true) ?? Math.min(Number(old.marketing_pct ?? 0), c);
-      if (mk > c) throw invalid('عمولة شركات التسويق أكبر من نصيب المكتب', { field: 'marketingPct' });
-      const p = await one(q, `UPDATE commission_projects SET name = trim($2), total_pct = $3, sales_pct = $4, manager_pct = $5,
-                                company_pct = $6, status = $7, marketing_pct = $8, updated_at = now() WHERE id = $1 RETURNING *`,
-        [old.id, name, String(t), String(s), String(m), String(c), b.status ?? old.status, mk]);
+      await q.query(`UPDATE commission_projects SET name = trim($2), status = $3, updated_at = now() WHERE id = $1`,
+        [old.id, name, b.status ?? old.status]);
+      const p = await applyProjectShares(q, old.id, shares, await readPartner(q, body, old.partner_company_id ?? null), { total: t });
       await audit(q, a.id, 'commission.project.update', 'commission_project', old.id,
         { name: old.name, totalPct: Number(old.total_pct), salesPct: Number(old.sales_pct), managerPct: Number(old.manager_pct),
-          companyPct: Number(old.company_pct), status: old.status },
-        { name, totalPct: t, salesPct: s, managerPct: m, companyPct: c, status: b.status ?? old.status });
+          companyPct: Number(old.company_pct), shares: sharesOf(old), status: old.status },
+        { name, totalPct: t, salesPct: Number(p.sales_pct), managerPct: Number(p.manager_pct), companyPct: Number(p.company_pct), shares,
+          status: b.status ?? old.status });
       return p;
     });
     return ok({ project: shapeProject(row, a) });

@@ -11,7 +11,7 @@ before(async () => { h = await harness('2026-11-10T10:00:00Z'); c = await cast(h
 after(async () => { await h.close(); });
 
 test('an exclusive project: new percentages for new sales; a sold unit keeps its own (installment % included)', async () => {
-  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { name: 'برج النسب', ownerName: 'أ. سامي', ownerPhone: '0100' });
+  const pr = await h.call(c.t.owner, 'POST', '/exclusive/projects', { salesPct: 0.2, managerPct: 0.1, name: 'برج النسب', ownerName: 'أ. سامي', ownerPhone: '0100' });
   assert.equal(pr.status, 201, JSON.stringify(pr.body));
   const pid = pr.body.project.id;
   const old = await h.call(c.t.e1, 'POST', '/exclusive/units', await asLead(h, c.ids.e1, { projectId: pid, unitNo: 'O-1', clientName: 'عميل قديم',
