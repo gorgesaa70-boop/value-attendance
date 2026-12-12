@@ -44,6 +44,13 @@ export async function presentDependents(q: Q): Promise<string[]> {
  * Emptied with the rest of the activity when present, so a reset leaves no figures for campaigns that no longer exist.
  */
 export const WIPE_ACTIVITY_IF_PRESENT = ['meta_insights_daily'];
+/**
+ * 122 / 123 (multi-agency Meta): every marketing company's own Meta connection, assets, campaigns, insights, jobs and ownership conflicts. Each row
+ * belongs to a marketing company (and references lead_campaigns / commission_projects), all of which the reset empties —
+ * so they go with them, in the same TRUNCATE, when the tables exist.
+ */
+export const WIPE_META_AGENCY_IF_PRESENT = ['meta_campaign_runs', 'meta_company_portfolios', 'meta_ownership_conflicts', 'meta_sync_jobs', 'meta_agency_insights_daily', 'meta_ads', 'meta_ad_creatives', 'meta_ad_sets',
+  'meta_ad_campaigns', 'meta_project_assets', 'meta_assets', 'meta_businesses', 'meta_oauth_states', 'meta_connections'];
 /** the tables of `list` that exist in this database, in list order */
 export async function presentTables(q: Q, list: readonly string[]): Promise<string[]> {
   return (await q.query(`SELECT t FROM unnest($1::text[]) WITH ORDINALITY AS x(t, n) WHERE to_regclass('public.' || t) IS NOT NULL ORDER BY n`,
@@ -51,7 +58,7 @@ export async function presentTables(q: Q, list: readonly string[]): Promise<stri
 }
 /** WIPE plus the approved 092 tables that exist here: the tables this reset is allowed to empty with their rows */
 export async function approvedWipeSet(q: Q): Promise<string[]> {
-  return [...WIPE, ...await presentDependents(q), ...await presentTables(q, WIPE_ACTIVITY_IF_PRESENT)];
+  return [...WIPE, ...await presentDependents(q), ...await presentTables(q, WIPE_ACTIVITY_IF_PRESENT), ...await presentTables(q, WIPE_META_AGENCY_IF_PRESENT)];
 }
 
 /**

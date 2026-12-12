@@ -58,7 +58,10 @@ test('5. it manages what it added (rename, dates, off); the office\'s campaign: 
   assert.equal((await h.call(tA, 'PATCH', `/partner/campaigns/${mine}`, { endsOn: '2026-11-01' })).status, 400, 'end before start');
   assert.equal((await h.call(tA, 'PATCH', `/partner/campaigns/${officeCamp}`, { name: 'x-renamed' })).status, 403);
   assert.equal((await camp(officeCamp)).name, 'حملة الإدارة');
-  assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaCampaignIds: ['120200000001'] })).status, 200, 'Meta link as before');
+  // 124 (review R2-1): a typed Meta campaign id the company does not hold on its own selected ad account is refused
+  const typed = await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaCampaignIds: ['120200000001'] });
+  assert.equal(typed.status, 409, JSON.stringify(typed.body));
+  assert.equal(typed.body.error.details.reason, 'meta_campaign_not_held');
   const lead = await h.call(tA, 'POST', '/partner/leads', { campaignId: mine, fullName: 'عميل الحملة', phone: '01011112299' });
   assert.equal(lead.status, 201, JSON.stringify(lead.body));
 });

@@ -1,5 +1,6 @@
 name: Meta leads sync (scheduled)
-# Also knocks /integrations/meta/insights/run (hourly on the server) and /kpi/auto/scheduled (owner-approved KPI formulas).
+# Also knocks /integrations/meta/insights/run (hourly on the server), /integrations/meta/agency-sync/run (each marketing
+# company's own Meta connection, migration 122) and /kpi/auto/scheduled (owner-approved KPI formulas).
 # Knocks on the API so the linked Meta campaigns' leads are pulled without anyone opening the app (the webhook stays the
 # real-time path; this is the safety net for missed deliveries). The server decides: one run at a time (a 5-minute claim;
 # a run lives at most 30 s), and every Meta lead comes in once (leads.meta_lead_id + a per-lead lock).
@@ -80,6 +81,9 @@ jobs:
           knock /integrations/meta/sync/run || status=1
           # Ads Insights: the server runs it at most hourly (a knock inside the hour answers "recent")
           knock /integrations/meta/insights/run || status=1
+          # 122: every marketing company's own Meta connection (campaigns, leads, insights) — each with its own token;
+          # before 122 is applied the server answers { ran: false, reason: "not_installed" } (green, with a notice)
+          knock /integrations/meta/agency-sync/run || status=1
           # automatic KPIs (only owner-approved formulas; with none approved nothing is written): once an hour (the :07
           # knock), at the nightly catch-up and on a manual dispatch
           if [ "$(date -u +%M)" -lt 15 ] || [ "${EVENT_SCHEDULE}" = "40 23 * * *" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then

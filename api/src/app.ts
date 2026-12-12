@@ -33,6 +33,7 @@ import { leadsExtraModule } from './modules/leads2.ts';
 import { leadsStagesDealsModule } from './modules/leads3.ts';
 import { integrationsModule } from './modules/integrations.ts';
 import { partnersModule } from './modules/partners.ts';
+import { metaAgencyModule } from './modules/meta_agency.ts';
 import { devicesModule } from './modules/devices.ts';
 import { backupModule } from './modules/backup.ts';
 import { payoutsModule } from './modules/payouts.ts';
@@ -85,6 +86,6 @@ export function buildRouter(ctx: Ctx): Router {
     }
   });
   for (const m of [authModule, devicesModule, employeesModule, orgModule, attendanceModule, requestsModule, kpiModule,
-    evaluationsModule, reportsModule, financeModule, dashboardModule, notificationsModule, trackingModule, exitIncidentsModule, notificationPrefsModule, legacyModule, outingsModule, companyModule, custodyModule, backupModule, payoutsModule, commissionsModule, cashModule, salesModule, payrollBatchesModule, expenseClassesModule, brokerageModule, financeDashboardModule, yearClosingModule, companyPayoutsModule, campaignSpendModule, formsModule, projectFormsModule, appDocTemplatesModule, dataResetModule, ownerDashboardModule, employeeCallModule, exclusiveModule, integrationsModule, marketingModule, partnersModule, leadsStagesDealsModule, leadsExtraModule, leadsDailyModule, leadsModule, permissionsModule, walletModule]) m(r, ctx);
+    evaluationsModule, reportsModule, financeModule, dashboardModule, notificationsModule, trackingModule, exitIncidentsModule, notificationPrefsModule, legacyModule, outingsModule, companyModule, custodyModule, backupModule, payoutsModule, commissionsModule, cashModule, salesModule, payrollBatchesModule, expenseClassesModule, brokerageModule, financeDashboardModule, yearClosingModule, companyPayoutsModule, campaignSpendModule, formsModule, projectFormsModule, appDocTemplatesModule, dataResetModule, ownerDashboardModule, employeeCallModule, exclusiveModule, integrationsModule, marketingModule, partnersModule, metaAgencyModule, leadsStagesDealsModule, leadsExtraModule, leadsDailyModule, leadsModule, permissionsModule, walletModule]) m(r, ctx);
   return r;
 }

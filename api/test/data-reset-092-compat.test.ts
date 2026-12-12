@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { harness, cast, regrantAppRole, type Harness } from './helpers.ts';
 import { migrate } from '../src/migrate-core.ts';
-import { WIPE, WIPE_IF_PRESENT, WIPE_ACTIVITY_IF_PRESENT, approvedWipeSet, externalDependentTables } from '../src/modules/data-reset.ts';
+import { WIPE, WIPE_IF_PRESENT, WIPE_ACTIVITY_IF_PRESENT, WIPE_META_AGENCY_IF_PRESENT, approvedWipeSet, externalDependentTables } from '../src/modules/data-reset.ts';
 
 /**
  * The owner's data reset on the real schemas, before and after migration 092 (marketing intelligence).
@@ -16,6 +16,8 @@ import { WIPE, WIPE_IF_PRESENT, WIPE_ACTIVITY_IF_PRESENT, approvedWipeSet, exter
  */
 const M092 = '092_marketing_intelligence.sql';
 const NEW_092 = [...WIPE_IF_PRESENT, ...WIPE_ACTIVITY_IF_PRESENT];
+/** 122 (multi-agency Meta) is installed in this file's database: its company tables are approved, emptied with the companies */
+const META_122 = WIPE_META_AGENCY_IF_PRESENT;
 
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
 // TEST_APP_ROLE=1 (api-ci's least-privilege run): the API connects as the runtime role, which has no TRUNCATE by
@@ -102,7 +104,7 @@ test('pre-092 schema: with brokerage_deals empty the reset succeeds; the empty d
   if (APP_ROLE) return refusedUnderRuntimeRole(['leads', 'lead_campaigns', 'marketing_companies']);
   const r = await confirmed();
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.deepEqual(Object.keys(r.body.wiped).sort(), [...WIPE, ...ext].sort(), 'the approved list plus the (empty) dependents');
+  assert.deepEqual(Object.keys(r.body.wiped).sort(), [...WIPE, ...META_122, ...ext].sort(), 'the approved list plus the (empty) dependents');
   for (const t of ext) assert.equal(r.body.wiped[t], 0, `${t} was empty`);
   for (const t of ['leads', 'lead_campaigns', 'marketing_companies']) assert.equal(await count(t), 0, t);
 });
@@ -154,7 +156,7 @@ test('post-092 schema (the real 092 through the real runner): the 092 tables are
   const empsBefore = (await h.db.query(`SELECT * FROM employees ORDER BY id`)).rows;
   const r = await confirmed();
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.deepEqual(Object.keys(r.body.wiped).sort(), [...WIPE, ...NEW_092, ...ext].sort());
+  assert.deepEqual(Object.keys(r.body.wiped).sort(), [...WIPE, ...NEW_092, ...META_122, ...ext].sort());
   assert.equal(r.body.wiped.lead_quality_events, 1);
   assert.equal(r.body.wiped.lead_campaign_owners, 1, 'recorded by 092\'s trigger');
   assert.equal(r.body.wiped.meta_insights_daily, 1);

@@ -219,6 +219,10 @@ export async function metaFetch(url: string, init?: RequestInit): Promise<any> {
   if (!res.ok || g?.error) {
     const err: any = new Error(typeof g?.error?.message === 'string' ? g.error.message : `Meta ${res.status}`);
     err.metaCode = Number(g?.error?.code) || null;   // Meta's error code (rate limits: 4, 17, 32, 613, 80000–80014)
+    err.metaSubcode = Number(g?.error?.error_subcode) || null;
+    // Meta's own explanation for the person (Marketing API validation errors): kept for diagnostics, redacted by the caller
+    if (typeof g?.error?.error_user_title === 'string') err.metaUserTitle = g.error.error_user_title;
+    if (typeof g?.error?.error_user_msg === 'string') err.metaUserMessage = g.error.error_user_msg;
     err.httpStatus = res.status;
     throw err;
   }

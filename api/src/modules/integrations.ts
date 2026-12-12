@@ -15,6 +15,8 @@ import { seal, unseal } from '../lib/secretbox.ts';
 import { deletionStatusPage, processDeletionRequest, processPendingDeletions, recordDeletionRequest } from './meta_deletion.ts';
 import { LEAD_FIELDS, SYNC_OUTCOME, graph, pageToken, runScheduledMetaSync, syncMeta, takeMetaLead } from './meta_sync.ts';
 import { hasBackupToken } from '../lib/backup-token.ts';
+import { agencyInstalled, companyOAuthCallback, companyPageTokens, forgetCompanyMetaUser } from './meta_agency.ts';
+import { parseCompanyActor } from '../lib/meta-agency.ts';
 import { metaAppSecrets, metaSignatureOk } from '../lib/meta-signature.ts';
 import {
   META_SCOPES, META_SCOPES_INSIGHTS, META_SCOPES_REQUIRED, STATE_ACTION, grantedScopes, insightsGranted, callbackPage, codeExchangeUrl, dialogUrl, graphBase, longLivedUrl, metaFetch, missingScopes,
@@ -544,6 +546,10 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     const now = clock();
     const st = verifyState(req.query.get('state'), now);
     const invalidLink = () => page(400, false, 'الرابط ده مش صالح', 'ابدأ الربط تاني من التطبيق (الرابط بيتستخدم مرة واحدة وبينتهي بعد 10 دقايق).');
+    // a marketing company's own connection (122): its state names the company and the person — handled on its own path,
+    // never touching the office's connection
+    const co = st.ok ? parseCompanyActor(st.actorId) : null;
+    if (st.ok && co) return companyOAuthCallback(db, now, co, st.actorId, st.nonce, req.query, page);
     if (!st.ok || !isUuid(st.actorId)) return invalidLink();
     const used = await one(db, `UPDATE action_otps SET used_at = $4
         WHERE employee_id = $1::uuid AND action = $2 AND code_hash = $3 AND used_at IS NULL AND expires_at > $4 RETURNING id`,
@@ -600,8 +606,10 @@ export const integrationsModule: Module = (r, { db, clock }) => {
    * and attribution are untouched. Anything else (bad signature, another person) changes nothing.
    */
   const forgetMetaUser = async (userId: string, why: string) => {
+    // the companies this person connected (122) stop using that token, whatever the office's state
+    const companies = await db.tx((q) => forgetCompanyMetaUser(q, metaUserHash(userId), 'Meta: the app was removed from the account that connected the company — reconnect', clock()));
     const it = await one(db, `SELECT meta_user_hash FROM integrations WHERE source = 'meta'`);
-    if (!it?.meta_user_hash || it.meta_user_hash !== metaUserHash(userId)) return false;
+    if (!it?.meta_user_hash || it.meta_user_hash !== metaUserHash(userId)) return companies > 0;
     await db.tx(async (q) => {
       await q.query(`UPDATE integrations SET access_token = NULL, meta_user_hash = NULL, meta_scopes = NULL, last_error = $2, updated_at = $3 WHERE source = $1`,
         ['meta', why, clock()]);
@@ -1165,25 +1173,34 @@ export const integrationsModule: Module = (r, { db, clock }) => {
       throw new AppError('unauthenticated', 'Bad signature');
     }
     const it = await row('meta');
-    if (!it?.active || (!it.access_token && !(await one(db, `SELECT 1 FROM meta_pages LIMIT 1`)))) return ok({ ok: true, skipped: 'off' });
+    const officeOn = !!it?.active && (!!it.access_token || !!(await one(db, `SELECT 1 FROM meta_pages LIMIT 1`)));
+    // 122: a marketing company's own pages deliver here too (one app, one webhook) — read with that company's page token
+    const companiesOn = await agencyInstalled(db) && !!(await one(db, `SELECT 1 FROM meta_assets a JOIN meta_connections c ON c.id = a.connection_id
+        WHERE a.kind = 'page' AND a.leadgen_subscribed AND c.status = 'active' LIMIT 1`));
+    if (!officeOn && !companiesOn) return ok({ ok: true, skipped: 'off' });
     const b = obj(req.body);
     const now = clock();
     let added = 0;
     for (const entry of Array.isArray(b.entry) ? b.entry : []) {
-      // the page the lead came on: read back with that page's token (several pages, 081), else the office's
-      const token = await pageToken(db, /^[0-9]{3,30}$/.test(String(entry?.id ?? '')) ? String(entry.id) : null);
+      const pageId = /^[0-9]{3,30}$/.test(String(entry?.id ?? '')) ? String(entry.id) : null;
+      // the page the lead came on: the office's page token (several pages, 081) / the office's, else the token of a company
+      // that holds the page (its client granted it access) — tried in turn until one reads the lead
+      const tokens: string[] = [];
+      if (officeOn) { const t = await pageToken(db, pageId); if (t) tokens.push(t); }
+      if (pageId && companiesOn) tokens.push(...await companyPageTokens(db, pageId));
       for (const change of Array.isArray(entry?.changes) ? entry.changes : []) {
         if (change?.field !== 'leadgen') continue;
         const leadgen = String(change.value?.leadgen_id ?? '').replace(/\D/g, '');
         if (!leadgen) continue;
         try {
-          if (!token) throw new Error('no token for this page');
+          if (!tokens.length) throw new Error('no token for this page');
           // the lead itself is read back from Meta (a forged id just fails here); only the chosen Meta campaigns come in
-          const g = await graph(`${leadgen}?fields=${LEAD_FIELDS}`, token);
-          const pageId = /^[0-9]{3,30}$/.test(String(entry?.id ?? '')) ? String(entry.id) : null;
+          let g: any = null; let last: unknown = null;
+          for (const token of tokens) { try { g = await graph(`${leadgen}?fields=${LEAD_FIELDS}`, token); break; } catch (e) { last = e; } }
+          if (!g) throw last ?? new Error('the lead could not be read');
           if (await takeMetaLead(db, g, now, { source: 'meta_webhook', pageId }) === 'added') added++;
         } catch (e: any) {
-          await noteError('meta', e?.message ?? String(e));
+          await noteError('meta', safeMetaError(e));
         }
       }
     }

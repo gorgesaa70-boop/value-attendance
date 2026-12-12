@@ -137,6 +137,7 @@ export const RUNTIME_DELETE_TABLES = ['web_push_subscriptions', 'role_permission
   'expense_group_categories',
   // «إنجاز» a repeated lead (leads.ts duplicate-resolve): the repeat — or the original — goes with its own records
   'leads', 'lead_actions', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp'];
+  // (122's meta_project_assets / meta_ad_sets: no longer deleted from since 124 — no campaign builder, no project assets)
 const APP_ROLE = 'va_app_test', APP_PW = 'app-role-test-only';
 /** DELETE on the runtime tables that exist now (idempotent) — like rerunning the role script after a migration */
 async function grantRuntimeDeletes(q: { query: (sql: string) => Promise<unknown> }) {

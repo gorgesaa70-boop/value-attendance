@@ -7,6 +7,7 @@ import { adminOfficerSql, audit, authenticate, has, teamMemberIds, type Actor } 
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
 import { refreshClientInDrafts } from './project-forms.ts';
+import { guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 
 /**
  * نظام الليدز — see db/migrations/055_leads.sql.
@@ -1033,45 +1034,66 @@ export const leadsModule: Module = (r, { db, clock }) => {
     return id;
   };
   /** the Meta campaigns whose leads come to it (075): metaCampaignIds in the body; absent = unchanged. One Meta campaign feeds
-   *  one of our campaigns only — taken from any other. */
-  const campaignMeta = async (q: Q, b: Record<string, unknown>, id: string) => {
-    if (b.metaCampaignIds === undefined) return;
+   *  one of our campaigns only — moved from another campaign of the SAME owner (the office, or the same company); one mapped
+   *  by another owner, or held by a marketing company on its own ad account, is refused (124, review R2-2: guardMappingWrite) */
+  const campaignMetaIds = (b: Record<string, unknown>) => {
+    if (b.metaCampaignIds === undefined) return undefined;
     if (!Array.isArray(b.metaCampaignIds) || b.metaCampaignIds.length > 50) throw invalid('حملات Meta مش صحيحة', { field: 'metaCampaignIds' });
     const ids = [...new Set(b.metaCampaignIds.map((x) => String(x).trim()))];
     if (ids.some((x) => !/^[0-9]{3,30}$/.test(x))) throw invalid('رقم حملة Meta لازم يكون أرقام بس', { field: 'metaCampaignIds' });
+    return ids;
+  };
+  const campaignMeta = async (q: Q, ids: string[] | undefined, id: string, owner: string | null, prev: string[]) => {
+    if (ids === undefined) return;
+    await guardMappingWrite(q, { id, company: owner, asPartner: false }, ids, prev);
     await q.query(`UPDATE lead_campaigns SET meta_campaign_ids = ARRAY(SELECT x FROM unnest(meta_campaign_ids) x WHERE NOT x = ANY($2::text[]))
-                    WHERE id <> $1 AND meta_campaign_ids && $2::text[]`, [id, ids]);
+                    WHERE id <> $1 AND meta_campaign_ids && $2::text[] AND marketing_company_id IS NOT DISTINCT FROM $3`, [id, ids, owner]);
     // a Meta campaign newly linked: what it already has is pulled from Meta (its last 90 days), then it follows by itself
     await q.query(`UPDATE lead_campaigns SET meta_campaign_ids = $2,
                      meta_synced_at = CASE WHEN $2::text[] <@ meta_campaign_ids THEN meta_synced_at END WHERE id = $1`, [id, ids]);
-    if (ids.length) {
-      const { syncMeta } = await import('./meta_sync.ts');
-      await syncMeta(db, clock(), { campaignId: id, deadlineMs: 8000 }).catch(() => undefined);
-    }
+  };
+  const pullMeta = async (ids: string[] | undefined, id: string) => {
+    if (!ids?.length) return;
+    const { syncMeta } = await import('./meta_sync.ts');
+    await syncMeta(db, clock(), { campaignId: id, deadlineMs: 8000 }).catch(() => undefined);
   };
   r.post('/leads/campaigns', async (req) => {
     const a = await auth(req);
     if (!canConfig(a)) throw forbidden();
     const c = await readCampaign(db, obj(req.body));
     const company = await campaignCompany(obj(req.body), null);
-    const x = await one(db, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
-    await campaignMeta(db, obj(req.body), x.id);
-    await audit(db, a.id, 'lead.campaign.create', 'lead_campaign', x.id, undefined, x);
+    const ids = campaignMetaIds(obj(req.body));
+    const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      const x = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
+      await campaignMeta(q, ids, x.id, company, []);
+      await audit(q, a.id, 'lead.campaign.create', 'lead_campaign', x.id, undefined, x);
+      return x;
+    }));
+    await pullMeta(ids, x.id);
     return ok({ campaign: { id: x.id } }, 201);
   });
   r.patch('/leads/campaigns/:id', async (req) => {
     const a = await auth(req);
     if (!canConfig(a)) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
-    const old = await one(db, `SELECT * FROM lead_campaigns WHERE id = $1`, [req.params.id]);
-    if (!old) throw notFound();
-    const c = await readCampaign(db, obj(req.body), old);
-    const company = await campaignCompany(obj(req.body), old.marketing_company_id);
-    const x = await one(db, `UPDATE lead_campaigns SET name = $2, channel_id = $3, project_id = $4, starts_on = $5, ends_on = $6, cost = $7, active = $8,
-        marketing_company_id = $9 WHERE id = $1 RETURNING *`, [old.id, c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, company]);
-    await campaignMeta(db, obj(req.body), old.id);
-    await audit(db, a.id, 'lead.campaign.update', 'lead_campaign', old.id, old, x);
+    const pre = await one(db, `SELECT * FROM lead_campaigns WHERE id = $1`, [req.params.id]);
+    if (!pre) throw notFound();
+    const c = await readCampaign(db, obj(req.body), pre);
+    const company = await campaignCompany(obj(req.body), pre.marketing_company_id);
+    const ids = campaignMetaIds(obj(req.body));
+    const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      const old = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!old) throw notFound();
+      // a campaign that receives a Meta campaign a marketing company holds does not move to another owner here
+      if (company !== old.marketing_company_id) await guardCompanyChange(q, old.id, ids ?? old.meta_campaign_ids ?? [], company);
+      const x = await one(q, `UPDATE lead_campaigns SET name = $2, channel_id = $3, project_id = $4, starts_on = $5, ends_on = $6, cost = $7, active = $8,
+          marketing_company_id = $9 WHERE id = $1 RETURNING *`, [old.id, c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, company]);
+      await campaignMeta(q, ids, old.id, company, old.meta_campaign_ids ?? []);
+      await audit(q, a.id, 'lead.campaign.update', 'lead_campaign', old.id, old, x);
+      return x;
+    }));
+    await pullMeta(ids, x.id);
     return ok({ campaign: { id: x.id } });
   });
   r.patch('/leads/settings', async (req) => {

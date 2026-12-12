@@ -22,6 +22,7 @@ import '../login/otp_page.dart';
 import '../../services/api_service.dart';
 import '../notifications/notifications_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import 'meta_ads_page.dart';
 
 /// the company's logo (its «صورة الملف الشخصي»), loaded once
 class PartnerLogo {
@@ -277,6 +278,17 @@ class _PartnerProfilePageState extends State<PartnerProfilePage> {
                         if (ll(data['campaigns']).isEmpty) _row(Icons.ads_click_rounded, 'الحملات', 'مفيش حملات مربوطة', sub),
                         for (final c in ll(data['campaigns']))
                           _row(Icons.ads_click_rounded, '${c['name']}', c['active'] == true ? 'شغالة' : 'موقوفة', sub),
+                      ], textColor),
+                      // 122 — the company's own Meta connection, assets, campaigns and reports (every role: the server decides what each may do)
+                      _section('إعلانات Meta', [
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.campaign_rounded, color: primaryColor),
+                          title: Text('ربط Meta والحملات والتقارير', style: TextStyle(color: textColor, fontWeight: FontWeight.w700)),
+                          subtitle: Text('حسابات الإعلانات وصفحات العملاء بتوع شركتك', style: TextStyle(color: sub)),
+                          trailing: Icon(Icons.chevron_left_rounded, color: sub),
+                          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MetaAdsPage())),
+                        ),
                       ], textColor),
                       if (me['canManageTeam'] == true) ...[
                         Text('فريق الشركة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: textColor)),

@@ -41,6 +41,14 @@ export class MetaLeadRejected extends Error {
 export interface MetaLeadOrigin { source: 'meta_webhook' | 'meta_sync'; pageId?: string | null }
 const metaIdOrNull = (v: unknown) => { const x = String(v ?? ''); return META_ID.test(x) ? x : null; };
 
+let adAccountColumn: boolean | null = null;
+/** whether leads.meta_ad_account_id exists (migration 124); remembered once it does */
+async function leadsHaveAdAccount(q: Q): Promise<boolean> {
+  if (adAccountColumn) return true;
+  adAccountColumn = !!(await one(q, `SELECT 1 FROM information_schema.columns WHERE table_name = 'leads' AND column_name = 'meta_ad_account_id'`));
+  return adAccountColumn;
+}
+
 export async function takeMetaLead(db: Db, g: any, now: Date, origin: MetaLeadOrigin = { source: 'meta_sync' }): Promise<'added' | 'skipped' | 'exists' | 'unlinked'> {
   const metaId = String(g?.id ?? '').replace(/\D/g, '');
   if (metaId && await one(db, `SELECT 1 FROM leads WHERE meta_lead_id = $1`, [metaId])) return 'exists';
@@ -73,11 +81,21 @@ export async function takeMetaLead(db: Db, g: any, now: Date, origin: MetaLeadOr
     const l = await deliverLead(q, x, (c.assign_mode ?? 'turn') as RouteMode, c.form_assignees ?? [], now, 'فيسبوك', c.name ?? '');
     if (metaId) await q.query(`UPDATE leads SET meta_lead_id = $2 WHERE id = $1`, [l.id, metaId]);
     // attribution (092), once, as Meta gave it: an id Meta did not send stays NULL; the marketing company is the campaign's
-    // owner at this moment (a later ownership change never rewrites it — leads_attribution_once)
-    await q.query(`UPDATE leads SET meta_page_id = $2, meta_form_id = $3, meta_campaign_id = $4, meta_adset_id = $5, meta_ad_id = $6,
-        attributed_company_id = $7, attributed_at = $8, attribution_source = $9 WHERE id = $1 AND attribution_source IS NULL`,
-      [l.id, metaIdOrNull(origin.pageId), metaIdOrNull(g?.form_id), metaIdOrNull(g?.campaign_id), metaIdOrNull(g?.adset_id),
-        metaIdOrNull(g?.ad_id), c.marketing_company_id ?? null, now, origin.source]);
+    // owner at this moment (a later ownership change never rewrites it — leads_attribution_once). 124: with it, the ad
+    // account the agency runs the Meta campaign on (its current record, on an ad account it selected); NULL when unknown
+    // (the office's own campaigns, or before the agency imported it)
+    const attr = [l.id, metaIdOrNull(origin.pageId), metaIdOrNull(g?.form_id), metaIdOrNull(g?.campaign_id), metaIdOrNull(g?.adset_id),
+      metaIdOrNull(g?.ad_id), c.marketing_company_id ?? null, now, origin.source];
+    if (await leadsHaveAdAccount(q)) {
+      await q.query(`UPDATE leads SET meta_page_id = $2, meta_form_id = $3, meta_campaign_id = $4, meta_adset_id = $5, meta_ad_id = $6,
+          attributed_company_id = $7, attributed_at = $8, attribution_source = $9,
+          meta_ad_account_id = (SELECT a.external_id FROM meta_ad_campaigns mc JOIN meta_assets a ON a.id = mc.ad_account_id AND a.company_id = mc.company_id
+            WHERE $4::text IS NOT NULL AND mc.meta_campaign_id = $4 AND mc.company_id = $7 AND mc.superseded_at IS NULL AND a.selected LIMIT 1)
+          WHERE id = $1 AND attribution_source IS NULL`, attr);
+    } else {
+      await q.query(`UPDATE leads SET meta_page_id = $2, meta_form_id = $3, meta_campaign_id = $4, meta_adset_id = $5, meta_ad_id = $6,
+          attributed_company_id = $7, attributed_at = $8, attribution_source = $9 WHERE id = $1 AND attribution_source IS NULL`, attr);
+    }
     return l;
   });
   return lead === 'exists' ? 'exists' : lead ? 'added' : 'skipped';
