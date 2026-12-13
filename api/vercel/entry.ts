@@ -42,11 +42,11 @@ export function pooledUrl(raw: string | undefined): string | undefined {
 
 /** the real API: loaded once per instance, only when the guard allows it */
 async function loadApi(): Promise<Handler> {
-  const [{ createDb }, { buildRouter }, { createHandler }, { systemClock }, { resolveDomainUrls, createDbs, SPLIT_ENABLED }, { createRouterDb }] = await Promise.all([
+  const [{ createDb }, { buildRouter }, { createHandler }, { systemClock }, { resolveDomainUrls, createDbs, SPLIT_ENABLED, splitSetting }, { createRouterDb }] = await Promise.all([
     import('../src/db.ts'), import('../src/app.ts'), import('../src/http/router.ts'), import('../src/lib/time.ts'),
     import('../src/db-split.ts'), import('../src/db-router.ts'),
   ]);
-  // the 4 domain databases (db-split.ts): until the split is enabled in code, all four are DATABASE_URL
+  // the 4 domain databases (db-split.ts): unless SPLIT_ENABLED is exactly "true", all four are DATABASE_URL
   let resolved: ReturnType<typeof resolveDomainUrls>;
   try { resolved = resolveDomainUrls(process.env); } catch (e: any) {
     return refuse(503, { code: 'not_configured', message: String(e?.message ?? e) });
@@ -75,6 +75,7 @@ async function loadApi(): Promise<Handler> {
     ...(process.env.CORS_ORIGINS ?? '').split(','),
   ].map((s) => s.trim()).filter(Boolean))];
   const log = (o: object) => console.log(JSON.stringify({ t: new Date().toISOString(), ...o }));
+  log({ level: splitSetting(process.env) === 'invalid' ? 'warn' : 'info', msg: 'database mode', split: splitSetting(process.env), splitEnabled: SPLIT_ENABLED });
   if (resolved.ignored.length)
     log({ level: 'warn', msg: 'single-database build: domain database variables are set but not used yet', ignored: resolved.ignored });
   const dbs = createDbs(resolved.urls, (direct) => resilientDb(pooledUrl(direct)!, direct));

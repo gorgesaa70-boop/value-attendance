@@ -1,6 +1,6 @@
 name: Split staging (4 test databases, real API)
 # Phase D of «خطة تقسيم فاليو نيفو على 4 قواعد بيانات»: an ISOLATED, temporary staging deployment of the API, built with
-# SPLIT_ENABLED = true, started as a real HTTP server on the runner and connected to the four Neon TEST targets of the
+# SPLIT_ENABLED=true (environment), started as a real HTTP server on the runner and connected to the four Neon TEST targets of the
 # «split-drill» environment (pinned in .github/split-drill.targets.json — production's endpoint is refused before the API
 # starts). The API connects as its own staging role (valunivo_stg, a member of valunivo_app, password generated in this
 # job and never stored); synthetic identities only; mail, push and FCM are not configured, so nothing leaves the runner
@@ -43,11 +43,8 @@ jobs:
       - run: npm ci --include=dev
       - name: Only the pinned test targets (production refused)
         run: SPLIT_CONFIRM=yes npx tsx ../tools/split/split.mts targets > /tmp/targets.json && grep -c '"name"' /tmp/targets.json
-      - name: Staging build — SPLIT_ENABLED = true (this runner only; the committed source stays single-database)
-        run: |
-          sed -i 's/^export const SPLIT_ENABLED = false;$/export const SPLIT_ENABLED = true;/' src/db-split.ts
-          grep -q '^export const SPLIT_ENABLED = true;$' src/db-split.ts
-          echo "deployed commit: $GITHUB_SHA (SPLIT_ENABLED patched on the runner)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Deployed commit (unpatched source; split mode comes from SPLIT_ENABLED=true below)
+        run: echo "deployed commit: $GITHUB_SHA (SPLIT_ENABLED=true set in the environment of this runner only)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Staging role valunivo_stg on the four targets (fresh random password, never stored)
         run: |
           STG_PW="$(openssl rand -hex 24)"; echo "::add-mask::$STG_PW"
@@ -76,10 +73,11 @@ jobs:
           SK="$(openssl rand -hex 32)"; echo "::add-mask::$SK"
           # no DATABASE_URL, no mail, no push, no FCM: only the four test databases and R2's staging/ prefix
           env -u SPLIT_SOURCE_URL -u SPLIT_URL_CORE -u SPLIT_URL_CRM -u SPLIT_URL_FINANCE -u SPLIT_URL_REALESTATE \
-            PORT=8095 HOST=127.0.0.1 BACKUP_TOKEN="$BT" SECRETS_KEY="$SK" FILES_ENV=staging \
+            SPLIT_ENABLED=true PORT=8095 HOST=127.0.0.1 BACKUP_TOKEN="$BT" SECRETS_KEY="$SK" FILES_ENV=staging \
             nohup node --import tsx src/server.ts > /tmp/api.log 2>&1 &
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8095/healthz >/dev/null 2>&1 && break; sleep 1; done
           curl -fsS http://127.0.0.1:8095/healthz; echo; head -3 /tmp/api.log
+          grep -q '"msg":"database mode","split":"on","splitEnabled":true' /tmp/api.log || { echo "::error::the API did not start in split mode"; exit 1; }
       - name: Integration over HTTP (auth, core, crm, finance, realestate, files, sync)
         id: e2e
         continue-on-error: true

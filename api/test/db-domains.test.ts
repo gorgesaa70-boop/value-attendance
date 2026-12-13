@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { harness } from './helpers.ts';
 import { TABLE_DOMAIN, IN_EVERY_DATABASE, DOMAINS } from '../src/db-domains.ts';
-import { resolveDomainUrls, createDbs, singleDbs, URL_VARIABLE } from '../src/db-split.ts';
+import { resolveDomainUrls, createDbs, singleDbs, URL_VARIABLE, splitEnabled, splitSetting } from '../src/db-split.ts';
 import { sqlUses, crossDomain } from '../src/lib/sql-domains.ts';
 import type { Db } from '../src/db.ts';
 
@@ -40,10 +40,10 @@ test('single-database build: every domain uses DATABASE_URL whatever the domain 
   assert.throws(() => resolveDomainUrls({}), /DATABASE_URL is not set/);
 });
 
-test('split build: all four variables or none — never a half split', () => {
+test('split build: all four variables, never a half split or none', () => {
   const all = Object.fromEntries(DOMAINS.map((d) => [URL_VARIABLE[d], `postgres://h/${d}`]));
   assert.deepEqual(resolveDomainUrls(all, true).urls, { core: 'postgres://h/core', crm: 'postgres://h/crm', finance: 'postgres://h/finance', realestate: 'postgres://h/realestate' });
-  assert.deepEqual(resolveDomainUrls({ DATABASE_URL: 'postgres://h/x' }, true).urls.finance, 'postgres://h/x');
+  assert.throws(() => resolveDomainUrls({ DATABASE_URL: 'postgres://h/x' }, true), /all of/);   // split on, no domain URLs ⇒ refuse
   assert.throws(() => resolveDomainUrls({ DATABASE_URL: 'postgres://h/x', DATABASE_URL_CRM: 'postgres://h/crm' }, true), /all of/);
 });
 
@@ -66,4 +66,16 @@ test('cross-database SQL never grows (phase 1 lowers this baseline module by mod
   for (const [f, n] of Object.entries(now.crossPerFile)) if (n > (base.crossPerFile[f] ?? 0)) grown.push(`${f}: ${base.crossPerFile[f] ?? 0} → ${n}`);
   assert.deepEqual(grown, [], 'a new statement joins tables of two databases: query each database separately and merge in code');
   assert.ok(now.business <= base.business, `business cross-database statements ${base.business} → ${now.business}`);
+});
+
+test('SPLIT_ENABLED: only the exact value "true" turns the split on; everything else is the legacy single database', () => {
+  for (const v of [undefined, '', 'false', '0', '1', 'TRUE', 'True', ' true', 'true ', 'yes', 'on'])
+    assert.equal(splitEnabled({ SPLIT_ENABLED: v }), false, JSON.stringify(v));
+  assert.equal(splitEnabled({}), false);
+  assert.equal(splitEnabled({ SPLIT_ENABLED: 'true' }), true);
+  assert.equal(splitSetting({}), 'off'); assert.equal(splitSetting({ SPLIT_ENABLED: 'false' }), 'off');
+  assert.equal(splitSetting({ SPLIT_ENABLED: 'true' }), 'on'); assert.equal(splitSetting({ SPLIT_ENABLED: 'TRUE' }), 'invalid');
+  // off ⇒ the four domain variables are ignored, every domain on DATABASE_URL
+  const four = { DATABASE_URL: 'postgres://h/x', DATABASE_URL_CORE: 'postgres://h/core', DATABASE_URL_CRM: 'postgres://h/crm', DATABASE_URL_FINANCE: 'postgres://h/finance', DATABASE_URL_REALESTATE: 'postgres://h/realestate' };
+  assert.equal(new Set(Object.values(resolveDomainUrls(four, splitEnabled({ SPLIT_ENABLED: 'yes' })).urls)).size, 1);
 });

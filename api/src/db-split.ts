@@ -5,11 +5,25 @@ import { DOMAINS, type Domain } from './db-domains.ts';
  * The 4 database connections (plan «خطة تقسيم فاليو نيفو», phase 0).
  *
  * Each domain reads its own variable — DATABASE_URL_CORE / _CRM / _FINANCE / _REALESTATE — and falls back to
- * DATABASE_URL. While SPLIT_ENABLED is false (this build: the queries that join tables of two domains are not yet
- * rewritten — phase 1) every domain uses the SAME database whatever the variables say: a variable set too early can
- * never send part of the writes to an empty database. One pool per distinct connection string.
+ * DATABASE_URL. While SPLIT_ENABLED is false every domain uses the SAME database whatever the variables say: a variable
+ * set too early can never send part of the writes to an empty database. One pool per distinct connection string.
+ *
+ * SPLIT_ENABLED comes from the environment variable of the same name and is on ONLY for the exact value "true".
+ * Unset, empty, "1", "TRUE", "yes", anything else ⇒ off (legacy single database), so a typo can never switch the split
+ * on. When on, all four DATABASE_URL_* must be set (resolveDomainUrls throws otherwise and the API refuses to start).
  */
-export const SPLIT_ENABLED = false;
+export function splitEnabled(env: Record<string, string | undefined>): boolean {
+  return env.SPLIT_ENABLED === 'true';
+}
+
+/** "invalid" when the variable is set to something other than "true"/"false" (logged at startup, treated as off) */
+export function splitSetting(env: Record<string, string | undefined>): 'on' | 'off' | 'invalid' {
+  const v = env.SPLIT_ENABLED;
+  if (v === 'true') return 'on';
+  return v === undefined || v === '' || v === 'false' ? 'off' : 'invalid';
+}
+
+export const SPLIT_ENABLED = splitEnabled(process.env);
 
 export const URL_VARIABLE: Record<Domain, string> = {
   core: 'DATABASE_URL_CORE', crm: 'DATABASE_URL_CRM', finance: 'DATABASE_URL_FINANCE', realestate: 'DATABASE_URL_REALESTATE',
@@ -46,10 +60,11 @@ export function resolveDomainUrls(env: Record<string, string | undefined>, enabl
     }
   }
   if (enabled) {
-    // all four or none: a half-configured split would read some domains from the old database and some from the new
+    // all four: a half-configured split would read some domains from the old database and some from the new, and none
+    // would run the split's routing over one database
     const set = DOMAINS.filter((d) => env[URL_VARIABLE[d]]);
-    if (set.length && set.length !== DOMAINS.length)
-      throw new Error(`split needs all of ${DOMAINS.map((d) => URL_VARIABLE[d]).join(', ')} or none; set: ${set.map((d) => URL_VARIABLE[d]).join(', ')}`);
+    if (set.length !== DOMAINS.length)
+      throw new Error(`SPLIT_ENABLED=true needs all of ${DOMAINS.map((d) => URL_VARIABLE[d]).join(', ')}; set: ${set.map((d) => URL_VARIABLE[d]).join(', ') || 'none'}`);
   }
   return { urls, ignored };
 }
