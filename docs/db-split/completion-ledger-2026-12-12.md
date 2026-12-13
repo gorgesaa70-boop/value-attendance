@@ -367,3 +367,106 @@ workflows جديدة: `split-staging` و`db-split-drill` (push لهذا الفر
 **NO-GO للنقل الرسمي إلى الأربع قواعد** حتى: تدريب `schema prepare copy verify` من فرع إنتاج جديد يحمل 122–124 و124/125؛ staging
 عليه؛ قياس أداء مزامنة Meta تحت التقسيم على Neon؛ وإجراءات §10.1 الأمنية (حذف compute نقطة الاستعادة المؤرشفة، حماية الفروع/IP، تدوير
 كلمات الإنتاج مع التعامل مع نقاط الاستعادة).
+
+## 11. احتواء تعرّض pre-092 والتحقق اليدوي من تاريخ الترحيلات (2026-12-13)
+
+### 11.1 `br-nameless-grass-bh1gx8gx` (pre-092-2026-11-26) — مُحتوى
+
+| الإجراء | النتيجة |
+|---|---|
+| تدوير الاعتماد القديم | `neondb_owner` (الدور الوحيد على الفرع) ⇒ كلمة مرور عشوائية جديدة عبر Neon API (`updated_at = 2026-12-13T22:20:29Z`)؛ لم تُعرض في سجل ولم تُحفظ في أي سر. كلمة مرور 2026-11-24 لم تعد تعمل |
+| إيقاف الحساب | `ep-weathered-bonus-bhptpts4` ⇒ `disabled: true` (يرفض أي اتصال)، `suspended_at 22:20:39Z`. لم يُحذف |
+| حفظ البيانات | الفرع باقٍ؛ `logical_size` = 40,656,896 بايت كما كان؛ نقطة الاستعادة سليمة. عملية التدوير أعادت الفرع من الأرشيف إلى `ready` (Neon يعيد أرشفته تلقائياً بعد الخمول) |
+| الاعتماديات | لا إشارة في كود الـ RC ولا `main` ولا إعدادات المشروع المحلية؛ `split-drill.targets.json` يرفض أي نقطة غيرها؛ آخر نشاط للحساب 2026-11-26 ⇒ لا خدمة تعتمد عليه |
+
+ملاحظة استعادة: الاستعادة من pre-092 تحمل الآن `neondb_owner` بكلمة مرور لا يعرفها أحد ⇒ بعد أي استعادة منه: إعادة تعيين كلمة المرور
+من Neon ثم تحديث `MIGRATION_DATABASE_URL` (ضمن قاعدة «دوّر بعد الاستعادة»). البيانات نفسها لم تتغير.
+
+### 11.2 إعادة فحص بقية نقاط الاستعادة
+
+نقاط الحساب في المشروع كله بعد الإجراء: الإنتاج `ep-odd-cloud` (نشط)، اختبار `ep-tiny-cloud` / `ep-billowing-wave` / `ep-holy-frost`
+(`valunivo_app_v3` فيها NOLOGIN منذ §9.1)، و`ep-weathered-bonus` **معطّل**.
+
+| نقطة الاستعادة | compute | الاعتماد | التعرّض |
+|---|---|---|---|
+| `br-young-sunset-bhm1f5n5` pre-migration-122-124 | **لا يوجد** | كلمات الإنتاج الحالية | لا (لا مسار اتصال) — يصبح تعرّضاً إن أُضيف compute |
+| `br-floral-hall-bh2wz1j8` backup-before-099-100 | **لا يوجد** | كلمات الإنتاج الحالية | لا — كذلك |
+| `br-snowy-credit-bhgwnht6` restore-before-091 (مؤرشف) | **لا يوجد** | `neondb_owner` قديم (11-24) | لا — كذلك |
+
+إضافة compute تحتاج صلاحية إدارة مشروع Neon (أعلى من أي كلمة مرور فيها)، لذلك تُركت كما هي ولم تُعدَّل (نقاط استعادة).
+**إجراء إنتاج للمالك:** حماية الفروع + قائمة IP؛ عند تدوير كلمات الإنتاج تذكّر أن young-sunset وfloral-hall تحملان الحالية.
+
+### 11.3 التحقق اليدوي من `schema_migrations` في الإنتاج (لم يُفحص من هنا)
+
+على `br-gentle-violet-bhmyu1vs`، قاعدة `neondb`، **قراءة فقط** (Neon SQL Editor أو psql بدور الترحيل):
+
+```sql
+-- 1. آخر الترحيلات المطبّقة (المتوقع: …121، 122_multi_agency_meta.sql، 123_meta_agency_ownership.sql، 124_meta_read_sync_scope.sql)
+SELECT name, applied_at FROM schema_migrations WHERE name >= '118' ORDER BY name;
+
+-- 2. ترحيلات الإصدار لم تُطبَّق بعد (المتوقع: صفر صفوف)
+SELECT name FROM schema_migrations
+ WHERE name IN ('124_file_backfill.sql', '125_r2_only_refs.sql', '126_r2_only_enforce.sql', '127_r2_only_lock.sql',
+                '122_archive_instead_of_delete.sql', '123_split_outbox.sql');
+
+-- 3. كل ملفات db/migrations (113 ملفاً على main = الـ RC) مسجّلة (المتوقع: present = 113، missing = NULL)
+WITH expected(name) AS (SELECT unnest(ARRAY[
+  '001_core.sql', '002_kpi_evaluations_finance.sql', '003_breaks.sql', '004_payroll_rules.sql', '005_pin_device.sql',
+  '006_selfies.sql', '007_tracking_alerts.sql', '008_legacy_pages.sql', '009_media_legacy_fields.sql',
+  '010_outings.sql', '011_company_profile.sql', '012_positions_permissions.sql', '013_documents_custody.sql',
+  '014_push_tokens.sql', '015_late_simple_rule.sql', '016_offline_punches.sql', '017_password_otps.sql',
+  '018_manager_exempt_gm_finance.sql', '019_device_lock.sql', '020_outing_start.sql', '021_employee_selfie.sql',
+  '022_payouts.sql', '023_legacy_salaries.sql', '024_gps_check_in.sql', '025_late_deductions_on.sql',
+  '026_project_commissions.sql', '027_single_office.sql', '028_late_tiers_policy.sql', '029_cashboxes.sql',
+  '030_unit_sales.sql', '031_payroll_batches.sql', '032_sale_submissions.sql', '033_payouts_on_receipt.sql',
+  '034_manager_corrects_attendance.sql', '035_adjustments_raise_custody_assets.sql', '036_forms_delete.sql',
+  '037_forms_bulk_delete.sql', '038_advance_paid_outside.sql', '039_web_push.sql', '040_exclusive_projects.sql',
+  '041_projects_unified.sql', '042_sales_flow.sql', '043_ex_payments.sql', '044_expected_contract.sql',
+  '045_reservation_form.sql', '046_developers.sql', '047_company_owners.sql', '048_fixed_expenses_bank_moves.sql',
+  '049_project_units_images.sql', '050_developer_owner_logos.sql', '051_owner_draws.sql',
+  '052_planned_every_months.sql', '053_weekend_rule_early_toggle.sql', '054_cash_attachments.sql', '055_leads.sql',
+  '056_leads_phase2.sql', '057_admin_officer.sql', '058_leads_dashboard_more.sql', '059_leads_permissions.sql',
+  '060_stages_stars_deals.sql', '061_engaz_names.sql', '062_integrations.sql', '063_employee_devices.sql',
+  '064_lead_routing.sql', '065_unit_files.sql', '066_fine_grained_permissions.sql', '075_marketing_partners.sql',
+  '076_marketing_company_profile.sql', '077_marketing_company_device.sql', '078_partner_notifications.sql',
+  '079_partner_notifications_list.sql', '080_partner_email_otps.sql', '081_meta_pages_sync.sql',
+  '082_action_otps.sql', '083_financial_year_closing.sql', '084_marketing_company_payment_otp.sql',
+  '085_financial_integrity.sql', '086_expense_classification.sql', '087_brokerage_deals.sql',
+  '088_brokerage_listings.sql', '089_brokerage_deal_lead.sql', '090_brokerage_handover.sql',
+  '091_r2_file_objects.sql', '092_marketing_intelligence.sql', '094_shift_attendance_policies.sql',
+  '095_login_throttle.sql', '096_attendance_events.sql', '097_marketing_company_device_requests.sql',
+  '098_partner_created_campaigns.sql', '101_sales_kpi_by_role.sql', '102_internal_wallet.sql', '103_office_wifi.sql',
+  '104_auto_checkout.sql', '105_marketing_company_users.sql', '106_tracking_ping_evidence.sql',
+  '107_project_documents.sql', '108_lead_project_pending_imports.sql', '109_app_document_templates.sql',
+  '110_lead_whatsapp_external.sql', '111_reservation_cash_discount.sql', '112_valueaqar_listings_agents.sql',
+  '113_admin_officer_form_templates.sql', '114_cancellation_form.sql', '115_commission_shares.sql',
+  '116_valueaqar_two_way.sql', '117_project_archive.sql', '118_project_merged.sql', '119_valueaqar_unit_number.sql',
+  '120_campaign_spend.sql', '121_clients_follow_lead.sql', '122_multi_agency_meta.sql',
+  '123_meta_agency_ownership.sql', '124_meta_read_sync_scope.sql'
+]))
+SELECT (SELECT count(*) FROM expected e JOIN schema_migrations m USING (name)) AS present,
+       (SELECT string_agg(e.name, ', ' ORDER BY e.name) FROM expected e LEFT JOIN schema_migrations m USING (name) WHERE m.name IS NULL) AS missing;
+
+-- 4. ما طبّقه الإنتاج من db/proposed سابقاً (المتوقع: 099_gps_location_policy.sql، 100_kpi_role_templates_periods.sql)
+SELECT name FROM schema_migrations WHERE name IN ('099_gps_location_policy.sql', '100_kpi_role_templates_periods.sql');
+
+-- 5. المتطلبات المسبقة لـ 124/125 موجودة (المتوقع: true, true, false, false)
+SELECT to_regclass('public.file_objects') IS NOT NULL AS has_091,
+       to_regclass('public.schema_migration_rollbacks') IS NOT NULL AS has_rollbacks_table,
+       to_regclass('public.file_backfill') IS NOT NULL AS has_124,
+       to_regclass('public.project_form_images') IS NOT NULL AS has_125;
+
+-- 6. لم يُسحب 125 عمداً من قبل (المتوقع: صفر صفوف)
+SELECT * FROM schema_migration_rollbacks WHERE name IN ('124_file_backfill.sql', '125_r2_only_refs.sql');
+```
+
+أي اختلاف عن «المتوقع» يوقف تطبيق 124/125 حتى يُراجع. (`name` مفتاح أساسي: التكرار مستحيل.)
+الاستعلامات الستة جُرِّبت على قاعدة PostgreSQL 18 مؤقتة (تعمل، و(3) يذكر الناقص بالاسم).
+
+### 11.4 القيود الصريحة (باقية)
+
+1. **Meta تحت التقسيم نجح محلياً وفي CI (101/101 بقواعد PostgreSQL حقيقية وMeta مزيّف) — لم يُشغَّل على Neon.**
+2. **تدريب النقل (`schema prepare copy verify`) على مخطط يحمل 122–124 Meta من الإنتاج — لم يُنفَّذ.**
+3. **أداء مزامنة عملاء Meta تحت التقسيم (≈2× لكل عميل محلياً) يحتاج قياساً على Neon قبل التحويل الرسمي.**
+
+الحكم كما في §10.7: **GO لمراجعة/دمج PR #94** بالخطوات اليدوية؛ **NO-GO للنقل الرسمي** حتى القيود الثلاثة أعلاه وإجراءات §10.1.
