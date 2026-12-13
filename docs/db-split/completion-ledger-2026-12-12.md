@@ -143,3 +143,114 @@ functions / constraints / grants / placements / migrations **مطابقة في �
 للمجالات الأربعة تعمل فوق التقسيم الحقيقي. **غير جاهز** للتحويل قبل: (1) ~~إثبات R2 الحقيقي~~ (تم، أعلاه)، (2) قرار نشر 125 + الكود
 (R2-only)، (3) تدوير كلمات مرور الإنتاج الموروثة في فروع الاختبار، (4) تحويل `SPLIT_ENABLED` إلى إعداد بيئي في بناء
 الإنتاج (اليوم ثابت في الكود). النقل الرسمي والتحويل والتنظيف يبقون بيد المالك.
+
+## 9. إعداد مرشّح الإصدار (RC) — 2026-12-13
+
+مرشّح الإصدار: الفرع `feature/db-split-4-2026-11-30`، **الكود المختبَر = `7b0ab19`** (هذا القسم توثيق فقط بعده). لا دمج في
+`main`، لا نشر، لا ترحيلات إنتاج، لا نقل بيانات.
+
+### 9.1 عزل اعتمادات فروع الاختبار
+
+`valunivo_app_v3` (دور الدخول الذي ورثته فروع الاختبار بكلمة مرور الإنتاج) أُغلق على **كل** فروع الاختبار التي تحمله:
+`ALTER ROLE valunivo_app_v3 WITH NOLOGIN PASSWORD <عشوائية لم تُعرض ولم تُحفظ>`، والتحقق بعده `rolcanlogin = false`:
+
+| المشروع | الفرع | النتيجة |
+|---|---|---|
+| mute-salad (المصدر) | `br-plain-bar-bh7mlzg8` split-phase4-src | NOLOGIN ✔ |
+| mute-salad | `br-crimson-tree-bhjlebll` r2only-rehearsal | NOLOGIN ✔ |
+| mute-salad | `br-ancient-star-bh6y66t9` split-source-2026-11-30 | NOLOGIN ✔ + `neondb_owner` أُعيد تعيينه (كان كلمة مرور الإنتاج) |
+| curly-cake (crm) | `br-round-silence-bgsdt6hd` | NOLOGIN ✔ |
+| square-band (finance) | `br-spring-haze-bgwlu8d8` | NOLOGIN ✔ |
+| rapid-sun (realestate) | `br-autumn-rice-bg1i9m4j` | NOLOGIN ✔ |
+
+- فروع `split-test-2026-11-30` الثلاثة وفروع `main` لمشاريع crm/finance/realestate: لا تحمل `valunivo_app_v3`.
+- **لم تُلمس عمداً** (نقاط استعادة للإنتاج؛ تغيير كلمة مرور فيها يكسر الاستعادة): `br-young-sunset-bhm1f5n5`
+  pre-migration-122-124، `br-floral-hall-bh2wz1j8` backup-before-099-100، والمؤرشفان `br-nameless-grass-bh1gx8gx`
+  و`br-snowy-credit-bhgwnht6`. الإنتاج `br-gentle-violet-bhmyu1vs` لم يُمس.
+- لا يعتمد أي workflow على `valunivo_app_v3`: أسرار الاختبار هي `split-drill` (`SPLIT_SOURCE_URL`، `SPLIT_URL_*` = `neondb_owner`
+  على الفروع الأربعة، محدّثة 2026-12-13) و`R2_SMOKE_*` (رمز اختبار جديد `valunivo-r2-staging-smoke`، Object Read & Write على
+  `valunivo-files` EU فقط). staging يعمل بدور `valunivo_stg` بكلمة مرور عشوائية لكل تشغيل (مقنّعة) ويُغلق `NOLOGIN` بعده.
+- مراجعة السجلات: لا سطر يطبع رابط قاعدة أو كلمة مرور أو مفتاحاً في الفرق (`git diff main...`)؛ روابط Postgres في أخطاء
+  النسخ الاحتياطي تُستبدل بـ `<url>`؛ السجلات تُظهر المضيفات فقط (`***` للاعتماد).
+- ملاحظة: `neondb_owner` على `br-round-silence` و`br-spring-haze` يشارك كلمة مرور `main` لمشروعَي crm/finance (فرعا
+  اختبار منهما). هذان المشروعان ليسا في الإنتاج اليوم؛ إن صار `main` لأي منهما هدف إنتاج فيُدوَّر `neondb_owner` هناك (إجراء المالك).
+
+### 9.2 `SPLIT_ENABLED` من البيئة (`799cdd8`)
+
+- `api/src/db-split.ts`: `SPLIT_ENABLED = splitEnabled(process.env)` — **مفعّل فقط للقيمة `true` حرفياً**. غير معرّف، فارغ،
+  `false`، `1`، `TRUE`، ` true`، `yes`… ⇒ قاعدة واحدة (السلوك القديم). القيمة غير الصالحة تُسجَّل `warn` عند البدء.
+- مفعّل ⇒ يجب الأربعة `DATABASE_URL_*`؛ ناقص واحد **أو كلها** ⇒ الـ API يرفض البدء (server: خروج 2؛ Vercel: 503 `not_configured`).
+  قبل ذلك كان «مفعّل بلا متغيرات» يشغّل توجيه التقسيم فوق قاعدة واحدة.
+- سطر بدء: `{"msg":"database mode","split":"on|off|invalid","splitEnabled":…}`.
+- staging لم يعد يعدّل المصدر بـ `sed`: `SPLIT_ENABLED=true` في بيئة المشغّل فقط، ويتأكد من سطر البدء (`split:"on"`).
+- الاختبار: `db-domains.test.ts` (11 قيمة غير صالحة ⇒ off؛ مفعّل بلا متغيرات ⇒ رفض).
+
+| النشر | المتغيرات |
+|---|---|
+| القديم (قاعدة واحدة) | `DATABASE_URL` (دور التشغيل)؛ `MIGRATION_DATABASE_URL` للبناء فقط؛ `SPLIT_ENABLED` غير معرّف أو `false`؛ R2: `R2_ACCOUNT_ID` `R2_ACCESS_KEY_ID` `R2_SECRET_ACCESS_KEY` `R2_BUCKET` `R2_JURISDICTION=eu`؛ البادئة `prod/` تلقائياً على Vercel production أو `FILES_ENV=prod` خارجها |
+| التقسيم | ما سبق + `SPLIT_ENABLED=true` + الأربعة `DATABASE_URL_CORE/_CRM/_FINANCE/_REALESTATE` (دور تشغيل بأقل صلاحية في كل قاعدة) + `BACKUP_TOKEN` (نبض الـ relay عبر `POST /backup/sweep`) + اختيارياً `DB_POOL_MAX` |
+
+### 9.3 الترحيلات 124–127 — القرار
+
+ملاحظة ترقيم: `main` فيه الآن `db/migrations/122–124` (Meta متعدد الوكالات، **مطبّقة في الإنتاج**، نقطة الاستعادة
+`pre-migration-122-124`). ترحيلات هذا الفرع في `db/proposed` بالأرقام نفسها لكن بأسماء مختلفة؛ المشغّل يتتبّع الاسم الكامل
+(`schema_migrations.name`) فلا تعارض تقنياً. تُطبَّق بأسمائها الحالية (مذكورة في الكود والاختبارات والتدريب)؛ أرقام `main` القادمة تبدأ
+من 129 (128 محجوز لإسقاط الأعمدة).
+
+| الترحيل | النوع | يحتاجه كود R2-only؟ | متى |
+|---|---|---|---|
+| 124 `file_backfill` | إضافي (جدول واحد) | لا — أداة `files-backfill` فقط | مع 125 أو قبله |
+| 125 `r2_only_refs` | إضافي (أعمدة/جداول/فئات؛ لا يغيّر صفاً) | **نعم** — بدونه: مرفقات المحفظة، الاستمارات المولَّدة، صور القوالب/المستندات ⇒ 503 `storage_schema_missing` (فشل آمن لكنه تراجع عن الإنتاج الحالي الذي يخزّنها في PostgreSQL) | **مع الكود، قبل نشره** |
+| 126 `r2_only_enforce` | منع (triggers) + نقل صفّي JSON | لا | بعد `html-backfill` (يرفض ما دام أي HTML يحمل صورة مضمَّنة) |
+| 127 `r2_only_lock` | قفل NULL (CHECK مُتحقَّق) | لا | بعد `files-backfill copy → verify (كله match) → link` و126؛ يرفض ما دام أي بايت باقٍ |
+
+- **125 يُصدَر مستقلاً** عن 126/127، ويجب ألا يرافقاه (كلاهما يرفض على بيانات الإنتاج الحالية). 124 مستقل وآمن.
+- الترتيب الإلزامي: `124 → 125 → نشر الكود → html-backfill → 126 → files-backfill copy/verify/link → 127 → (لاحقاً) 128`.
+  مُثبت على نسخة الإنتاج (§5).
+- الرجوع: 124 ⇒ `DROP TABLE file_backfill`. 125 ⇒ `125_rollback.sql` **يرفض** بمجرد وجود مرجع أنشأه الكود الجديد (إيصال محفظة في R2،
+  `form_data`، صورة قالب). لذلك رجوع الكود بعد النشر ممكن (الكود القديم يكتب `content` الذي صار nullable فيُقبل)، لكن **ما أنشأه
+  الكود الجديد في R2 لا يقرؤه الكود القديم** (إيصالات المحفظة الجديدة، الاستمارات الجديدة). 126/127 لهما rollback يحذف القيود فقط.
+- الكود متوافق مع مخطط بلا 125: Phase D شُغّل على مخطط الإنتاج بلا 125 ونجح، والمسارات الثلاثة ردّت 503 نظيفة دون كتابة.
+
+### 9.4 مراجعة الـ RC
+
+- دمج `main` (`13987f6`، Meta متعدد الوكالات) في الفرع (`a772edf`): تعارضان حُلّا (`partners.ts`: حارس الربط يلفّ المعاملة
+  المثبّتة على crm؛ `partner_profile.dart`: الاستيرادان). جداول `meta_*` الخمسة عشر الجديدة ⇒ crm؛ التخطيطات أُعيد توليدها.
+- اختبارات كسرها الدمج وأُصلحت (`7b0ab19`): عدد جداول crm (32 ⇒ 47)؛ `meta_ad_creatives.image_file_id` عمود غير مربوط
+  ومهجور منذ 124 (مراجعة F-3)؛ قائمة DELETE في اختبار الصلاحيات تُقرأ من مصفوفة GRANT فقط.
+- R2: لا رجوع لقاعدة البيانات (`storeFile` ⇒ 503 عند غياب R2 أو المخطط؛ فشل الرفع ⇒ السجل `orphan` ولا يُربط؛ تحقق HEAD
+  بالحجم وSHA-256 قبل الربط). القاعدة تحمل بيانات وصفية ومرجع R2 فقط؛ 126/127 يفرضان ذلك في القاعدة نفسها.
+- الصلاحيات: لا توسيع — DELETE على النسخ للـ relay فقط (الحارس يرفضه خارجه)، والقائمة مطابقة لملف الأدوار.
+
+### 9.5 النتائج
+
+| الفحص | الدليل | النتيجة |
+|---|---|---|
+| API tests — PostgreSQL 16 | run 49155978943 على `7b0ab19` | **Passed** 1200 / Failed 0 / Skipped 3 |
+| API tests — PostgreSQL 18 | نفسه | **Passed** 1200 / 0 / 3 |
+| API tests بدور التشغيل الأقل صلاحية (16 و18) | نفسه | **Passed** 1200 / 0 / 2 |
+| Editor (web) | نفسه | **Passed** 14/14 |
+| الوضع القديم `SPLIT_ENABLED` غير معرّف | كل مجموعة API أعلاه (تعمل بقاعدة واحدة) + اختبار القيم | **Passed** |
+| staging بالتقسيم `SPLIT_ENABLED=true` من البيئة | run 49155978889 على `7b0ab19`؛ سطر البدء `split:"on"` | **Passed** 35/35 |
+| R2 الحقيقي (مباشر) | نفسه | **Passed** 9/9 |
+| orphans + verify-after-switch | نفسه | **Passed** |
+| DB split drill (self-test 16/18 + targets) | run 49154796239 على `3b52907` (التخطيط الجديد) | **Passed** |
+| Flutter analyze / test / web build | `app-pr-check` على الـ PR | انظر الـ PR (Not Run محلياً: SDK المحلي أقدم من المطلوب) |
+| Android / Windows builds | — | **Not Run** (لا تغيير في كود المنصّات؛ تُبنى من `main` بعد الدمج) |
+| Meta متعدد الوكالات تحت التقسيم على Neon | — | **Not Run** (أهداف Neon نُسخت من مصدر 2026-12-11 قبل 122–124) |
+| C (نسخ/تحقق) على مخطط فيه 122–124 | — | **Not Run** — مطلوب قبل النقل الرسمي (أدناه) |
+
+### 9.6 الحكم والمتبقي
+
+**GO لمراجعة الـ RC** — **NO-GO للتحويل** حتى تتم الإجراءات اليدوية أدناه.
+
+إجراءات المالك في الإنتاج (بالترتيب):
+1. مراجعة الـ PR ودمجه (النشر يبدأ منه).
+2. قبل نشر الكود: نسخة استعادة Neon، ثم تطبيق `124_file_backfill.sql` و`125_r2_only_refs.sql` بدور الترحيل، ثم إعادة تشغيل
+   `db/roles/valunivo_app_least_privilege.sql`.
+3. متغيرات الإنتاج: R2 الإنتاجي (رمز الإنتاج، ليس رمز الاختبار)، و`SPLIT_ENABLED` **غير معرّف** (قاعدة واحدة). `BACKUP_TOKEN` (ما زال مفقوداً).
+4. تدوير `neondb_owner` في الإنتاج (كانت كلمة مروره في فرع اختبار، §4) وكلمة مرور `valunivo_app_v3` في الإنتاج احتياطاً.
+5. بعد النشر: `html-backfill` ⇒ 126 ⇒ `files-backfill copy/verify/link` ⇒ 127.
+6. قبل النقل الرسمي إلى الأربع قواعد: فرع مصدر جديد من الإنتاج (يحمل 122–124 و124–127) ⇒ أهداف فارغة ⇒ `schema prepare copy verify`
+   ⇒ staging مرة أخرى (يشمل Meta) ⇒ ثم التحويل (`SPLIT_ENABLED=true` + الأربعة) بخطة الرجوع `reverse`.
+7. بعد التحقق في الإنتاج: 128 وإزالة مسار القراءة القديم.
