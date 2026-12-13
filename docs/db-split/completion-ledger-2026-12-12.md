@@ -235,7 +235,8 @@ functions / constraints / grants / placements / migrations **مطابقة في �
 | R2 الحقيقي (مباشر) | نفسه | **Passed** 9/9 |
 | orphans + verify-after-switch | نفسه | **Passed** |
 | DB split drill (self-test 16/18 + targets) | run 49154796239 على `3b52907` (التخطيط الجديد) | **Passed** |
-| Flutter analyze / test / web build | `app-pr-check` على الـ PR | انظر الـ PR (Not Run محلياً: SDK المحلي أقدم من المطلوب) |
+| Flutter analyze / test / web build | `app-check` على PR #94 | **Passed** (3m25s) |
+| API tests على PR #94 (16 و18) | run 49157219496 | **Passed** — PG18 فشل مرة في اختبار توقيت من `main` (مزامنة Meta لأكثر من 1000 عميل: 896 قبل المهلة) ونجح عند إعادة المهمة؛ نفس الكود نجح في run 49155978943. اختبار غير مستقر من `main`، لا علاقة له بالتقسيم |
 | Android / Windows builds | — | **Not Run** (لا تغيير في كود المنصّات؛ تُبنى من `main` بعد الدمج) |
 | Meta متعدد الوكالات تحت التقسيم على Neon | — | **Not Run** (أهداف Neon نُسخت من مصدر 2026-12-11 قبل 122–124) |
 | C (نسخ/تحقق) على مخطط فيه 122–124 | — | **Not Run** — مطلوب قبل النقل الرسمي (أدناه) |
