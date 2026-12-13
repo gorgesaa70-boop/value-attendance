@@ -258,6 +258,31 @@ async function writeLate(q: Q, t: TableInfo, rows: string[]): Promise<void> {
 }
 const json = (rows: string[]) => '[' + rows.join(',') + ']';
 
+interface HeldCheck { table: string; name: string; def: string }
+
+/**
+ * The CHECK constraints of `t` that read one of its late columns. The first pass writes those columns NULL, which such a
+ * check can refuse although the finished row satisfies it (lead_actions: a reply has no stage, only its parent_id —
+ * CHECK (parent_id IS NOT NULL OR stage IS NOT NULL)). They are taken off before the first pass and put back, exactly
+ * as they were (pg_get_constraintdef, NOT VALID kept), after the second — adding one back checks every row, so a row the
+ * source would not accept still fails the copy. All inside the caller's transaction: a failure leaves the schema as it was.
+ */
+async function holdLateChecks(q: Q, t: TableInfo): Promise<HeldCheck[]> {
+  if (!t.selfCols.length) return [];
+  const held = (await q.query<{ name: string; def: string }>(`SELECT con.conname AS name, pg_get_constraintdef(con.oid) AS def
+      FROM pg_constraint con
+     WHERE con.conrelid = format('public.%I', $1::text)::regclass AND con.contype = 'c'
+       AND EXISTS (SELECT 1 FROM unnest(con.conkey) k(n) JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.n
+                    WHERE quote_ident(a.attname) = ANY($2::text[]))
+     ORDER BY con.conname`, [t.name, t.selfCols])).rows.map((r) => ({ table: t.name, ...r }));
+  for (const c of held) await q.query(`ALTER TABLE public.${ident(c.table)} DROP CONSTRAINT ${ident(c.name)}`);
+  return held;
+}
+
+async function restoreChecks(q: Q, held: HeldCheck[]): Promise<void> {
+  for (const c of held) await q.query(`ALTER TABLE public.${ident(c.table)} ADD CONSTRAINT ${ident(c.name)} ${c.def}`);
+}
+
 /** runs fn with the table's own triggers off (business rules, archive, capture, guards), all back on after */
 async function triggersOff<T>(q: Q, table: string, fn: () => Promise<T>): Promise<T> {
   const on = await enabledTriggers(q, table);
@@ -454,6 +479,8 @@ export async function copy(source: Db, targets: Targets, log: (s: string) => voi
       infos.set(t, { src, tgt, where: s === 'all' ? undefined : s });
     }
     await targets[d].tx(async (q) => {
+      const held: HeldCheck[] = [];
+      for (const t of fp.order) held.push(...await holdLateChecks(q, infos.get(t)!.tgt));
       for (const t of fp.order) {
         const { src, tgt, where } = infos.get(t)!;
         await triggersOff(q, t, async () => { for await (const rows of pages(source, src, where)) await writeRows(q, tgt, rows, false); });
@@ -462,6 +489,7 @@ export async function copy(source: Db, targets: Targets, log: (s: string) => voi
         const { src, tgt, where } = infos.get(t)!;
         if (tgt.selfCols.length) await triggersOff(q, t, async () => { for await (const rows of pages(source, src, where)) await writeLate(q, tgt, rows); });
       }
+      await restoreChecks(q, held);
       for (const t of fp.order) {
         const { src, tgt, where } = infos.get(t)!;
         const a = await digest(source, src, where);
@@ -646,6 +674,8 @@ export async function reverse(old: Db, targets: Targets, opts: { dryRun?: boolea
   }
   if (opts.dryRun) return rep;
   await old.tx(async (q) => {
+    const held: HeldCheck[] = [];
+    for (const p of plans) if (p.ins.length || p.upd.length) held.push(...await holdLateChecks(q, p.info));
     for (const p of plans) {
       if (!p.ins.length && !p.upd.length) continue;
       const tgt = await tableInfo(targets[p.w.d], p.w.table);
@@ -660,6 +690,7 @@ export async function reverse(old: Db, targets: Targets, opts: { dryRun?: boolea
         for await (const rows of pages(targets[p.w.d], tgt, undefined, [...p.ins, ...p.upd])) await writeLate(q, p.info, rows);
       });
     }
+    await restoreChecks(q, held);
     if (opts.applyDeletes) {
       for (const p of [...plans].reverse()) {
         if (!p.del.length) continue;

@@ -48,6 +48,10 @@ before(async () => {
   await h.db.query(`UPDATE lead_campaigns SET form_token = 'tok-secret-1', meta_form_id = 'form-9', meta_campaign_ids = '{m1,m2}', meta_synced_at = now() WHERE id = $1`, [camp]);
   await h.db.query(`UPDATE employees SET iban = 'EG00SECRET', bank_name = 'بنك', account_number = '123', account_holder = 'x' WHERE id = $1`, [ids.e1]);
   ref.lead = (await h.db.query(`INSERT INTO leads (full_name, phone, phone_norm, campaign_id) VALUES ('عميل', '01011112222', '01011112222', $1) RETURNING id`, [camp])).rows[0].id;
+  // a comment and a reply to it: the reply has no stage, only its parent — CHECK (parent_id IS NOT NULL OR stage IS NOT NULL)
+  // holds for the finished row, not for the first pass that writes the self-reference NULL (the Neon drill, 2026-12-13)
+  ref.action = (await h.db.query(`INSERT INTO lead_actions (lead_id, stage, comment, by_id) VALUES ($1, 'no_answer', 'مردّش', $2) RETURNING id`, [ref.lead, ids.e1])).rows[0].id;
+  await h.db.query(`INSERT INTO lead_actions (lead_id, parent_id, comment, by_id) VALUES ($1, $2, 'كلّمه تاني', $3)`, [ref.lead, ref.action, ids.sm1]);
   ref.deal = (await h.db.query(`INSERT INTO brokerage_deals (kind, property, owner_name, client_name, price_egp, arrangement, owner_commission_egp,
       contributor_id, closer_id, proposed_by, lead_id) VALUES ('rental', 'شقة', 'مالك', 'مستأجر', 10000, 'owner_month', 10000, $1, $1, $1, $2) RETURNING id`, [ids.e1, ref.lead])).rows[0].id;
   ref.project = (await h.db.query(`INSERT INTO commission_projects (name, kind, total_pct, sales_pct, manager_pct, company_pct, created_by)
@@ -121,6 +125,8 @@ test('copy fills every database from the single one; verify finds them equal; a 
   assert.ok(rep.ok, JSON.stringify({ ...rep, tables: rep.tables.filter((t) => !t.same) }));
   // each table where it belongs
   assert.equal(await count(targets.crm, 'leads'), 1);
+  assert.equal(await count(targets.crm, `lead_actions WHERE parent_id = '${ref.action}' AND stage IS NULL`), 1, 'the reply, linked to its comment');
+  assert.equal(await count(targets.crm, `pg_constraint WHERE conname = 'lead_actions_check' AND convalidated`), 1, 'the check is back, validated');
   assert.equal(await count(targets.finance, 'leads'), 0);
   assert.equal(await count(targets.finance, 'ex_units'), 1);
   assert.equal(await count(targets.crm, 'ex_units'), 1, 'read-only copy of the sale record');
