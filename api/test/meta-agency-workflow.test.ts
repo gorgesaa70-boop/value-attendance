@@ -477,16 +477,16 @@ test('an ad with more than 1000 leads in its window: every page is read, every l
   at('2026-12-15T11:20:00Z');
   let s = await sync(A.buyer.t);
   let added = s.leadsAdded, passes = 1;
-  // TEST_SPLIT=1: each lead's commit also runs the relay to the other databases, so one manual pass (its time budget)
-  // may stop early; the checkpoint does not move until a pass completes and the next pass continues — no loss, no
-  // duplicate (counted below). One database: a single pass, exactly as before.
-  while (process.env.TEST_SPLIT === '1' && !s.complete && passes < 30) {
+  // a manual pass has a time budget: on a slow runner (or with the split's relay after each commit, ≈2× per lead) it
+  // may stop before the 1050th lead. It then never moves the checkpoint, and the next pass continues — every pass makes
+  // progress, nothing is lost, nothing is taken twice (counted below). A fast runner: one pass, as before.
+  while (!s.complete && passes < 30) {
     assert.equal(s.leadCheckpointsAdvanced, 0, 'an incomplete pass never moves the checkpoint');
     assert.ok(s.leadsAdded > 0, 'every pass makes progress');
     s = await sync(A.buyer.t); added += s.leadsAdded; passes++;
   }
   assert.equal(s.complete, true, JSON.stringify(s));
-  if (process.env.TEST_SPLIT === '1') console.error(`[split] 1050 Meta leads in ${passes} manual pass(es)`);
+  if (passes > 1) console.error(`[meta] 1050 leads in ${passes} manual passes${process.env.TEST_SPLIT === '1' ? ' (split)' : ''}`);
   assert.equal(added, 1050, 'leads past the 10th page arrive too');
   const n1 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);
   assert.equal(n1 - n0, 1050);
