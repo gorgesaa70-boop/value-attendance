@@ -171,9 +171,12 @@ async function main() {
   // ---------------------------------------------------------------- CORE: attendance, HR
   await check('core', 'attendance check-in (core)', async () => {
     // GPS is required by the copied company settings: the synthetic employee stands on an active work location
-    const loc = (await dbs.core.query(`SELECT lat, lng FROM work_locations WHERE active AND lat IS NOT NULL ORDER BY name LIMIT 1`)).rows[0];
-    must(loc, 'no active work location');
-    const r = await call(t.e1, 'POST', '/attendance/check-in', { lat: Number(loc.lat), lng: Number(loc.lng), accuracyM: 10, fixAt: new Date(Date.now() - 2000).toISOString(), deviceTime: new Date().toISOString() });
+    const w = (await dbs.core.query(`SELECT lat, lng, polygon FROM work_locations WHERE active AND lat IS NOT NULL ORDER BY name LIMIT 1`)).rows[0];
+    must(w, 'no active work location');
+    // inside the office's drawn outline when it has one (its centre), otherwise its pin; a precise reading
+    const poly = Array.isArray(w.polygon) ? w.polygon as { lat: number; lng: number }[] : [];
+    const loc = poly.length >= 3 ? { lat: poly.reduce((a, p) => a + p.lat, 0) / poly.length, lng: poly.reduce((a, p) => a + p.lng, 0) / poly.length } : w;
+    const r = await call(t.e1, 'POST', '/attendance/check-in', { lat: Number(loc.lat), lng: Number(loc.lng), accuracyM: 3, fixAt: new Date(Date.now() - 2000).toISOString(), deviceTime: new Date().toISOString() });
     // a selfie / device / shift rule of the copied settings may still answer 422: that still proves the round trip to core
     expect(r, 201, 200, 422, 409);
     const n = await countIn('core', `SELECT count(*)::int AS n FROM attendance WHERE employee_id = $1`, [ctx.ids.e1]);

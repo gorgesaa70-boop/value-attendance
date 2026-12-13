@@ -1,1 +1,1 @@
-staging run 4 — 2026-12-13 (attendance with the fix time)
+staging run 5 — 2026-12-13 (check-in inside the office outline)
