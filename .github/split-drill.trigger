@@ -1,2 +1,2 @@
-prepare
-# 2026-12-13: applies split/002_replica_delete_grant.sql to the four prepared targets (nothing else is pending there)
+targets
+# 2026-12-13 RC: read-only identity check of the four Neon targets; the self-test rebuilds the layout from this commit
