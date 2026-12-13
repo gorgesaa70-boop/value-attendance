@@ -122,7 +122,7 @@ functions / constraints / grants / placements / migrations **مطابقة في �
    SELECT/INSERT/UPDATE/DELETE على جداول النسخ لأدوار التشغيل، و`split/002_replica_delete_grant.sql` للقواعد المُجهَّزة سابقاً
    (طُبِّق على الأربع بـ `prepare`). آمن: `split_replica_guard` يرفض أي كتابة على النسخة خارج معاملة الـ relay — اختبار
    جديد يتحقق من ذلك بالدور نفسه. لم تكن الاختبارات تكشفه لأنها شغّلت الـ relay بدور المدير.
-3. `6938360` — اختبار الصلاحيات (`split-guards`) يعرف DELETE على النسخ؛ `api-ci` ناجح (Node 16 و18).
+3. `6938360` — اختبار الصلاحيات (`split-guards`) يعرف DELETE على النسخ؛ `api-ci` ناجح (المهمتان test (16) وtest (18)).
 
 **بصمة المشغلات (core/finance) — لا انحراف.** الاختبار الذاتي (`drill-selftest.sh`) يطبع الآن بصمات الكتالوج وقائمة المشغلات
 لقواعده الأربع المؤقتة من الكود نفسه: core ‏606 / `c70f89d0`، finance ‏591 / `85b1ef79` — مطابقة لـ Neon تماماً. جدول §9 في
