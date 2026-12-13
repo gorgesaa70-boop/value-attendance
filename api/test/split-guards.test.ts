@@ -176,7 +176,10 @@ test('the runtime role: exactly production\'s grants on what a database holds, n
       if (readOnly.has(r.t)) { assert.deepEqual([r.s, r.i, r.u, r.del], [true, false, false, false], `${where}: read-only`); continue; }
       assert.equal(r.s && r.i, true, `${where}: SELECT, INSERT`);
       assert.equal(r.u, r.t !== 'audit_log', `${where}: UPDATE (never audit_log)`);
-      assert.equal(r.del, deletable.has(r.t), `${where}: DELETE only on the API's list`);
+      // a read-only copy: the relay deletes there as the runtime role (rows its owner no longer has); the copy's guard
+      // refuses any other write — checked below as the role itself
+      const replica = TABLE_DOMAIN.has(r.t) && placement(r.t, d) === 'replica';
+      assert.equal(r.del, deletable.has(r.t) || replica, `${where}: DELETE only on the API's list and on the copies`);
     }
     const role = (await targets[d].query(`SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication AS admin FROM pg_roles WHERE rolname = $1`, [ROLE])).rows[0];
     assert.equal(role.admin, false, `${d}: no administrative attribute`);
@@ -187,6 +190,8 @@ test('the runtime role: exactly production\'s grants on what a database holds, n
   try {
     await assert.rejects(fin.query(`UPDATE split_identity SET domain = 'crm'`), /permission denied for table split_identity/);
     await assert.rejects(fin.query(`DELETE FROM cash_receipts WHERE false`), /permission denied for table cash_receipts/);
+    // DELETE is granted on a copy for the relay only: outside a relay transaction the guard refuses it
+    await assert.rejects(fin.query(`DELETE FROM employees WHERE false`), /replica_read_only/);
     await assert.rejects(fin.query(`UPDATE audit_log SET action = action WHERE false`), /permission denied for table audit_log/);
     await assert.rejects(fin.query(`CREATE TABLE public.probe (x int)`), /permission denied for schema public/);
   } finally { await fin.end(); }

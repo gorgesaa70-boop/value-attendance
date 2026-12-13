@@ -98,6 +98,7 @@ async function bootstrap() {
 
 async function main() {
   console.log(`staging run ${RUN} against ${API}`);
+  ctx.start = new Date(Date.now() - 5000).toISOString();
   await check('infra', 'API healthy, split on', async () => {
     const h = await call(null, 'GET', '/healthz'); expect(h, 200);
     const s = await call(null, 'GET', '/backup/split/status', undefined, { 'x-backup-token': BACKUP }); expect(s, 200);
@@ -169,10 +170,14 @@ async function main() {
 
   // ---------------------------------------------------------------- CORE: attendance, HR
   await check('core', 'attendance check-in (core)', async () => {
-    const r = await call(t.e1, 'POST', '/attendance/check-in', {});
-    // the copied company settings may require GPS / a selfie: a policy refusal still proves the round trip to core
+    // GPS is required by the copied company settings: the synthetic employee stands on an active work location
+    const loc = (await dbs.core.query(`SELECT lat, lng FROM work_locations WHERE active AND lat IS NOT NULL ORDER BY name LIMIT 1`)).rows[0];
+    must(loc, 'no active work location');
+    const r = await call(t.e1, 'POST', '/attendance/check-in', { lat: Number(loc.lat), lng: Number(loc.lng), accuracyM: 10 });
+    // a selfie / device / shift rule of the copied settings may still answer 422: that still proves the round trip to core
     expect(r, 201, 200, 422, 409);
-    return r.status === 201 || r.status === 200 ? 'checked in' : `policy answer ${show(r)}`;
+    const n = await countIn('core', `SELECT count(*)::int AS n FROM attendance WHERE employee_id = $1`, [ctx.ids.e1]);
+    return r.status === 201 || r.status === 200 ? `checked in (core rows: ${n})` : `policy answer ${show(r)}`;
   });
   await check('core', 'attendance today readable', async () => { expect(await call(t.e1, 'GET', '/attendance/today'), 200); });
   await check('core', 'HR request (absence) filed and listed', async () => {
@@ -220,8 +225,13 @@ async function main() {
     expect(r, 200, 201);
   });
   await check('crm', 'campaign created for the project and the company', async () => {
-    const r = await call(t.acc, 'POST', '/leads/campaigns', { name: `حملة اختبار ${RUN}`, channelId: ctx.channel, projectId: ctx.project, cost: 1000, companyId: ctx.mk });
+    const r = await call(t.owner, 'POST', '/leads/campaigns', { name: `حملة اختبار ${RUN}`, channelId: ctx.channel, projectId: ctx.project, cost: 1000, companyId: ctx.mk });
     expect(r, 201, 200); ctx.campaign = r.body.campaign?.id;
+    must(await countIn('crm', `SELECT count(*)::int AS n FROM lead_campaigns WHERE id = $1`, [ctx.campaign]) === 1, 'not in crm');
+    await eventually('campaign copies', async () => {
+      for (const d of ['core', 'finance', 'realestate'] as Domain[]) if (!await countIn(d, `SELECT count(*)::int AS n FROM lead_campaigns WHERE id = $1`, [ctx.campaign])) return false;
+      return true;
+    });
     return ctx.campaign;
   });
 
@@ -240,22 +250,26 @@ async function main() {
     const r = await call(t.hr, 'POST', `/exclusive/units/${ctx.unit}/receipts`, { kind: 'reservation', amount: 10_000 });
     expect(r, 201, 200);
   });
-  await check('finance', 'wallet: loan request with a synthetic PNG; the colleague is notified (finance → core)', async () => {
-    const r = await call(t.e1, 'POST', '/wallet/transactions', { kind: 'loan_request', counterpartyId: ctx.ids.e2, amount: 25, description: `اختبار ${RUN}`,
-      attachment: { data: PNG.toString('base64'), name: 'stg.png' } });
+  await check('core', 'wallet: loan request between two colleagues (core); the colleague sees it', async () => {
+    const r = await call(t.e1, 'POST', '/wallet/transactions', { kind: 'loan_request', counterpartyId: ctx.ids.e2, amount: 25, description: `اختبار ${RUN}` });
     expect(r, 201, 200); ctx.walletTx = r.body.transaction.id;
-    ctx.walletAtt = r.body.transaction.attachments?.[0]?.id ?? r.body.attachments?.[0]?.id;
-    must(await countIn('finance', `SELECT count(*)::int AS n FROM wallet_transactions WHERE id = $1`, [ctx.walletTx]) +
-         await countIn('core', `SELECT count(*)::int AS n FROM wallet_transactions WHERE id = $1`, [ctx.walletTx]) === 1, 'the transaction is not in exactly one database');
-    await eventually('notification to e2', async () => {
-      const n = await call(t.e2, 'GET', '/notifications'); return n.status === 200 && JSON.stringify(n.body).length > 20 &&
-        (n.body.notifications ?? []).some((x: any) => JSON.stringify(x).includes(String(ctx.walletTx)) || /wallet|loan/.test(String(x.type)));
-    });
+    must(await countIn('core', `SELECT count(*)::int AS n FROM wallet_transactions WHERE id = $1`, [ctx.walletTx]) === 1, 'not in core');
+    for (const d of ['crm', 'finance', 'realestate'] as Domain[])
+      must(await countIn(d, `SELECT count(*)::int AS n FROM pg_class WHERE relname = 'wallet_transactions' AND has_table_privilege('valunivo_app', oid, 'SELECT')`) === 0, `${d}: wallet open to the runtime role`);
+    const seen = await call(t.e2, 'GET', '/wallet/transactions'); expect(seen, 200);
+    must(JSON.stringify(seen.body).includes(ctx.walletTx), 'the colleague does not see it');
     return ctx.walletTx;
+  });
+  await check('core', 'wallet attachment (needs 125, not in the production schema yet): refused cleanly, nothing stored', async () => {
+    const r = await call(t.e1, 'POST', '/wallet/transactions', { kind: 'loan_request', counterpartyId: ctx.ids.e2, amount: 5, description: 'x',
+      attachment: { data: PNG.toString('base64'), name: 'stg.png' } });
+    if (r.status === 201) return 'accepted (125 installed)';
+    expect(r, 503); must(r.body?.error?.details?.reason === 'storage_schema_missing', show(r));
+    return '503 storage_schema_missing — expected until 125';
   });
   await check('finance', 'payroll batch for the month (HR)', async () => {
     const r = await call(t.hr, 'POST', '/payroll-batches', { month: '2026-12' });
-    expect(r, 201, 200, 409, 422); return show(r).slice(0, 120);
+    expect(r, 201, 200, 409); return show(r).slice(0, 120);
   });
   await check('finance', 'commissions and cash overview readable (owner)', async () => {
     expect(await call(t.owner, 'GET', '/commissions/projects'), 200);
@@ -275,14 +289,14 @@ async function main() {
     expect(await call(t.e1, 'GET', `/exclusive/units/${ctx.unit}/files/${fid}`), 404, 410);
     return `rows=${fo} sha256=${sha(PDF).slice(0, 16)}…`;
   });
-  await check('files', 'wallet attachment served back byte-identical; a stranger gets 404', async () => {
-    must(ctx.walletAtt, 'no attachment id from the wallet step');
-    const a = await call(t.e1, 'GET', `/wallet/attachments/${ctx.walletAtt}`); expect(a, 200);
-    must(sha(a.raw) === sha(PNG), 'bytes differ');
-    expect(await call(t.e3, 'GET', `/wallet/attachments/${ctx.walletAtt}`), 404, 403);
-  });
-
   // ---------------------------------------------------------------- outbox / inbox, replicas, crossing keys
+  await check('sync', 'finance → core notifications delivered (notify events of this run)', async () => {
+    const n = await countIn('finance', `SELECT count(*)::int AS n FROM outbox WHERE kind = 'notify' AND created_at > $1`, [ctx.start]);
+    const left = await countIn('finance', `SELECT count(*)::int AS n FROM outbox WHERE kind = 'notify' AND created_at > $1 AND delivered_at IS NULL`, [ctx.start]);
+    must(n > 0, 'no notify event from finance in this run');
+    must(left === 0, `${left} undelivered`);
+    return `${n} delivered`;
+  });
   await check('sync', 'every outbox delivered and every replica in step with its owner (split status)', async () => {
     await eventually('outbox empty and replicas in step', async () => {
       const s = await call(null, 'GET', '/backup/split/status', undefined, { 'x-backup-token': BACKUP });
