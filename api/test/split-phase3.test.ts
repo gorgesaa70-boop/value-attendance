@@ -62,6 +62,9 @@ before(async () => {
   await h.db.query(`INSERT INTO form_counters (prefix, last) VALUES ('laptop-receipt-', 7) ON CONFLICT (prefix) DO UPDATE SET last = 7`);
   await h.db.query(`INSERT INTO audit_log (action, entity, entity_id) SELECT 'test', 'employees', id::text FROM employees LIMIT 3`);
   await h.db.query(`SELECT nextval('cash_ref_seq')`);
+  // the runtime role exists in production and on Neon (a group role): here too, so «prepare» grants and revokes as there
+  await admin(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'valunivo_app') THEN CREATE ROLE valunivo_app NOLOGIN; END IF;
+    EXCEPTION WHEN unique_violation OR duplicate_object THEN NULL; END $$`);
   // four empty databases
   for (const d of DOMAINS) {
     names[d] = `split3_${d}_${randomBytes(4).toString('hex')}`;
@@ -95,7 +98,17 @@ test('schema + prepare: four structural clones, each placed as its domain; no fo
     // the same migrations as the single database, plus the split's own
     const mig = (await targets[d].query(`SELECT name FROM schema_migrations`)).rows.map((r) => r.name);
     for (const m of (await h.db.query(`SELECT name FROM schema_migrations`)).rows.map((r) => r.name)) assert.ok(mig.includes(m), `${d}: ${m}`);
-    for (const f of ['122_archive_instead_of_delete.sql', '123_split_outbox.sql', 'split/000_split_layout.sql', `split/${d}/001_layout.sql`]) assert.ok(mig.includes(f), `${d}: ${f}`);
+    for (const f of ['122_archive_instead_of_delete.sql', '123_split_outbox.sql', 'split/000_split_layout.sql', `split/${d}/001_layout.sql`, 'split/002_replica_delete_grant.sql']) assert.ok(mig.includes(f), `${d}: ${f}`);
+    // the relay writes the read-only copies as the runtime role — upsert AND delete (the Neon staging run of 2026-12-13
+    // failed every batch on «permission denied for table teams»); a table this database does not hold stays closed
+    const priv = (await targets[d].query(`SELECT p.table_name AS t, p.placement AS pl,
+        has_table_privilege('valunivo_app', format('public.%I', p.table_name), 'INSERT') AS i,
+        has_table_privilege('valunivo_app', format('public.%I', p.table_name), 'UPDATE') AS u,
+        has_table_privilege('valunivo_app', format('public.%I', p.table_name), 'DELETE') AS del,
+        has_table_privilege('valunivo_app', format('public.%I', p.table_name), 'SELECT') AS s
+      FROM split_placements p WHERE p.placement IN ('replica', 'absent') AND to_regclass(format('public.%I', p.table_name)) IS NOT NULL`)).rows;
+    for (const r of priv.filter((x) => x.pl === 'replica')) assert.ok(r.i && r.u && r.del, `${d}.${r.t}: the relay cannot write the copy`);
+    for (const r of priv.filter((x) => x.pl === 'absent')) assert.ok(!r.s && !r.i && !r.del, `${d}.${r.t}: an absent table is open to the runtime role`);
     // what SQL softened is exactly what the code computed (two independent implementations agree)
     const desc = await describeLayout(h.db, d);
     // compared as sets in one order (the server's collation must not decide the order)

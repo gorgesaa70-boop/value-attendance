@@ -34,6 +34,8 @@ export const SPLIT_DIR = join(PROPOSED, 'split');
 /** files `prepare` applies in each database, in order (the last one per domain) */
 export const PREPARE_FILES = ['122_archive_instead_of_delete.sql', '123_split_outbox.sql', 'split/000_split_layout.sql'] as const;
 export const domainFile = (d: Domain) => `split/${d}/001_layout.sql`;
+/** applied after the domain's layout, once each (a database prepared earlier gets them on the next «prepare») */
+export const AFTER_LAYOUT_FILES = ['split/002_replica_delete_grant.sql'] as const;
 /**
  * Applied in production from db/proposed, not (yet) in db/migrations (production's schema_migrations, read 2026-11-30):
  * the layout files and the phase-3 test build the schema production really has.
@@ -408,7 +410,7 @@ export async function prepare(targets: Targets, log: (s: string) => void = () =>
   }
   // 2. then each database, each file once
   for (const d of DOMAINS) {
-    for (const f of [...PREPARE_FILES, domainFile(d)]) {
+    for (const f of [...PREPARE_FILES, domainFile(d), ...AFTER_LAYOUT_FILES]) {
       if (await applyFile(targets[d], f, readFileSync(join(PROPOSED, f), 'utf8'))) log(`${d}: applied ${f}`);
     }
   }

@@ -250,6 +250,12 @@ BEGIN
         EXECUTE format('REVOKE ALL ON public.%I FROM %I', r.table_name, who);
         n_revoked := n_revoked + 1;
       END IF;
+      -- a read-only copy is written by the relay (src/split/outbox.ts applyReplica: upsert, then DELETE of the keys the
+      -- owner no longer has), connected as the runtime role: it needs DELETE as well. Nothing else can use it — the
+      -- copy's split_replica_guard refuses INSERT / UPDATE / DELETE / TRUNCATE outside a relay transaction.
+      IF r.placement = 'replica' AND to_regclass(format('public.%I', r.table_name)) IS NOT NULL THEN
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO %I', r.table_name, who);
+      END IF;
     END LOOP;
   END LOOP;
   EXECUTE 'REVOKE ALL ON split_placements FROM PUBLIC';
