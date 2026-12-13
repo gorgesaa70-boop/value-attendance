@@ -52,7 +52,7 @@ jobs:
     needs: selftest
     if: github.repository == 'peterbakheetuae-svg/value-attendance'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90   # copy of the Neon copy took ~25 min (2026-12-13); verify reads every table again
     environment: split-drill
     defaults: { run: { working-directory: api } }
     steps:
