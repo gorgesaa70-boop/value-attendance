@@ -173,7 +173,7 @@ async function main() {
     // GPS is required by the copied company settings: the synthetic employee stands on an active work location
     const loc = (await dbs.core.query(`SELECT lat, lng FROM work_locations WHERE active AND lat IS NOT NULL ORDER BY name LIMIT 1`)).rows[0];
     must(loc, 'no active work location');
-    const r = await call(t.e1, 'POST', '/attendance/check-in', { lat: Number(loc.lat), lng: Number(loc.lng), accuracyM: 10 });
+    const r = await call(t.e1, 'POST', '/attendance/check-in', { lat: Number(loc.lat), lng: Number(loc.lng), accuracyM: 10, fixAt: new Date(Date.now() - 2000).toISOString(), deviceTime: new Date().toISOString() });
     // a selfie / device / shift rule of the copied settings may still answer 422: that still proves the round trip to core
     expect(r, 201, 200, 422, 409);
     const n = await countIn('core', `SELECT count(*)::int AS n FROM attendance WHERE employee_id = $1`, [ctx.ids.e1]);
