@@ -1,1 +1,1 @@
-staging run 5 — 2026-12-13 (check-in inside the office outline)
+staging run 6 (R2 recheck)
