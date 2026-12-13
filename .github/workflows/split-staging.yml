@@ -54,7 +54,7 @@ jobs:
           for v in SPLIT_URL_CORE SPLIT_URL_CRM SPLIT_URL_FINANCE SPLIT_URL_REALESTATE; do
             "$PSQL" --no-psqlrc -qAt -v ON_ERROR_STOP=1 --dbname "${!v}" -v pw="$STG_PW" <<'SQL'
           DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'valunivo_stg') THEN CREATE ROLE valunivo_stg NOLOGIN; END IF; END $$;
-          ALTER ROLE valunivo_stg WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'pw';
+          ALTER ROLE valunivo_stg WITH LOGIN PASSWORD :'pw';
           GRANT valunivo_app TO valunivo_stg;
           SQL
           done
