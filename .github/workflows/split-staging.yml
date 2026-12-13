@@ -44,7 +44,8 @@ jobs:
       - name: Only the pinned test targets (production refused)
         run: SPLIT_CONFIRM=yes npx tsx ../tools/split/split.mts targets > /tmp/targets.json && grep -c '"name"' /tmp/targets.json
       - name: Deployed commit (unpatched source; split mode comes from SPLIT_ENABLED=true below)
-        run: echo "deployed commit: $GITHUB_SHA (SPLIT_ENABLED=true set in the environment of this runner only)" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "deployed commit: $GITHUB_SHA (SPLIT_ENABLED=true set in the environment of this runner only)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Staging role valunivo_stg on the four targets (fresh random password, never stored)
         run: |
           STG_PW="$(openssl rand -hex 24)"; echo "::add-mask::$STG_PW"

@@ -19,7 +19,7 @@ test('every table of every migration belongs to exactly one domain (or to every 
     const homeless = tables.filter((t: string) => !TABLE_DOMAIN.has(t) && !(IN_EVERY_DATABASE as readonly string[]).includes(t));
     assert.deepEqual(homeless, [], 'add each new table to src/db-domains.ts');
     const count = (d: string) => tables.filter((t: string) => TABLE_DOMAIN.get(t) === d).length;
-    assert.deepEqual(Object.fromEntries(DOMAINS.map((d) => [d, count(d)])), { core: 51, crm: 32, finance: 42, realestate: 12 });   // R2-only 125: +1 core (app_doc_images), +1 finance (project_form_images); core +6: the internal wallet (102); 107–121: +3 app_doc core, +4 finance (project forms, spend reports), +1 crm, +2 realestate; file_objects/file_purge_log every db
+    assert.deepEqual(Object.fromEntries(DOMAINS.map((d) => [d, count(d)])), { core: 51, crm: 47, finance: 42, realestate: 12 });   // 122–124 (multi-agency Meta, main): +15 crm; R2-only 125: +1 core (app_doc_images), +1 finance (project_form_images); core +6: the internal wallet (102); 107–121: +3 app_doc core, +4 finance (project forms, spend reports), +1 crm, +2 realestate; file_objects/file_purge_log every db
     // production also applied 099 / 100 from db/proposed (2026-11-30): their tables have a home too
     for (const t of ['kpi_templates', 'kpi_template_items', 'kpi_periods', 'kpi_period_events', 'kpi_m100_owned_definitions']) assert.equal(TABLE_DOMAIN.get(t), 'core', t);
   } finally { await h.close(); }

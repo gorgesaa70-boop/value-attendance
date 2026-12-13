@@ -38,7 +38,10 @@ test('every link into file_objects is a mapped (category, table, column); no tab
   const cols = (await h.db.query(`SELECT table_name AS t, column_name AS c FROM information_schema.columns
       WHERE table_schema = 'public' AND data_type = 'uuid' AND (column_name LIKE '%\\_file\\_id'
         OR (column_name = 'file_id' AND table_name NOT IN ('file_objects', 'file_purge_log', 'file_backfill')))`)).rows.map((r) => `${r.t}.${r.c}`);
-  assert.deepEqual(cols.sort(), want.map((x) => `${x.table}.${x.column}`).sort());
+  // meta_ad_creatives.image_file_id (main's 122): never linked (no 091 trigger, review F-3) and no longer written since 124
+  // (Meta read-only scope); crm holds both it and marketing_company_file, so it cannot point across databases
+  const UNLINKED = ['meta_ad_creatives.image_file_id'];
+  assert.deepEqual(cols.filter((c) => !UNLINKED.includes(c)).sort(), want.map((x) => `${x.table}.${x.column}`).sort());
 });
 
 test('a file links to at most one row (ref_count 0..1) and only a verified file of its own category (091 guards)', async () => {

@@ -157,7 +157,9 @@ test('the runtime role: a table its database does not hold is "permission denied
 
 test('the runtime role: exactly production\'s grants on what a database holds, nothing on the rest, nothing administrative', async () => {
   const grants = readFileSync(RUNTIME_GRANTS_FILE, 'utf8');
-  const deletable = new Set([...grants.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).filter((t) => TABLE_DOMAIN.has(t)));
+  // the GRANT DELETE list only (the first FOREACH array); main's 124 adds a REVOKE DELETE list after it in the same block
+  const grantList = grants.split('FOREACH t IN ARRAY')[1].split('LOOP')[0];
+  const deletable = new Set([...grantList.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).filter((t) => TABLE_DOMAIN.has(t)));
   assert.ok(deletable.has('leads') && deletable.has('notifications') && deletable.size >= 27, 'the DELETE list is read from the roles file');
   const hidden = new Set(['archived_rows', 'archive_restores', 'split_soft_refs', 'split_copy_log']);
   const readOnly = new Set(['split_placements', 'split_identity']);
