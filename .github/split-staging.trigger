@@ -1,1 +1,1 @@
-staging run 7 (new R2 token)
+staging run 8 (RC: Meta/campaign transactions pinned to crm)
