@@ -101,7 +101,9 @@ export async function htmlConvert(q: Q, opts: { apply?: boolean; limit?: number;
         const changed = await (async () => {
           const sets = colsOf(t).map((c, i) => `${ident(c)} = $${i + 2}${t.json.includes(c) ? '::jsonb' : ''}`).join(', ');
           const same = colsOf(t).map((c, i) => `${textOf(t, c)} IS NOT DISTINCT FROM $${i + 2 + colsOf(t).length}`).join(' AND ');
-          const u = await q.query(`UPDATE ${ident(t.table)} SET ${sets} WHERE ${ident(t.key)}::text = $1 AND ${same}`,
+          // va.html_backfill: the one change the history guards allow (125 §5) — set for this statement's transaction only
+          const u = await q.query(`UPDATE ${ident(t.table)} SET ${sets} FROM (SELECT set_config('va.html_backfill', 'on', true)) AS html_backfill
+              WHERE ${ident(t.key)}::text = $1 AND ${same}`,
             [r.k, ...colsOf(t).map((c) => next[c]), ...colsOf(t).map((c) => (r[c] == null ? null : String(r[c])))]);
           return u.rowCount === 1;   // one statement: the row is rewritten whole, or not at all
         })();

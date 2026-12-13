@@ -116,5 +116,47 @@ END $$;
 $fn$;
   END IF;
 END $do$;
+-- 5: the history guards exactly as 107 / 109 made them
+DO $$ BEGIN
+  IF to_regclass('public.project_form_template_versions') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS project_form_template_versions_immutable ON project_form_template_versions;
+    CREATE TRIGGER project_form_template_versions_immutable BEFORE UPDATE OR DELETE ON project_form_template_versions
+      FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+  END IF;
+  IF to_regclass('public.app_doc_template_versions') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS app_doc_template_versions_immutable ON app_doc_template_versions;
+    CREATE TRIGGER app_doc_template_versions_immutable BEFORE UPDATE OR DELETE ON app_doc_template_versions
+      FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+  END IF;
+END $$;
+DO $do$ BEGIN
+  IF to_regproc('project_form_documents_guard') IS NOT NULL THEN
+    EXECUTE $fn$
+CREATE OR REPLACE FUNCTION project_form_documents_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'a generated document is never deleted' USING ERRCODE = '42501';
+  END IF;
+  IF OLD.status = 'superseded' THEN
+    RAISE EXCEPTION 'a superseded document is kept as it was' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.unit_id IS DISTINCT FROM OLD.unit_id OR NEW.project_id IS DISTINCT FROM OLD.project_id OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.project_name IS DISTINCT FROM OLD.project_name OR NEW.unit_label IS DISTINCT FROM OLD.unit_label
+     OR NEW.template_id IS DISTINCT FROM OLD.template_id OR NEW.template_version_id IS DISTINCT FROM OLD.template_version_id
+     OR NEW.version_no IS DISTINCT FROM OLD.version_no OR NEW.field_values IS DISTINCT FROM OLD.field_values
+     OR NEW.created_by IS DISTINCT FROM OLD.created_by OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'a generated document keeps its origin' USING ERRCODE = '42501';
+  END IF;
+  IF OLD.status = 'final' AND (NEW.status <> 'superseded' OR NEW.html IS DISTINCT FROM OLD.html OR NEW.page IS DISTINCT FROM OLD.page) THEN
+    RAISE EXCEPTION 'a final document is not edited' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+$fn$;
+  END IF;
+END $do$;
+DROP FUNCTION IF EXISTS template_version_guard();
+DROP FUNCTION IF EXISTS html_backfill_change(jsonb, jsonb);
+DROP FUNCTION IF EXISTS html_images_only_changed(text, text);
 INSERT INTO schema_migration_rollbacks (name, reason) VALUES ('125_r2_only_refs.sql', 'rolled back (125_rollback.sql) before any 125 reference existed');
 -- the schema_migrations row of 125 (if it was applied by migrate-core) is KEPT on purpose, as 091's

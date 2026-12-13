@@ -93,6 +93,7 @@ export const ACCEPTED: Readonly<Record<string, string>> = {};
 export const ACCEPTED_FUNCTIONS: Readonly<Record<string, { kinds: Finding['kind'][]; reason: string }>> = {
   archive_table_before_truncate: { kinds: ['dynamic'], reason: '122: copies its OWN table (TG_TABLE_NAME) into archived_rows, a per-database table — never another database' },
   file_protect_truncate: { kinds: ['dynamic'], reason: '091: reads its OWN table (TG_TABLE_NAME) joined to file_objects, which holds this database\'s categories' },
+  html_images_only_changed: { kinds: ['dynamic', 'absent', 'two_domains'], reason: '125: checks a va-file: reference only against the image table of its kind IN THIS database (to_regclass first); a kind whose table this database lacks is refused (false), never read elsewhere' },
   file_is_referenced: { kinds: ['dynamic', 'absent', 'two_domains'], reason: '091: reads only the table of the category it is given; every caller passes a record of this database, and the split\'s category guard (aa_split_file_category) refuses any other category here' },
 };
 const fnOf = (f: Finding) => (f.object.match(/→ (\w+)\(\)$/) ?? f.object.match(/^function (\w+)\(\)$/))?.[1];

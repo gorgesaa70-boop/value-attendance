@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { harness, cast, legacyRows, type Harness } from './helpers.ts';
+import { harness, cast, legacyRows, asLead, type Harness } from './helpers.ts';
 import { htmlConvert, htmlPlan } from '../src/lib/html-backfill.ts';
 import { materialize } from '../src/lib/html-images.ts';
 import { copy, verify, link } from '../src/lib/files-backfill.ts';
@@ -90,6 +90,51 @@ test('HTML backfill: plan, dry run (nothing changes), apply (images in R2 once e
   // a second run finds nothing
   assert.equal((await htmlConvert(h.db, { apply: true })).tally.converted, 0);
   assert.equal((await htmlPlan(h.db)).reduce((n, x) => n + x.rows, 0), 0);
+});
+
+test('HTML backfill on history that is never edited (found on the production copy): a published version and a FINAL document are converted; their guards still refuse everything else', async () => {
+  const u = await h.call(c.t.e1, 'POST', '/exclusive/units', await asLead(h, c.ids.e1, { projectId: pid, unitNo: 'H-1', clientName: 'عميل السجل',
+    clientPhone: '01011112233', unitPrice: 1_000_000, depositAmount: 20_000, paymentMethod: 'cash', depositPaidOn: '2026-12-12' }));
+  assert.equal(u.status, 201, JSON.stringify(u.body));
+  const g = await h.call(c.t.e1, 'POST', `/project-forms/units/${u.body.unit.id}/generate`, { kind: 'booking' });
+  assert.equal(g.status, 201, JSON.stringify(g.body));
+  const docId = g.body.document.id as string;
+  const logo = png(7);
+  const html = `<p>سجل</p><img src="${url('image/png', logo)}"><img data-field="developerLogo" src="${PLACEHOLDER}">`;
+  // as production has them: a published version and a final document with the pictures inside (written before R2-only)
+  const verId = await legacyRows(h, async (q) => {
+    const v = (await q.query(`INSERT INTO project_form_template_versions
+        SELECT (jsonb_populate_record(NULL::project_form_template_versions, to_jsonb(v) || jsonb_build_object('id', gen_random_uuid(), 'version_no', v.version_no + 100, 'html', $2::text))).*
+          FROM project_form_template_versions v WHERE v.id = (SELECT template_version_id FROM project_form_documents WHERE id = $1) RETURNING id`, [docId, html])).rows[0].id;
+    await q.query(`UPDATE project_form_documents SET html = $2, status = 'final' WHERE id = $1`, [docId, html]);
+    return v as string;
+  });
+  const before = {
+    ver: (await h.db.query(`SELECT to_jsonb(v) - 'html' AS rest FROM project_form_template_versions v WHERE id = $1`, [verId])).rows[0].rest,
+    doc: (await h.db.query(`SELECT to_jsonb(d) - 'html' AS rest FROM project_form_documents d WHERE id = $1`, [docId])).rows[0].rest,
+  };
+  // the guards, unchanged for everyone else
+  await assert.rejects(h.db.query(`UPDATE project_form_template_versions SET html = '<p>x</p>' WHERE id = $1`, [verId]), /append-only/);
+  await assert.rejects(h.db.query(`UPDATE project_form_documents SET html = '<p>x</p>' WHERE id = $1`, [docId]), /final document is not edited/);
+  await assert.rejects(h.db.query(`DELETE FROM project_form_template_versions WHERE id = $1`, [verId]), /append-only/);
+  // even with the backfill's flag: only image sources may change, only to a reference that exists, nothing else
+  const flagged = (sql: string, args: unknown[]) => h.db.tx(async (q) => { await q.query(`SELECT set_config('va.html_backfill', 'on', true)`); await q.query(sql, args); });
+  await assert.rejects(flagged(`UPDATE project_form_template_versions SET html = replace(html, '<p>سجل</p>', '<p>عدّل</p>') WHERE id = $1`, [verId]), /append-only|R2-only/, 'a text change (the picture still inside: 126 refuses it first)');
+  await assert.rejects(flagged(`UPDATE project_form_template_versions SET html = regexp_replace(replace(html, '${PLACEHOLDER}', 'va-field:image'), 'data:image/png;base64,[A-Za-z0-9+/=]+', 'va-file:form_image/00000000-0000-4000-8000-000000000000') WHERE id = $1`, [verId]), /append-only/, 'nothing embedded left, but a reference to no stored image');
+  await assert.rejects(flagged(`UPDATE project_form_template_versions SET version_no = version_no + 1 WHERE id = $1`, [verId]), /append-only/, 'another column');
+  await assert.rejects(flagged(`UPDATE project_form_documents SET status = 'draft', html = replace(html, '${PLACEHOLDER}', 'va-field:image') WHERE id = $1`, [docId]), /final document is not edited/, 'the status with it');
+
+  const res = await htmlConvert(h.db, { apply: true, only: ['project_form_template_versions', 'project_form_documents'] });
+  assert.equal(res.tally.converted, 2, JSON.stringify(res));
+  assert.equal(res.problems.length, 0);
+  for (const [t, id] of [['project_form_template_versions', verId], ['project_form_documents', docId]] as const) {
+    const row = (await h.db.query(`SELECT html, to_jsonb(x) - 'html' AS rest FROM ${t} x WHERE id = $1`, [id])).rows[0];
+    assert.doesNotMatch(row.html, /data:image\//, t);
+    assert.equal(await materialize(h.db, 'form_image', row.html), html, `${t}: prints exactly what was embedded`);
+    assert.deepEqual(row.rest, t === 'project_form_documents' ? before.doc : before.ver, `${t}: nothing else changed (still final)`);
+  }
+  // the flag ended with the backfill's statement: the guards refuse again
+  await assert.rejects(h.db.query(`UPDATE project_form_documents SET html = '<p>x</p>' WHERE id = $1`, [docId]), /final document is not edited/);
 });
 
 test('HTML backfill: an embedded picture that is not an accepted image stays, reported (never forced, never dropped)', async () => {

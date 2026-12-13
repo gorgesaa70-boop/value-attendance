@@ -261,3 +261,90 @@ DO $$ BEGIN
       FOR EACH STATEMENT EXECUTE FUNCTION file_ref_truncate('doc_image');
   END IF;
 END $$;
+
+-- 5. history that is never edited (template versions, final / superseded documents) -----------------------------------
+-- Found in the rehearsal on the production copy (2026-12-13): 8 published template versions and 1 final document embed
+-- images, and their guards (107 / 109: forbid_mutation, project_form_documents_guard) refuse ANY update — so the HTML
+-- backfill could never convert them and 126 could never be installed. Exactly ONE change is allowed in addition:
+--   * only while the HTML backfill runs (it sets va.html_backfill = 'on' for its own transaction — html-backfill.ts);
+--   * every column other than html / page byte-identical (to_jsonb(NEW) minus them = to_jsonb(OLD) minus them);
+--   * html and page each: html_images_only_changed(old, new) — the two texts are identical once every image source is
+--     masked; nothing embedded is left; every va-file: reference exists in its image table.
+-- Which bytes a reference holds is checked by the backfill itself (re-downloaded from R2, SHA-256 + size per image).
+CREATE OR REPLACE FUNCTION html_images_only_changed(o text, n text) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+DECLARE r record; tbl text; hit boolean;
+  src constant text := 'data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=[:space:]]+|va-file:(form_image|doc_image)/[0-9a-fA-F-]{36}|va-field:image';
+BEGIN
+  IF o IS NOT DISTINCT FROM n THEN RETURN true; END IF;
+  IF o IS NULL OR n IS NULL THEN RETURN false; END IF;
+  IF n ~* 'data:image/' THEN RETURN false; END IF;
+  IF regexp_replace(o, src, E'\x01', 'gi') IS DISTINCT FROM regexp_replace(n, src, E'\x01', 'gi') THEN RETURN false; END IF;
+  FOR r IN SELECT m[1] AS kind, m[2]::uuid AS id FROM regexp_matches(n, 'va-file:(form_image|doc_image)/([0-9a-fA-F-]{36})', 'g') AS m LOOP
+    -- the image table of that kind, in THIS database (after the split each database holds one of them): none here → refused
+    tbl := CASE r.kind WHEN 'form_image' THEN 'project_form_images' ELSE 'app_doc_images' END;
+    IF to_regclass('public.' || tbl) IS NULL THEN RETURN false; END IF;
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I WHERE file_id = $1)', tbl) INTO hit USING r.id;
+    IF NOT hit THEN RETURN false; END IF;
+  END LOOP;
+  RETURN true;
+END $$;
+COMMENT ON FUNCTION html_images_only_changed(text, text) IS 'R2-only (125): true when only image sources changed (embedded → R2 reference / field placeholder)';
+
+-- the backfill's one change to a row that is otherwise never edited
+CREATE OR REPLACE FUNCTION html_backfill_change(o jsonb, n jsonb) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT current_setting('va.html_backfill', true) = 'on'
+     AND (o - 'html' - 'page') = (n - 'html' - 'page')
+     AND html_images_only_changed(o ->> 'html', n ->> 'html')
+     AND html_images_only_changed((o -> 'page')::text, (n -> 'page')::text)
+$$;
+
+-- template versions: append-only (forbid_mutation, 107 / 109) except that change
+CREATE OR REPLACE FUNCTION template_version_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND html_backfill_change(to_jsonb(OLD), to_jsonb(NEW)) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION '% is append-only', TG_TABLE_NAME USING ERRCODE = '42501';
+END $$;
+DO $$ BEGIN
+  IF to_regclass('public.project_form_template_versions') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS project_form_template_versions_immutable ON project_form_template_versions;
+    CREATE TRIGGER project_form_template_versions_immutable BEFORE UPDATE OR DELETE ON project_form_template_versions
+      FOR EACH ROW EXECUTE FUNCTION template_version_guard();
+  END IF;
+  IF to_regclass('public.app_doc_template_versions') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS app_doc_template_versions_immutable ON app_doc_template_versions;
+    CREATE TRIGGER app_doc_template_versions_immutable BEFORE UPDATE OR DELETE ON app_doc_template_versions
+      FOR EACH ROW EXECUTE FUNCTION template_version_guard();
+  END IF;
+END $$;
+
+-- generated documents: 107's guard verbatim, plus that change (also for a final or superseded document)
+DO $do$ BEGIN
+  IF to_regproc('project_form_documents_guard') IS NOT NULL THEN
+    EXECUTE $fn$
+CREATE OR REPLACE FUNCTION project_form_documents_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'a generated document is never deleted' USING ERRCODE = '42501';
+  END IF;
+  -- R2-only (125): the HTML backfill replacing embedded images by their R2 references, nothing else
+  IF html_backfill_change(to_jsonb(OLD), to_jsonb(NEW)) THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.status = 'superseded' THEN
+    RAISE EXCEPTION 'a superseded document is kept as it was' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.unit_id IS DISTINCT FROM OLD.unit_id OR NEW.project_id IS DISTINCT FROM OLD.project_id OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.project_name IS DISTINCT FROM OLD.project_name OR NEW.unit_label IS DISTINCT FROM OLD.unit_label
+     OR NEW.template_id IS DISTINCT FROM OLD.template_id OR NEW.template_version_id IS DISTINCT FROM OLD.template_version_id
+     OR NEW.version_no IS DISTINCT FROM OLD.version_no OR NEW.field_values IS DISTINCT FROM OLD.field_values
+     OR NEW.created_by IS DISTINCT FROM OLD.created_by OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'a generated document keeps its origin' USING ERRCODE = '42501';
+  END IF;
+  IF OLD.status = 'final' AND (NEW.status <> 'superseded' OR NEW.html IS DISTINCT FROM OLD.html OR NEW.page IS DISTINCT FROM OLD.page) THEN
+    RAISE EXCEPTION 'a final document is not edited' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+$fn$;
+  END IF;
+END $do$;
