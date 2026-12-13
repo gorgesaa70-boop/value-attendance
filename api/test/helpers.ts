@@ -236,8 +236,7 @@ export function inDomain(h: { db: Db }, d: Domain, sql: string, v?: unknown[]) {
 
 /** four empty clones of the template, prepared and filled from `source` exactly as the Neon drill does (prepare → copy) */
 async function splitOf(source: Db, dbName: string, template: string): Promise<{ dbs: Dbs; names: string[] }> {
-  await admin((p) => p.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'valunivo_app') THEN CREATE ROLE valunivo_app NOLOGIN; END IF;
-    EXCEPTION WHEN unique_violation OR duplicate_object THEN NULL; END $$`));
+  // the runtime role is not created here (split-guards.test.ts owns it, with a login, in parallel): «prepare» skips its grants
   const urls = {} as Record<Domain, string>; const targets = {} as Record<Domain, Db>; const names: string[] = [];
   for (const d of DOMAINS) {
     const n = `${dbName}_${d}`; names.push(n);
