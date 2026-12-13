@@ -1,4 +1,2 @@
-schema prepare copy verify
-# rerun after secret update 2026-12-13
-# rerun 2 after CORE update
-# rerun 3 after all five secrets updated
+targets schema prepare copy verify
+# 2026-12-13: four targets recreated empty after the lead_actions_check fix (22f770f)
