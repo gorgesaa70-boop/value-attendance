@@ -50,7 +50,10 @@ const LIST: Record<Domain, string> = {
     lead_exports lead_logs lead_quality_events lead_referrals lead_requests lead_routes lead_stages lead_targets
     lead_templates lead_whatsapp deals tasks marketing_companies marketing_company_files meta_data_deletion_requests
     meta_insights_daily meta_pages meta_seen_campaigns integrations partner_email_otps partner_notifications
-    partner_sessions marketing_company_users lead_imports`,
+    partner_sessions marketing_company_users lead_imports
+    meta_connections meta_oauth_states meta_businesses meta_assets meta_project_assets meta_ad_campaigns meta_ad_sets
+    meta_ad_creatives meta_ads meta_agency_insights_daily meta_sync_jobs meta_ownership_conflicts meta_brand_pages
+    meta_company_portfolios meta_campaign_runs`,
   realestate: `brokerage_listing_photos brokerage_listings developers developer_images ex_inventory
     ex_unit_files project_images partner_projects partner_units commission_projects partner_agent_links partner_changes`,
 };
