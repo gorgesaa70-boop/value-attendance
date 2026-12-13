@@ -43,6 +43,12 @@ T verify | tee /tmp/verify.json
 grep -q '"ok": true' /tmp/verify.json
 expect_fail T copy                                                                      # tables not empty any more
 
+echo "== catalog fingerprints after copy (fresh reference for the Neon targets, same code)"
+for d in core crm finance realestate; do
+  echo "-- $d"; "$PSQL_BIN" --no-psqlrc -qAt -F ' ' --dbname "$base/drill_$d" -f ../tools/split/catalog-fingerprint.sql | awk '{print $1, $2, substr($3,1,8)}'
+  echo "-- $d triggers"; "$PSQL_BIN" --no-psqlrc -qAt --dbname "$base/drill_$d" -c "SELECT c.relname||'.'||t.tgname||':'||t.tgenabled||':'||left(md5(pg_get_triggerdef(t.oid)),8) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='public'::regnamespace AND NOT t.tgisinternal ORDER BY 1"
+done
+
 echo "== after the switch"
 T migrate
 T orphans | grep -q '"ok": true'
