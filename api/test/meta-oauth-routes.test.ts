@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, cast, type Harness } from './helpers.ts';
+import { harness, cast, inDomain, type Harness } from './helpers.ts';
 import { STATE_ACTION, nonceHash, signStateWith, verifyState } from '../src/lib/meta-oauth.ts';
 
 /**
@@ -80,7 +80,7 @@ test('start: only a person with leads.config; the URL carries a signed state, ne
   assert.equal(r.body.configured, true);
   assert.ok(!r.body.url.includes('app-secret'));
   const st = verifyState(new URL(r.body.url).searchParams.get('state'), h.now.value) as any;
-  const row = (await h.db.query(`SELECT code_hash, used_at, expires_at FROM action_otps WHERE employee_id = $1 AND action = $2 ORDER BY created_at DESC LIMIT 1`,
+  const row = (await inDomain(h, 'crm', `SELECT code_hash, used_at, expires_at FROM action_otps WHERE employee_id = $1 AND action = $2 ORDER BY created_at DESC LIMIT 1`,
     [c.ids.acc, STATE_ACTION])).rows[0];
   assert.equal(row.code_hash, nonceHash(c.ids.acc, st.nonce), 'stored as a hash, bound to the person');
   assert.ok(!JSON.stringify(row).includes(st.nonce), 'the nonce itself is never stored');
@@ -105,7 +105,7 @@ test('two concurrent callbacks with the same state: exactly one consumes it', as
   const st = await start();
   const [a, b] = await Promise.all([withState('CODE-RACE-0000001', st), withState('CODE-RACE-0000002', st)]);
   assert.deepEqual([a.status, b.status].sort(), [200, 400]);
-  const used = (await h.db.query(`SELECT count(*)::int n FROM action_otps WHERE action = $1 AND code_hash = $2 AND used_at IS NOT NULL`,
+  const used = (await inDomain(h, 'crm', `SELECT count(*)::int n FROM action_otps WHERE action = $1 AND code_hash = $2 AND used_at IS NOT NULL`,
     [STATE_ACTION, nonceHash(c.ids.acc, (verifyState(st, h.now.value) as any).nonce)])).rows[0].n;
   assert.equal(used, 1);
 });

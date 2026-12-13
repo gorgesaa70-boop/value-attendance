@@ -9,6 +9,11 @@ import { hashPassword } from '../src/auth/password.ts';
 import { traceDb } from '../src/lib/domain-trace.ts';
 import { fileStorageChosenForTests, setFileStorageForTests } from '../src/lib/files.ts';
 import { fakeR2, type FakeR2 } from './fake-r2.ts';
+import { createDbs, type Dbs } from '../src/db-split.ts';
+import { createRouterDb } from '../src/db-router.ts';
+import { DOMAINS, type Domain } from '../src/db-domains.ts';
+import { prepare as splitPrepare, copy as splitCopy } from '../src/split/tool.ts';
+import { pinTo } from '../src/split/outbox.ts';
 
 /**
  * Every test file gets its own real PostgreSQL database, cloned from a migrated template.
@@ -139,6 +144,8 @@ export interface Harness {
   db: Db; base: string; now: { value: Date }; server: Server; dbName: string;
   /** the in-memory R2 the harness installed (null when the suite chose its own storage) */
   r2: FakeR2 | null;
+  /** the four databases (split harness only): direct connections, for checks of where a row physically is */
+  split?: Dbs;
   call: (token: string | null, method: string, path: string, body?: unknown, extra?: Record<string, string>) => Promise<{ status: number; body: any; headers: Headers; raw: Buffer }>;
   login: (identifier: string, password: string) => Promise<string>;
   close: () => Promise<void>;
@@ -150,7 +157,7 @@ export interface Harness {
  * (data-reset-092-compat.test.ts: everything up to 091, not 092). Same settings as the template. Default: the template.
  * opts.preRelease: the 'pre' template (production before the 2026-11-23 release, no file storage).
  */
-export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrationsExcept?: string[]; preRelease?: boolean } = {}): Promise<Harness> {
+export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrationsExcept?: string[]; preRelease?: boolean; split?: boolean } = {}): Promise<Harness> {
   const dbName = 'hr_t_' + randomBytes(6).toString('hex');
   const u = new URL(ADMIN_URL); u.pathname = '/' + dbName;
   let db: Db;
@@ -170,13 +177,21 @@ export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrati
     await admin((p) => p.query(`CREATE DATABASE ${dbName} TEMPLATE ${TEMPLATES[shape]}`));
     db = createDb(u.toString());
   }
+  // TEST_SPLIT=1: the same suite on the 4-database split — four clones of the template emptied, «prepare» (the real
+  // layouts), «copy» from this database, then the API and h.db go through the split router (SPLIT_ENABLED as in staging)
+  let split: { dbs: Dbs; names: string[] } | null = null;
+  if (opts.split || process.env.TEST_SPLIT === '1') {
+    if (opts.migrationsExcept) throw new Error('TEST_SPLIT=1 needs the template (no migrationsExcept)');
+    split = await splitOf(db, dbName, TEMPLATES[opts.preRelease ? 'pre' : 'current']);
+    db = createRouterDb(split.dbs, true, { leastPrivilege: false });
+  }
   const now = { value: new Date(startIso) };
   // R2-only: the in-memory R2 unless the suite chose its storage itself (setFileStorageForTests before or after this)
   let r2: FakeR2 | null = null;
   if (!fileStorageChosenForTests()) { r2 = fakeR2(); setFileStorageForTests(r2.client); }
   // TEST_APP_ROLE=1: the API under test connects as a least-privilege runtime role (the production valunivo_app grants,
   // WITHOUT CREATE); test setup / assertions keep the admin connection (h.db)
-  const appDb = process.env.TEST_APP_ROLE === '1' ? await appRoleDb(dbName) : null;
+  const appDb = process.env.TEST_APP_ROLE === '1' && !split ? await appRoleDb(dbName) : null;
   // TEST_DOMAIN_TRACE=<file>: records which of the 4 databases each statement / transaction of the API touches
   const apiDb = process.env.TEST_DOMAIN_TRACE ? traceDb(appDb ?? db, process.env.TEST_DOMAIN_TRACE) : (appDb ?? db);
   const router = buildRouter({ db: apiDb, clock: () => now.value });
@@ -200,14 +215,45 @@ export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrati
     return r.body.token as string;
   };
   return {
-    db, base, now, server, dbName, call, login, r2,
+    db, base, now, server, dbName, call, login, r2, split: split?.dbs,
     close: async () => {
       await new Promise<void>((res) => server.close(() => res()));
-      await db.end();
+      await db.end();   // split: the router's end() closes the four pools
       await appDb?.end();
+      if (split) { for (const n of split.names) await admin((p) => p.query(`DROP DATABASE IF EXISTS ${n} WITH (FORCE)`)); }
       await admin((p) => p.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`));
     },
   };
+}
+
+/**
+ * A statement in one domain's database (TEST_SPLIT=1: a per-database table such as action_otps or audit_log, or DDL a
+ * test puts next to that domain's table, is otherwise placed on core). One database: just the statement.
+ */
+export function inDomain(h: { db: Db }, d: Domain, sql: string, v?: unknown[]) {
+  return h.db.tx(async (q) => { await pinTo(q, d); return q.query(sql, v); });
+}
+
+/** four empty clones of the template, prepared and filled from `source` exactly as the Neon drill does (prepare → copy) */
+async function splitOf(source: Db, dbName: string, template: string): Promise<{ dbs: Dbs; names: string[] }> {
+  await admin((p) => p.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'valunivo_app') THEN CREATE ROLE valunivo_app NOLOGIN; END IF;
+    EXCEPTION WHEN unique_violation OR duplicate_object THEN NULL; END $$`));
+  const urls = {} as Record<Domain, string>; const targets = {} as Record<Domain, Db>; const names: string[] = [];
+  for (const d of DOMAINS) {
+    const n = `${dbName}_${d}`; names.push(n);
+    await admin((p) => p.query(`CREATE DATABASE ${n} TEMPLATE ${template}`));
+    const u = new URL(ADMIN_URL); u.pathname = '/' + n; urls[d] = u.toString(); targets[d] = createDb(urls[d], 2);
+    // a fresh clone: the template's rows go (the copy brings the source's); its own triggers stay out of the way
+    await targets[d].tx(async (q) => {
+      await q.query(`SET LOCAL session_replication_role = replica`);
+      const ts = (await q.query(`SELECT quote_ident(tablename) AS t FROM pg_tables WHERE schemaname = 'public'
+        AND tablename NOT IN ('schema_migrations', 'schema_migration_rollbacks')`)).rows.map((r: any) => r.t);
+      if (ts.length) await q.query(`TRUNCATE ${ts.join(', ')} CASCADE`);
+    });
+  }
+  try { await splitPrepare(targets); await splitCopy(source, targets); } finally { for (const d of DOMAINS) await targets[d].end(); }
+  await source.end();
+  return { dbs: createDbs(urls, (u) => createDb(u, 4)), names };
 }
 
 /** the tables the API itself deletes from (src/** "DELETE FROM …"): the only DELETE grants the runtime role gets */

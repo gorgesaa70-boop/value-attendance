@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, cast, type Harness } from './helpers.ts';
+import { harness, cast, inDomain, type Harness } from './helpers.ts';
 import { seal } from '../src/lib/secretbox.ts';
 import { syncMeta, takeMetaLead } from '../src/modules/meta_sync.ts';
 
@@ -97,9 +97,17 @@ test('a large page of leads: processing stops at the budget, the pass is incompl
   assert.deepEqual(after, before, 'an incomplete pass never advances the checkpoint');
   // the next pass with enough time finishes the rest; nothing is added twice
   h.now.value = new Date(h.now.value.getTime() + 60_000);
-  const rest = await syncMeta(h.db, h.now.value, { deadlineMs: 60_000 });
+  let rest = await syncMeta(h.db, h.now.value, { deadlineMs: 60_000 });
+  let added = r.added + rest.added;
+  // TEST_SPLIT=1: each lead's commit also runs the relay (≈2× the time per lead on a slow machine): a 60 s pass may stop
+  // early; the next one continues — every pass makes progress and nothing is taken twice (counted below)
+  for (let i = 0; process.env.TEST_SPLIT === '1' && !rest.complete && i < 10; i++) {
+    assert.ok(rest.added > 0, 'every pass makes progress');
+    h.now.value = new Date(h.now.value.getTime() + 60_000);
+    rest = await syncMeta(h.db, h.now.value, { deadlineMs: 60_000 }); added += rest.added;
+  }
   assert.equal(rest.complete, true);
-  assert.equal(r.added + rest.added, 300);
+  assert.equal(added, 300);
   const n = (await h.db.query(`SELECT count(*)::int n FROM leads WHERE meta_lead_id::bigint BETWEEN 7000 AND 7299`)).rows[0].n;
   assert.equal(n, 300);
   assert.notDeepEqual((await h.db.query(`SELECT meta_synced_at FROM lead_campaigns WHERE id = $1`, [campaign])).rows[0].meta_synced_at, before,
@@ -139,9 +147,9 @@ test('P1: a database failure on one lead makes the pass incomplete — the check
   h.now.value = new Date(h.now.value.getTime() + 60_000);
   const before = (await h.db.query(`SELECT meta_synced_at FROM lead_campaigns WHERE id = $1`, [campaign])).rows[0].meta_synced_at;
   // a real database error for one phone number (a trigger in this test database only)
-  await h.db.query(`CREATE OR REPLACE FUNCTION test_fail_lead() RETURNS trigger LANGUAGE plpgsql AS $$
+  await inDomain(h, 'crm', `CREATE OR REPLACE FUNCTION test_fail_lead() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN IF NEW.phone LIKE '%9990' THEN RAISE EXCEPTION 'simulated database failure'; END IF; RETURN NEW; END $$`);
-  await h.db.query(`CREATE TRIGGER test_fail_lead BEFORE INSERT ON leads FOR EACH ROW EXECUTE FUNCTION test_fail_lead()`);
+  await inDomain(h, 'crm', `CREATE TRIGGER test_fail_lead BEFORE INSERT ON leads FOR EACH ROW EXECUTE FUNCTION test_fail_lead()`);
   metaLeads = [lead('8201', '01088889990'), lead('8202', '01088882002')];
   const r = await syncMeta(h.db, h.now.value, { deadlineMs: 60_000 });
   assert.equal(r.complete, false, 'a processing failure makes the pass incomplete');
@@ -156,7 +164,7 @@ test('P1: a database failure on one lead makes the pass incomplete — the check
   assert.equal(run.body.complete, false);
   assert.equal(run.body.errors.length, 1);
   // fixed: the next pass reads the same window again, takes the lead once, and only then moves the checkpoint
-  await h.db.query(`DROP TRIGGER test_fail_lead ON leads; DROP FUNCTION test_fail_lead()`);
+  await inDomain(h, 'crm', `DROP TRIGGER test_fail_lead ON leads; DROP FUNCTION test_fail_lead()`);
   h.now.value = new Date(h.now.value.getTime() + 60_000);
   const again = await syncMeta(h.db, h.now.value, { deadlineMs: 60_000 });
   assert.deepEqual([again.complete, again.added, again.errors.length], [true, 1, 0]);

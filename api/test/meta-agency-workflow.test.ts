@@ -1,8 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { harness, cast, regrantAppRole, type Harness } from './helpers.ts';
+import { harness, cast, regrantAppRole, inDomain, type Harness } from './helpers.ts';
 import { migrate } from '../src/migrate-core.ts';
+import { pinTo } from '../src/split/outbox.ts';
 
 /**
  * The agency Meta workflow of migration 124 (docs/MULTI_AGENCY_META.md), end to end, in the order an agency lives it:
@@ -163,6 +164,8 @@ async function member(co: string, role: 'manager' | 'media_buyer', phone: string
   assert.equal(lg.status, 200, JSON.stringify(lg.body));
   return { id: u.body.user.id as string, t: lg.body.token as string };
 }
+/** a read of crm's own per-database rows (its audit log): the router's default for those is core (TEST_SPLIT=1) */
+const crmRead = (sql: string, v: unknown[]) => inDomain(h, 'crm', sql, v);
 const call = (t: string | null, method: string, path: string, body?: unknown) => h.call(t, method, path, body);
 const assetId = async (co: string, kind: string, ext: string) => (await h.db.query(`SELECT id FROM meta_assets WHERE company_id = $1 AND kind = $2 AND external_id = $3`, [co, kind, ext])).rows[0]?.id;
 const at = (iso: string) => { h.now.value = new Date(iso); };
@@ -227,7 +230,7 @@ test('2. each agency selects eligible Value pages (shared pages allowed); other 
     assert.equal(r.status, 200, JSON.stringify(r.body));
   }
   assert.equal((await call(A.t, 'POST', '/integrations/meta/brand-pages', { pageId: '5099', name: 'x' })).status, 403, 'an agency does not decide what is a Value page');
-  for (const x of [A, B]) assert.equal((await call(x.mgr.t, 'POST', '/partner/meta-ads/discover', {})).status, 200);
+  for (const x of [A, B]) { const r = await call(x.mgr.t, 'POST', '/partner/meta-ads/discover', {}); assert.equal(r.status, 200, JSON.stringify(r.body)); }
   const as = (await call(A.buyer.t, 'GET', '/partner/meta-ads/assets')).body;
   assert.deepEqual(as.brandPages.map((p: any) => [p.pageId, p.reachable, p.selected]), [['5001', true, false], ['5002', true, false]]);
   const own = as.assets.find((a: any) => a.kind === 'page' && a.externalId === '5099');
@@ -472,9 +475,19 @@ test('an ad with more than 1000 leads in its window: every page is read, every l
   for (let i = 0; i < 1050; i++) made.push(metaLead('43001', `0115${String(i).padStart(7, '0')}`, `عميل كثير ${i}`));
   try {
   at('2026-12-15T11:20:00Z');
-  const s = await sync(A.buyer.t);
+  let s = await sync(A.buyer.t);
+  let added = s.leadsAdded, passes = 1;
+  // TEST_SPLIT=1: each lead's commit also runs the relay to the other databases, so one manual pass (its time budget)
+  // may stop early; the checkpoint does not move until a pass completes and the next pass continues — no loss, no
+  // duplicate (counted below). One database: a single pass, exactly as before.
+  while (process.env.TEST_SPLIT === '1' && !s.complete && passes < 30) {
+    assert.equal(s.leadCheckpointsAdvanced, 0, 'an incomplete pass never moves the checkpoint');
+    assert.ok(s.leadsAdded > 0, 'every pass makes progress');
+    s = await sync(A.buyer.t); added += s.leadsAdded; passes++;
+  }
   assert.equal(s.complete, true, JSON.stringify(s));
-  assert.equal(s.leadsAdded, 1050, 'leads past the 10th page arrive too');
+  if (process.env.TEST_SPLIT === '1') console.error(`[split] 1050 Meta leads in ${passes} manual pass(es)`);
+  assert.equal(added, 1050, 'leads past the 10th page arrive too');
   const n1 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);
   assert.equal(n1 - n0, 1050);
   assert.ok(await leadRow(made.at(-1)!), 'the last page\'s lead is in the CRM');
@@ -652,6 +665,7 @@ test('concurrent selections of one ad account: exactly one company selects it, t
   await h.db.query(`UPDATE meta_assets SET selected = false WHERE kind = 'ad_account' AND external_id = '3700'`);
   let pending: Promise<any> | null = null;
   await h.db.tx(async (q) => {
+    await pinTo(q, 'crm');   // the API takes this lock in crm (split mode); one database: nothing to do
     await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('meta_ad_account:' || '3700', 0))`);
     await q.query(`UPDATE meta_assets SET selected = true WHERE company_id = $1 AND kind = 'ad_account' AND external_id = '3700'`, [winner.id]);
     const t = loser === B ? B.mgr.t : C.t;
@@ -715,7 +729,7 @@ test('disconnect ends the agency\'s selections and keeps its records and audit; 
   const dc = await call(C.t, 'POST', '/partner/meta-ads/connection/disconnect', {});
   assert.equal(dc.status, 200, JSON.stringify(dc.body));
   assert.equal((await h.db.query(`SELECT count(*)::int n FROM meta_assets WHERE company_id = $1 AND selected`, [C.id])).rows[0].n, 0);
-  assert.ok((await h.db.query(`SELECT 1 FROM audit_log WHERE action = 'meta_agency.disconnected' AND after->>'company' = $1`, [C.id])).rows.length);
+  assert.ok((await crmRead(`SELECT 1 FROM audit_log WHERE action = 'meta_agency.disconnected' AND after->>'company' = $1`, [C.id])).rows.length);
   const v = await call(c.t.acc, 'GET', `/marketing-companies/${A.id}/meta`);
   assert.equal(v.status, 200, JSON.stringify(v.body));
   assert.ok(!JSON.stringify(v.body).includes('enc:v1') && !JSON.stringify(v.body).includes('TOKEN_'));

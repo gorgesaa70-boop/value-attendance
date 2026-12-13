@@ -7,7 +7,7 @@ import { adminOfficerSql, audit, authenticate, has, teamMemberIds, type Actor } 
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
 import { defineCommand } from '../split/commands.ts';
-import { foreign } from '../split/outbox.ts';
+import { foreign, pinTo } from '../split/outbox.ts';
 import { refreshClientInDrafts } from './project-forms.ts';
 import { guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 
@@ -1090,6 +1090,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const company = await campaignCompany(obj(req.body), null);
     const ids = campaignMetaIds(obj(req.body));
     const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
       const x = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
       await campaignMeta(q, ids, x.id, company, []);
@@ -1109,6 +1110,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const company = await campaignCompany(obj(req.body), pre.marketing_company_id);
     const ids = campaignMetaIds(obj(req.body));
     const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
       const old = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!old) throw notFound();
       // a campaign that receives a Meta campaign a marketing company holds does not move to another owner here
