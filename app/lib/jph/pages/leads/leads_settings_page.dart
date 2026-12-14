@@ -8,6 +8,7 @@ import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../services/api_service.dart';
 import 'leads_api.dart';
+import 'campaign_detail_page.dart';
 import 'campaign_spend_page.dart';
 import 'leads_integrations.dart';
 import 'leads_permissions.dart';
@@ -339,7 +340,8 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
   Widget _campaignRow(bool isDark, Map<String, dynamic> c) => Opacity(
         opacity: c['active'] == false ? 0.5 : 1,
         child: GestureDetector(
-          onTap: _ro ? null : () => _campaign(isDark, c),
+          // the campaign's page: its leads, what it cost, its report (a marketing company: its own, without the money)
+          onTap: () => openLeadsPage(context, CampaignDetailPage(campaignId: '${c['id']}', name: '${c['name']}')),
           child: Container(
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.all(14),
@@ -364,6 +366,11 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
                 if (!_ro) Text(tr('الميزانية'), style: TextStyle(fontSize: 11, color: JphUi.sub(isDark))),
                 Text('${c['leads']} ليد', style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
               ]),
+              if (!_ro) IconButton(
+                tooltip: tr('تعديل الحملة'),
+                onPressed: () => _campaign(isDark, c),
+                icon: Icon(Icons.edit_rounded, color: JphUi.sub(isDark)),
+              ),
               // 120: the campaign's real expenses, the company's ad budget, its projects
               if (!_ro && ProjectMarketingPage.canOpen) IconButton(
                 tooltip: tr('مصروفات الحملة'),

@@ -53,7 +53,7 @@ export async function campaignMoney(q: Q, campaignId: string) {
 }
 
 /** what a campaign brought: its leads (for one project: that project's), reservations, contracts and their commission */
-async function campaignResults(q: Q, campaignId: string, projectId: string | null = null) {
+export async function campaignResults(q: Q, campaignId: string, projectId: string | null = null) {
   const s = await one(q, `SELECT
       (SELECT count(*) FROM leads l WHERE l.campaign_id = $1 AND ($2::uuid IS NULL OR l.project_id = $2))::int AS leads,
       (SELECT count(*) FROM ex_units u JOIN leads l ON l.id = u.lead_id WHERE l.campaign_id = $1 AND u.status <> 'cancelled'
