@@ -67,7 +67,10 @@ test('a Value Aqar rental → «إيجار» under the linked salesperson; again
 
   // link «agent-7» to موظف ١ (a salesperson may not)
   assert.equal((await h.call(c.t.e1, 'PUT', '/integrations/valueaqar/agents', { externalId: 'agent-7', employeeId: c.ids.e1 })).status, 403);
-  assert.equal((await h.call(c.t.acc, 'PUT', '/integrations/valueaqar/agents', { externalId: 'agent-7', employeeId: c.ids.e1 })).status, 200);
+  const link = await h.call(c.t.acc, 'PUT', '/integrations/valueaqar/agents', { externalId: 'agent-7', employeeId: c.ids.e1 });
+  assert.equal(link.status, 200);
+  // owner 2026-12-14: his waiting properties come in by themselves — the rental; the resale has no finishing (stays for a person)
+  assert.equal(link.body.imported, 1, JSON.stringify(link.body));
   assert.equal((await h.call(c.t.acc, 'GET', '/integrations')).body.agents[0].employee.id, c.ids.e1);
 
   // a project unit cannot be imported on its own; the kind is required
@@ -75,10 +78,10 @@ test('a Value Aqar rental → «إيجار» under the linked salesperson; again
   assert.equal((await h.call(c.t.acc, 'POST', '/integrations/listings/r1/import', {})).status, 400);
   assert.equal((await h.call(c.t.e1, 'POST', '/integrations/listings/r1/import', { kind: 'rental' })).status, 403);
 
-  const imp = await h.call(c.t.acc, 'POST', '/integrations/listings/r1/import', { kind: 'rental' });
-  assert.equal(imp.status, 201, JSON.stringify(imp.body));
-  assert.equal(imp.body.listedBy, c.ids.e1, 'under the salesperson linked to the Value Aqar account');
-  const l = (await h.db.query(`SELECT * FROM brokerage_listings WHERE id = $1`, [imp.body.listing.id])).rows[0];
+  const l = (await h.db.query(`SELECT * FROM brokerage_listings WHERE external_ref = 'valueaqar:r1'`)).rows[0];
+  const imp = { body: { listing: { id: l.id } } };
+  assert.equal(l.listed_by, c.ids.e1, 'under the salesperson linked to the Value Aqar account');
+  assert.equal((await h.db.query(`SELECT count(*)::int n FROM audit_log WHERE action = 'integration.listing_auto_import' AND entity_id = $1`, [l.id])).rows[0].n, 1);
   assert.equal(l.kind, 'rental');
   assert.equal(Number(l.price_egp), 20000);
   assert.equal(Number(l.area_m2), 130);
@@ -115,3 +118,4 @@ test('a Value Aqar rental → «إيجار» under the linked salesperson; again
   assert.equal((await h.db.query(`SELECT count(*)::int n FROM partner_agent_links WHERE employee_id IS NOT NULL`)).rows[0].n, 0, 'unlinked');
   assert.ok((await h.call(c.t.acc, 'GET', '/integrations')).body.agents.every((x: any) => x.employee === null));
 });
+

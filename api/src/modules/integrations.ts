@@ -317,12 +317,6 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     const b = obj(req.body);
     const kind = oneOf(b, 'kind', ['resale', 'rental'] as const)!;
     const d = u.data ?? {};
-    const dr = vaListingDraft(d, ext, kind);
-    const f = listingFields({
-      title: dr.title, address: dr.address, area: dr.area ?? undefined, price: dr.price ?? undefined, finishing: dr.finishing || undefined,
-      description: dr.description, ownerName: dr.ownerName, ownerPhone: dr.ownerPhone,
-      ...Object.fromEntries(['title', 'address', 'area', 'price', 'finishing', 'description', 'ownerName', 'ownerPhone'].filter((k) => b[k] != null && b[k] !== '').map((k) => [k, b[k]])),
-    });
     // who it is listed under: chosen here, else the salesperson linked to the Value Aqar account that posted it, else me
     let by: string = a.id;
     const chosen = typeof b.listedBy === 'string' && b.listedBy ? b.listedBy : null;
@@ -335,6 +329,21 @@ export const integrationsModule: Module = (r, { db, clock }) => {
                                          WHERE k.source = 'valueaqar' AND k.external_id = $1 AND e.status = 'active'`, [ag.id]) : null;
       if (k) by = k.employee_id;
     }
+    return (({ status, ...body }) => ok(body, status))(await importListing(ext, kind, d, b, a.id, by));
+  });
+
+  /**
+   * One Value Aqar property into «إعادة بيع» / «إيجار» under `by` (shared by «استيراد» and the automatic import).
+   * `actor` null: the automatic import (the audit says so). Photos only on the first import, until `deadline`.
+   */
+  async function importListing(ext: string, kind: 'resale' | 'rental', d: Record<string, any>, given: Record<string, any>,
+    actor: string | null, by: string, deadline = Infinity) {
+    const dr = vaListingDraft(d, ext, kind);
+    const f = listingFields({
+      title: dr.title, address: dr.address, area: dr.area ?? undefined, price: dr.price ?? undefined, finishing: dr.finishing || undefined,
+      description: dr.description, ownerName: dr.ownerName, ownerPhone: dr.ownerPhone,
+      ...Object.fromEntries(['title', 'address', 'area', 'price', 'finishing', 'description', 'ownerName', 'ownerPhone'].filter((k) => given[k] != null && given[k] !== '').map((k) => [k, given[k]])),
+    });
     const ref = `valueaqar:${ext}`;
     const now = clock();
     const out = await db.tx(async (q) => {
@@ -346,26 +355,55 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         await q.query(`UPDATE brokerage_listings SET kind = $2, title = $3, address = $4, area_m2 = $5, price_egp = $6, finishing = $7, description = $8,
                          owner_name = $9, owner_phone = $10, listed_by = $11, updated_at = $12 WHERE id = $1`,
           [old.id, kind, f.title, f.address, f.area_m2, f.price_egp, f.finishing, f.description ?? '', f.owner_name ?? '', f.owner_phone ?? '', by, now]);
-        await audit(q, a.id, 'integration.listing_reimport', 'brokerage_listing', old.id, undefined, { ref, kind, listedBy: by });
+        await audit(q, actor, 'integration.listing_reimport', 'brokerage_listing', old.id, undefined, { ref, kind, listedBy: by });
         return { id: old.id, duplicate: true, updated: true };
       }
       const l = await one(q, `
         INSERT INTO brokerage_listings (kind, title, address, area_m2, price_egp, finishing, description, owner_name, owner_phone, listed_by, external_ref, created_at, updated_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12) RETURNING id`,
         [kind, f.title, f.address, f.area_m2, f.price_egp, f.finishing, f.description ?? '', f.owner_name ?? '', f.owner_phone ?? '', by, ref, now]);
-      await audit(q, a.id, 'integration.listing_import', 'brokerage_listing', l.id, undefined, { ref, kind, listedBy: by });
+      await audit(q, actor, actor ? 'integration.listing_import' : 'integration.listing_auto_import', 'brokerage_listing', l.id, undefined, { ref, kind, listedBy: by });
       return { id: l.id, duplicate: false, updated: false };
     });
     // its photos (first import only; best effort — a photo that cannot be read is skipped)
     let photos = 0;
     if (!out.duplicate) {
       for (const url of vaPhotoUrls(d)) {
+        if (Date.now() > deadline) break;
         const p = await fetchPhoto(url);
         if (p && await addListingPhoto(db, out.id, p.mime, p.data, by, clock()).catch(() => false)) photos++;
       }
     }
-    return ok({ listing: { id: out.id, kind }, duplicate: out.duplicate, updated: out.updated, photos, listedBy: by }, out.duplicate ? 200 : 201);
-  });
+    return { listing: { id: out.id, kind }, duplicate: out.duplicate, updated: out.updated, photos, listedBy: by, status: out.duplicate ? 200 : 201 };
+  }
+
+  /**
+   * Owner 2026-12-14: a resale / rental property posted on Value Aqar by an account linked to an ACTIVE salesperson comes
+   * in by itself, listed under him; any other (no linked account, or Value Aqar does not say resale / rental) waits for a
+   * person in «العقارات الواردة». Runs when a property arrives and when an account is linked; stops at `deadline` (the
+   * rest comes in on the next one). Returns how many came in.
+   */
+  async function autoImport(deadline: number, onlyExt?: string): Promise<number> {
+    if (!(await vaImportInstalled(db)) || !(await listingsInstalled(db))) return 0;
+    const links = new Map((await db.query(`SELECT k.external_id, k.employee_id FROM partner_agent_links k JOIN employees e ON e.id = k.employee_id
+        WHERE k.source = 'valueaqar' AND k.employee_id IS NOT NULL AND e.status = 'active'`)).rows.map((k) => [String(k.external_id), String(k.employee_id)]));
+    if (!links.size) return 0;
+    const rows = (await db.query(`SELECT u.external_id, u.data FROM partner_units u
+        WHERE u.source = 'valueaqar' AND NOT u.deleted AND u.external_project_id = '' ${onlyExt ? 'AND u.external_id = $1' : ''}
+          AND NOT EXISTS (SELECT 1 FROM brokerage_listings l WHERE l.external_ref = 'valueaqar:' || u.external_id)
+        ORDER BY u.updated_at LIMIT 200`, onlyExt ? [onlyExt] : [])).rows;
+    let n = 0;
+    for (const u of rows) {
+      if (Date.now() > deadline) break;
+      const d = u.data ?? {};
+      const kind = vaKindOf(d);
+      const by = links.get(vaAgentOf(d).id);
+      if ((kind !== 'resale' && kind !== 'rental') || !by) continue;
+      try { if ((await importListing(String(u.external_id), kind, d, {}, null, by, deadline)).status === 201) n++; }
+      catch (e: any) { console.error(`[valueaqar] auto import ${u.external_id}: ${e?.code ?? e?.message ?? e}`); }   // stays for a person
+    }
+    return n;
+  }
 
   /** a salesperson ↔ his Value Aqar account (employeeId null: unlink). One account per person, one person per account. */
   r.put('/integrations/valueaqar/agents', async (req) => {
@@ -385,7 +423,9 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         [ext, emp, a.id, clock()]);
       await audit(q, a.id, 'integration.agent_link', 'employee', emp, undefined, { source: 'valueaqar', externalId: ext, unlink: !emp });
     });
-    return ok({ ok: true });
+    // his properties waiting in «العقارات الواردة» come in now (what does not fit in the time comes with the next arrival)
+    const imported = emp ? await autoImport(Date.now() + 15_000).catch(() => 0) : 0;
+    return ok({ ok: true, imported });
   });
 
   /** the Meta campaigns the saved token reaches (its ad accounts) — to pick which ones come in */
@@ -1139,7 +1179,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
           const pp = await one(q, `SELECT * FROM partner_projects WHERE source = 'valueaqar' AND external_id = $1 AND status = 'adopted'`, [u?.external_project_id ?? projectExt]);
           if (pp) await syncUnits(q, pp);
         });
-        result = { unit: extId };
+        result = { unit: extId, autoImported: await autoImport(Date.now() + 12_000).catch(() => 0) };
       } else if (/project|compound|development/.test(table)) {
         if (!extId) throw invalid('المشروع من غير id', { field: 'id' });
         await db.tx(async (q) => {
