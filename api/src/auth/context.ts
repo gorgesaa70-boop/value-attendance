@@ -34,7 +34,7 @@ export interface Actor {
  */
 export function partnerRoute(method: string, path: string): boolean {
   if (method === 'GET') {
-    return /^\/leads(\/(meta|dashboard|config|calendar|targets\/me|[0-9a-f-]{36}(\/(extra|whatsapp))?))?$/.test(path)
+    return /^\/leads(\/(meta|dashboard|config|calendar|targets\/me|[0-9a-f-]{36}(\/(extra|whatsapp))?|campaigns\/[0-9a-f-]{36}\/report))?$/.test(path)
       || /^\/(tasks|integrations|integrations\/meta\/campaigns|notifications)$/.test(path);
   }
   if (method === 'POST') return path === '/leads' || /^\/notifications\/([0-9a-f-]{36}\/read|read-all)$/.test(path);
