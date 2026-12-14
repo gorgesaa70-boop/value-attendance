@@ -1,4 +1,5 @@
 import { test, before, after } from 'node:test';
+import pg from 'pg';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { harness, cast, regrantAppRole, inDomain, type Harness } from './helpers.ts';
@@ -473,7 +474,11 @@ test('an ad with more than 1000 leads in its window: every page is read, every l
   const n0 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);
   const made: string[] = [];
   // META_BENCH_LEADS (optional, the Neon measurement): how many leads; the default 1050 is the review's case
-  const N = Number(process.env.META_BENCH_LEADS || 1050), t0 = performance.now(), perPass: number[] = [];
+  const N = Number(process.env.META_BENCH_LEADS || 1050), perPass: number[] = [];
+  // META_BENCH_STATS_URLS (optional, a local profile): servers with pg_stat_statements — reset here, the busiest statements printed at the end
+  const statUrls = (process.env.META_BENCH_STATS_URLS ?? '').split(',').filter(Boolean);
+  for (const u of statUrls) { const p = new pg.Pool({ connectionString: u, max: 1 }); await p.query('SELECT pg_stat_statements_reset()'); await p.end(); }
+  const t0 = performance.now();
   for (let i = 0; i < N; i++) made.push(metaLead('43001', `0115${String(i).padStart(7, '0')}`, `عميل كثير ${i}`));
   try {
   at('2026-12-15T11:20:00Z');
@@ -499,6 +504,13 @@ test('an ad with more than 1000 leads in its window: every page is read, every l
   console.error('[meta-bench] ' + JSON.stringify({ split: process.env.TEST_SPLIT === '1', leads: N, passes, perPass,
     rttMs: h.split ? { core: await rtt(h.split.core), crm: await rtt(h.split.crm) } : { single: await rtt(h.db) },
     seconds: +(ms / 1000).toFixed(1), msPerLead: +(ms / N).toFixed(1), leadsPerSecond: +(N * 1000 / ms).toFixed(1) }));
+  for (const u of statUrls) {
+    const p = new pg.Pool({ connectionString: u, max: 1 });
+    const r = (await p.query(`SELECT calls, round(total_exec_time::numeric, 1) AS ms, left(regexp_replace(query, '\\s+', ' ', 'g'), 110) AS q
+      FROM pg_stat_statements WHERE query NOT LIKE '%pg_stat_statements%' ORDER BY calls DESC LIMIT 25`)).rows;
+    console.error(`[meta-bench-stats] ${new URL(u).port}: ${r.reduce((a, x) => a + Number(x.calls), 0)} calls in top 25\n` + r.map((x) => `  ${x.calls}\t${x.ms}ms\t${x.q}`).join('\n'));
+    await p.end();
+  }
   assert.equal(s.complete, true, JSON.stringify(s));
   assert.equal(added, N, 'leads past the 10th page arrive too');
   const n1 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);

@@ -839,8 +839,17 @@ export async function syncCompanyLeads(db: Db, companyId: string, token: string,
         // page by page under the time budget (review 2026-12-12): a fixed 10-page cap left the checkpoint in place for an ad
         // with more than 1000 leads in its window, so every pass re-read the same first pages and never reached the rest
         const done = await eachPage(`${ad.meta_ad_id}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}`, token, LEAD_PAGE_CAP, budget, async (page) => {
-          for (const g of page) {
-            if (String(g?.campaign_id ?? '') !== r.meta_campaign_id) continue;
+          const mine = page.filter((g) => String(g?.campaign_id ?? '') === r.meta_campaign_id);
+          // a pass that resumes a window re-reads the leads already in: one query per page, not one per lead (Neon 2026-12-14).
+          // Only a shortcut — takeMetaLead checks again under its per-lead lock
+          const idOf = (g: any) => String(g?.id ?? '').replace(/\D/g, '');
+          const ids = mine.map(idOf).filter(Boolean);
+          const have = new Set<string>(ids.length ? (await db.query(`SELECT meta_lead_id FROM leads WHERE meta_lead_id = ANY($1::text[])`, [ids])).rows.map((x) => String(x.meta_lead_id)) : []);
+          for (const g of mine) {
+            if (have.has(idOf(g))) continue;
+            // the budget before EVERY lead, as the office's pass (eachWithin): a page of slow leads must not run the function past
+            // its limit (Neon 2026-12-14: one page of 100 ran > 300 s from a distant runner). Stopped → the checkpoint stays
+            if (!budget.left()) { ok2 = false; return; }
             try {
               const out = await takeMetaLead(db, g, now, { source: 'meta_sync', pageId: null });
               if (out === 'added') added++;

@@ -62,12 +62,13 @@ async function admin<T>(fn: (c: InstanceType<typeof pg.Pool>) => Promise<T>, url
 
 /**
  * CREATE DATABASE (… TEMPLATE t): on Neon the compute's own agent may hold a short session on a database just created,
- * so a clone of it is refused for a moment (55006) — retried; anywhere else the first try succeeds.
+ * so a clone of it is refused for a moment (55006) — retried for up to 2 minutes; anywhere else the first try succeeds.
+ * (The Neon templates also refuse new connections once built: ALLOW_CONNECTIONS false.)
  */
 async function createDatabase(name: string, template?: string, url = ADMIN_URL) {
   for (let i = 0; ; i++) {
     try { await admin((p) => p.query(`CREATE DATABASE ${name}${template ? ` TEMPLATE ${template}` : ''}`), url); return; }
-    catch (e: any) { if (e?.code !== '55006' || i >= 20) throw e; await new Promise((r) => setTimeout(r, 500)); }
+    catch (e: any) { if (e?.code !== '55006' || i >= 120) throw e; await new Promise((r) => setTimeout(r, 1000)); }
   }
 }
 
@@ -112,6 +113,8 @@ function emptyTemplate(url: string, shape: Shape): Promise<string> {
           await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
           throw e;
         } finally { await db.end().catch(() => {}); }
+        // nothing connects to it again (Neon's own agent included), so a clone never finds it busy
+        await c.query(`ALTER DATABASE ${name} WITH ALLOW_CONNECTIONS false`);
       }
       await c.query(`SELECT pg_advisory_unlock(424243)`);
     } finally { c.release(); await p.end(); }
@@ -152,6 +155,7 @@ async function ensureTemplate(shape: Shape) {
           await c.query(`DROP DATABASE IF EXISTS ${TEMPLATE}`);
           throw e;
         } finally { await db.end().catch(() => {}); }
+        if (REMOTE_SPLIT) await c.query(`ALTER DATABASE ${TEMPLATE} WITH ALLOW_CONNECTIONS false`);
       }
       await c.query(`SELECT pg_advisory_unlock(424242)`);
     } finally { c.release(); await p.end(); }

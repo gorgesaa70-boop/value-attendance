@@ -4,7 +4,7 @@ name: Split on Neon (Meta suites, drill source, lead-sync measurement)
 # line of .github/split-neon.trigger), in this order:
 #   prep-source  the pinned drill SOURCE (a test branch) brought to production's schema by the real runner (db/migrations,
 #                production's Meta 122–124 included) + synthetic Meta rows (tools/split/drill-meta-seed.sql)
-#   meta         the existing Meta suites under the split (TEST_SPLIT=1) with each domain's database on its own Neon
+#   meta         the existing Meta suites under the split (the lead-volume test at 150 leads: its volume is the bench's job) (TEST_SPLIT=1) with each domain's database on its own Neon
 #                project (core / crm / finance / realestate, as the split runs); throwaway hr_* databases only
 #   bench        the 1050-lead agency sync test as a measurement: one Neon database vs the four, the sizes of BENCH_LEADS
 # Synthetic data only; Meta is the in-memory fake of the suites (nothing reaches Meta). Output: test results and figures.
@@ -22,7 +22,7 @@ jobs:
   neon:
     if: github.repository == 'peterbakheetuae-svg/value-attendance'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 330
     environment: split-drill
     defaults: { run: { working-directory: api } }
     env:
@@ -70,14 +70,14 @@ jobs:
         run: npx tsx ../tools/split/prep-source.mts
       - name: meta — the Meta suites under the split, each domain on its own Neon project
         if: contains(steps.plan.outputs.steps, ' meta ')
-        env: { TEST_SPLIT: '1', META_BENCH_MAX_PASSES: '60' }
+        env: { TEST_SPLIT: '1', META_BENCH_MAX_PASSES: '200', META_BENCH_LEADS: '150' }
         run: |
           export TEST_PG_URL="$SPLIT_URL_CORE" TEST_SPLIT_PG_URL_CRM="$SPLIT_URL_CRM" TEST_SPLIT_PG_URL_FINANCE="$SPLIT_URL_FINANCE" TEST_SPLIT_PG_URL_REALESTATE="$SPLIT_URL_REALESTATE"
           node --import tsx --test --test-concurrency=2 test/meta*.test.ts test/split-meta.test.ts 2>&1 | tee /tmp/meta.log
           exit ${PIPESTATUS[0]}
       - name: bench — lead sync, one Neon database vs the four
         if: contains(steps.plan.outputs.steps, ' bench ')
-        env: { BENCH_LEADS: '${{ steps.plan.outputs.leads }}', META_BENCH_MAX_PASSES: '400' }
+        env: { BENCH_LEADS: '${{ steps.plan.outputs.leads }}', META_BENCH_MAX_PASSES: '1000' }
         run: |
           rc=0
           for n in $BENCH_LEADS; do

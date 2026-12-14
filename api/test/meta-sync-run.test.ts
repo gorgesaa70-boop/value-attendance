@@ -101,7 +101,7 @@ test('a large page of leads: processing stops at the budget, the pass is incompl
   let added = r.added + rest.added;
   // a slow runner, or TEST_SPLIT=1 (the relay after each commit, ≈2× per lead): a 60 s pass may stop
   // early; the next one continues — every pass makes progress and nothing is taken twice (counted below)
-  for (let i = 0; !rest.complete && i < 10; i++) {
+  for (let i = 0; !rest.complete && i < Number(process.env.META_BENCH_MAX_PASSES || 10); i++) {
     assert.ok(rest.added > 0, 'every pass makes progress');
     h.now.value = new Date(h.now.value.getTime() + 60_000);
     rest = await syncMeta(h.db, h.now.value, { deadlineMs: 60_000 }); added += rest.added;

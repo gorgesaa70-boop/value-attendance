@@ -151,7 +151,13 @@ export async function syncMeta(db: Db, now: Date, opts: { campaignId?: string; d
     let next: string | null = `${edge}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}`;
     for (let page = 0; next && page < 20 && budget.left(); page++) {
       const r: any = await graph(next, token);
-      if (!(await eachWithin(Array.isArray(r.data) ? r.data : [], budget, takeFrom(pageId)))) { complete = false; return; }
+      // a pass that resumes a window re-reads the leads already in: one query per page, not one per lead (Neon 2026-12-14);
+      // only a shortcut — takeMetaLead checks again under its per-lead lock
+      const rows: any[] = Array.isArray(r.data) ? r.data : [];
+      const idOf = (g: any) => String(g?.id ?? '').replace(/\D/g, '');
+      const ids = rows.map(idOf).filter(Boolean);
+      const have = new Set<string>(ids.length ? (await db.query(`SELECT meta_lead_id FROM leads WHERE meta_lead_id = ANY($1::text[])`, [ids])).rows.map((x) => String(x.meta_lead_id)) : []);
+      if (!(await eachWithin(rows.filter((g) => !have.has(idOf(g))), budget, takeFrom(pageId)))) { complete = false; return; }
       const after = r?.paging?.cursors?.after;
       next = r?.paging?.next && after ? `${edge}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}&after=${encodeURIComponent(after)}` : null;
     }
