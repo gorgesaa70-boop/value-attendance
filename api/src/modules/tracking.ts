@@ -1,7 +1,7 @@
 import { walletSweep } from './wallet.ts';
 import { ok, type Module } from '../ctx.ts';
 import { assignWaiting } from './lead_routing.ts';
-import { one, type Q } from '../db.ts';
+import { hasColumn, one, type Q } from '../db.ts';
 import { conflict, invalid, notFound } from '../http/errors.ts';
 import { isUuid, num, obj } from '../http/validate.ts';
 import { audit, authenticate, can, notSettled, readableIds, requireCan, requirePerm } from '../auth/context.ts';
@@ -289,8 +289,7 @@ export async function autoCheckOut(q: Q, x: { employeeId: string; attendanceId: 
 let diagCache: boolean | null = null;
 export async function pingDiagnosisInstalled(q: Q): Promise<boolean> {
   if (diagCache === true) return true;
-  const r = await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tracking_pings' AND column_name = 'presence'`);
-  diagCache = !!r;
+  diagCache = await hasColumn(q, 'tracking_pings', 'presence');
   return diagCache;
 }
 

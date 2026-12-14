@@ -49,3 +49,16 @@ export async function one<R = any>(q: Q, text: string, values?: unknown[]): Prom
   const r = await q.query<R>(text, values);
   return r.rows[0];
 }
+
+/**
+ * Whether a migration's table / column exists — read from pg_catalog. Never information_schema: it lists only what the
+ * role may touch, and under the 4-database split the runtime role has no privilege on a table another database owns,
+ * so «is 112 installed?» answered from core said no (2026-12-14: Value Aqar's incoming listings, Meta's ad account).
+ */
+export async function hasColumn(q: Q, table: string, column: string): Promise<boolean> {
+  return !!(await one(q, `SELECT 1 AS ok FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = $2 AND attnum > 0 AND NOT attisdropped`,
+    [`public.${table}`, column]));
+}
+export async function hasTable(q: Q, table: string): Promise<boolean> {
+  return !!(await one(q, `SELECT to_regclass($1) IS NOT NULL AS ok`, [`public.${table}`]))?.ok;
+}

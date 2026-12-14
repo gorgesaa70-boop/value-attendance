@@ -5,10 +5,10 @@
  * written reason. Every close / reopen is a kpi_period_events row (append-only) and an audit entry.
  * Before 100 is installed every month is open (today's behaviour).
  */
-import { one, type Q } from '../db.ts';
+import { hasTable, one, type Q } from '../db.ts';
 
 export async function kpiPeriodsInstalled(q: Q): Promise<boolean> {
-  return !!(await one(q, `SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'kpi_periods'`))?.ok;
+  return hasTable(q, 'kpi_periods');
 }
 
 export interface PeriodState { status: 'open' | 'closed'; closedAt: Date | null; closedBy: string | null; installed: boolean }

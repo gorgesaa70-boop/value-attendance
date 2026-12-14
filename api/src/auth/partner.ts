@@ -1,5 +1,5 @@
 import type { Q } from '../db.ts';
-import { one } from '../db.ts';
+import { hasColumn, one } from '../db.ts';
 import { AppError } from '../http/errors.ts';
 import type { Req } from '../http/router.ts';
 import { sha256 } from './password.ts';
@@ -35,8 +35,7 @@ let teamInstalled: boolean | null = null;
 /** 105 installed (partner_sessions.user_id) — read once */
 export async function partnerTeamInstalled(q: Q): Promise<boolean> {
   if (teamInstalled === null) {
-    teamInstalled = !!(await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
-                                      AND table_name = 'partner_sessions' AND column_name = 'user_id'`));
+    teamInstalled = await hasColumn(q, 'partner_sessions', 'user_id');
   }
   return teamInstalled;
 }
