@@ -109,11 +109,13 @@ export function vaAgentOf(d: Record<string, any>) {
 }
 const FIN_WORDS: [RegExp, typeof FIN_KEYS[number]][] = [
   [/ultra|الترا|ألترا/i, 'ultra_super_lux'], [/super|سوبر/i, 'super_lux'], [/semi|half|نص|نصف/i, 'semi'],
-  [/^(none|core|shell|no|without)|بدون|طوب|محارة/i, 'none'], [/full|fully|finished|كامل|متشطب|تشطيب/i, 'full'],
+  [/^(none|core|shell|no|without|skeleton|red.?brick)|بدون|طوب|محارة/i, 'none'], [/full|fully|finished|كامل|متشطب|تشطيب/i, 'full'],
 ];
 export function vaFinishingOf(d: Record<string, any>): string {
   const f = pick(d, ['finishing', 'finishing_type', 'finish', 'finishing_status']);
   for (const [re, k] of FIN_WORDS) if (re.test(f)) return k;
+  // a plot of land has no finishing (2026-12-14: 18 «أرض» from Value Aqar waited only for this)
+  if (!f && /^(أرض|ارض|land|plot)/i.test(pick(d, ['property_type', 'unit_type', 'type', 'category_name']))) return 'none';
   return '';
 }
 /** a listing's fields from what Value Aqar sent (the person reviews them before the import) */
