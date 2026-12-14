@@ -61,7 +61,7 @@ jobs:
           SPLIT_URL_FINANCE: ${{ secrets.SPLIT_URL_FINANCE }}
           SPLIT_URL_REALESTATE: ${{ secrets.SPLIT_URL_REALESTATE }}
           SPLIT_CONFIRM: 'yes'
-          PGSSLROOTCERT: system   # libpq (pg_dump/psql) verifies Neon's certificate against the runner's trusted roots
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt   # libpq (pg_dump/psql): the runner CA bundle (verify-full URLs); ignored by sslmode=require
           SPLIT_PIN_FILE: ${{ github.workspace }}/.github/split-production.targets.json
           MODES: ${{ steps.plan.outputs.modes }}
         run: |
