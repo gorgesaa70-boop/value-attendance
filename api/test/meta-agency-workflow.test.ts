@@ -482,10 +482,14 @@ test('an ad with more than 1000 leads in its window: every page is read, every l
   // a manual pass has a time budget: on a slow runner (or with the split's relay after each commit, ≈2× per lead) it
   // may stop before the 1050th lead. It then never moves the checkpoint, and the next pass continues — every pass makes
   // progress, nothing is lost, nothing is taken twice (counted below). A fast runner: one pass, as before.
+  // the lead checkpoint moves only once every lead of the window is in; a later stage of the same pass (insights) may still
+  // run out of time and leave the PASS incomplete — then the next pass finds nothing new (2026-12-14, PG16 runner)
+  let cpMoved = s.leadCheckpointsAdvanced > 0;
   while (!s.complete && passes < Number(process.env.META_BENCH_MAX_PASSES || 30)) {
-    assert.equal(s.leadCheckpointsAdvanced, 0, 'an incomplete pass never moves the checkpoint');
-    assert.ok(s.leadsAdded > 0, 'every pass makes progress');
+    if (cpMoved) assert.equal(added, N, 'the lead checkpoint moved only after every lead arrived');
+    else assert.ok(s.leadsAdded > 0, 'every pass makes progress until the checkpoint moves');
     s = await sync(A.buyer.t); added += s.leadsAdded; passes++; perPass.push(s.leadsAdded);
+    cpMoved ||= s.leadCheckpointsAdvanced > 0;
   }
   const ms = performance.now() - t0;
   // one round trip to each database the sync uses (the runner's distance to it), to read msPerLead against
