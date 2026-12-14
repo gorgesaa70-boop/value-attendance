@@ -14,7 +14,7 @@ const sale = (unitNo: string, buyerName: string, buyerPhone: string, extra: Reco
   firstDueDate: '2026-11-14', ...extra });
 
 before(async () => {
-  h = await harness('2026-11-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-11-10T08:00:00Z', { preRelease: true }); c = await cast(h);
   const gm = await h.call(c.t.owner, 'POST', '/employees', { code: 'GM1', fullName: 'المدير العام', role: 'manager' });
   gmId = gm.body.id;
   await h.db.query(`UPDATE employees SET must_change_password = false, password_hash = (SELECT password_hash FROM employees WHERE code = 'E1') WHERE id = $1`, [gmId]);

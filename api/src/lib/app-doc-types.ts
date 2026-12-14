@@ -42,8 +42,8 @@ export interface AppDocType {
 
 const D = (group: string, key: string, labelAr: string, format: FieldFormat, source: string, description: string) =>
   ({ key, group, labelAr, format, source, description });
-/** a transparent pixel: an image field's place in the template until the value is written in */
-const PH = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+// a merge-field image's placeholder src (html-images.ts FIELD_SRC): filled when printed; no image is ever embedded
+const PH = 'va-field:image';
 const f = (key: string, label: string) => `<span class="va-field" data-field="${key}" contenteditable="false">${label}</span>`;
 
 const PAGE = (top = 9, side = 11): PageSettings => ({

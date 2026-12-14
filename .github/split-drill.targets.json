@@ -1,0 +1,9 @@
+{
+  "comment": "The ONLY endpoints/databases the split drill may reach (Neon test branches of 2026-12-11). Production main (br-gentle-violet-bhmyu1vs) is forbidden.",
+  "forbidden": ["ep-odd-cloud-bhz3q2he"],
+  "source":     { "endpoint": "ep-tiny-cloud-bh86tibv",        "database": "neondb" },
+  "core":       { "endpoint": "ep-tiny-cloud-bh86tibv",        "database": "split_core" },
+  "crm":        { "endpoint": "ep-gentle-union-bgnh3fab",      "database": "neondb" },
+  "finance":    { "endpoint": "ep-green-leaf-bg2awob8",        "database": "neondb" },
+  "realestate": { "endpoint": "ep-twilight-mountain-bgpqrr5j", "database": "neondb" }
+}

@@ -155,10 +155,15 @@ test('tables with merged cells, images (embedded, resized), logo, signature area
   assert.match(s.html, /data-field="developer_logo"/);
   assert.match(s.html, /va-signature/);
   assert.match(s.html, /jodit_page_break/);
-  // the server keeps all of it
+  // R2-only: the server refuses a picture inside the HTML; the app uploads it first and sends its R2 reference
+  // (app/lib/jph/pages/project_forms/editor_images.dart) — then the server keeps all of it
   const { cleanTemplateHtml } = await import('../../../api/src/lib/project-form-html.ts');
-  const kept = cleanTemplateHtml(s.html);
-  for (const k of ['colspan="2"', 'data:image/png;base64,', 'width:120px', 'developer_logo', 'va-signature', 'jodit_page_break']) assert.ok(kept.includes(k), k);
+  assert.throws(() => cleanTemplateHtml(s.html), /الصور بتترفع الأول/);
+  const ref = 'va-file:form_image/11111111-1111-4111-8111-111111111111';
+  const sent = s.html.replace(/data:image\/png;base64,[A-Za-z0-9+/=]+/g, ref);
+  const kept = cleanTemplateHtml(sent);
+  for (const k of ['colspan="2"', ref, 'width:120px', 'developer_logo', 'va-signature', 'jodit_page_break']) assert.ok(kept.includes(k), k);
+  assert.ok(!kept.includes('data:image/'), 'no picture inside what is stored');
   assert.deepEqual(problems, []);
 });
 

@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { harness, cast, type Harness } from './helpers.ts';
+import { harness, cast, installFileStorage, type Harness } from './helpers.ts';
 import { forgetCompanyOtp } from '../src/modules/company-payouts.ts';
 
 /**
@@ -21,7 +21,8 @@ const expense = (body: Record<string, unknown>, t = c.t.owner) =>
   h.call(t, 'POST', '/cash/expenses', { cashbox: 'office', category: 'إعلانات', reason: 'حملة', beneficiary: 'ميديا', ...body });
 
 before(async () => {
-  h = await harness('2026-12-01T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-12-01T08:00:00Z', { preRelease: true }); c = await cast(h);
+  await installFileStorage(h);   // R2-only: uploads need the file storage (091 + 125)
   await h.db.tx(async (q) => { await q.query(readFileSync(new URL('../../db/proposed/084_marketing_company_payment_otp.sql', import.meta.url), 'utf8')); });
   forgetCompanyOtp();
   await h.db.query(`UPDATE employees SET position_key = 'admin_officer' WHERE id = $1`, [c.ids.acc]);

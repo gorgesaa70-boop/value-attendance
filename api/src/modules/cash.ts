@@ -10,7 +10,8 @@ import { signedReceipt, tellCompanyPaid } from './company-payouts.ts';
 import { checkClassification, classificationInstalled } from './expense-classes.ts';
 import { onBrokerageReceiptReversed } from './brokerage.ts';
 import { computePayrollMany, loadRules } from './payroll-calc.ts';
-import { fileSchemaInstalled, readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
+import { readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * Financial system, phase 1 — the office cashbox and the HR cashbox.
@@ -563,6 +564,7 @@ export const sameAmount = (stored: unknown, sent: number) => Math.round(Number(s
 
 /** Writes one numbered receipt (inside the caller's transaction); the same form sent twice gives the same receipt. */
 export async function recordReceipt(q: Q, a: Actor, x: ReceiptInput): Promise<{ id: string; duplicate: boolean }> {
+  await pinTo(q, 'finance');               // a receipt is finance: its locks (client ref, cashbox) are taken there
   if (x.ref) {
     const dup = await priorByClientRef(q, 'cash_receipts', x.ref, a.id, (r) => r.kind === x.kind && r.cashbox === x.box
       && r.actual_recipient_id === x.recipientId && sameAmount(r.amount_egp, x.amount) && r.ex_unit_id == null
@@ -584,7 +586,7 @@ export async function recordReceipt(q: Q, a: Actor, x: ReceiptInput): Promise<{ 
     INSERT INTO cash_receipts (kind, amount_egp, cashbox, actual_recipient_id, payer_name, payer_phone, purpose, payment_method,
            external_no, client_ref, notes, attachment, occurred_at, recorded_by, sale_id, installment_id, project_id${deal})
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17${deal ? ',$18,$19' : ''}) RETURNING id, ref_no`,
-    [x.kind, x.amount, x.box, x.recipientId, x.payerName, x.payerPhone, x.purpose, x.method, x.externalNo, x.ref, x.notes, x.att,
+    [x.kind, x.amount, x.box, x.recipientId, x.payerName, x.payerPhone, x.purpose, x.method, x.externalNo, x.ref, x.notes, null /* bytes: R2 only */,
       x.occurred, a.id, x.saleId ?? null, x.installmentId ?? null, x.projectId ?? null,
       ...(deal ? [x.brokerageDealId, x.brokerageSide] : [])], 'attachment', x.attFileId ?? null));
   await audit(q, a.id, 'cash.receipt', 'cash_receipt', row.id, undefined,
@@ -842,6 +844,7 @@ export const cashModule: Module = (r, { db, clock }) => {
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const ref = clientRef(b);
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       if (ref) {
         const dup = await priorByClientRef(q, 'cash_receipts', ref, a.id, (r) => r.kind === 'injection'
           && r.cashbox === (target === 'hr' ? 'hr' : 'office') && r.payment_method === (target === 'bank' ? 'bank_transfer' : 'cash')
@@ -1033,6 +1036,8 @@ export const cashModule: Module = (r, { db, clock }) => {
     const method = oneOf(b, 'paymentMethod', ['cash', 'bank'] as const, true) ?? 'cash';
     let mkId = typeof b.marketingCompanyId === 'string' && isUuid(b.marketingCompanyId) ? b.marketingCompanyId : null;
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
+      // 120: the campaign (crm) is read from finance's read-only copy (split/replicas.ts), inside this transaction
       if (campaignId) {
         const cp = await one(q, `SELECT id, marketing_company_id FROM lead_campaigns WHERE id = $1`, [campaignId]);
         if (!cp) throw invalid('اختار الحملة', { field: 'campaignId' });
@@ -1060,7 +1065,7 @@ export const cashModule: Module = (r, { db, clock }) => {
         INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, attachment, client_ref, occurred_at, recorded_by,
                status, approved_by, approved_at, payment_method, marketing_company_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id, ref_no, marketing_company_id, amount_egp`,
-        [box, amount, category, reason, beneficiary, notes, att, ref, occurred, a.id,
+        [box, amount, category, reason, beneficiary, notes, null /* bytes: R2 only */, ref, occurred, a.id,
           status, status === 'posted' ? a.id : null, status === 'posted' ? clock() : null, method, mkId], 'attachment', attFile));
       if (cls && (cls.groupId || cls.categoryId)) {
         await q.query(`UPDATE cash_expenses SET expense_group_id = $2, expense_category_id = $3 WHERE id = $1`, [x.id, cls.groupId, cls.categoryId]);
@@ -1231,11 +1236,10 @@ export const cashModule: Module = (r, { db, clock }) => {
     if (!att) throw invalid('ارفع صورة الإيصال', { field: 'attachment' });
     const fileId = await storeAttachment(db, 'expense_attachment', att, 'receipt', a.id);
     await db.tx(async (q) => {
-      const x = await one(q, `SELECT id, cashbox, recorded_by, attachment IS NOT NULL ${fileId ? 'OR attachment_file_id IS NOT NULL' : ''} AS has FROM cash_expenses WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      const x = await one(q, `SELECT id, cashbox, recorded_by, attachment IS NOT NULL OR attachment_file_id IS NOT NULL AS has FROM cash_expenses WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!x) throw notFound();
       if (!canBox(a, x.cashbox) || !canAttachmentUpload(a)) throw forbidden();
-      if (fileId) await q.query(`UPDATE cash_expenses SET attachment = NULL, attachment_file_id = $2 WHERE id = $1`, [x.id, fileId]);
-      else await q.query(`UPDATE cash_expenses SET attachment = $2${(await fileSchemaInstalled(q)) ? ', attachment_file_id = NULL' : ''} WHERE id = $1`, [x.id, att]);
+      await q.query(`UPDATE cash_expenses SET attachment = NULL, attachment_file_id = $2 WHERE id = $1`, [x.id, fileId]);
       await audit(q, a.id, 'cash.expense.attachment', 'cash_expense', x.id, undefined, { replaced: x.has });
     });
     return ok({ ok: true });
@@ -1247,7 +1251,7 @@ export const cashModule: Module = (r, { db, clock }) => {
     const x = await one(db, `SELECT * FROM cash_expenses WHERE id = $1`, [req.params.id]);
     if (!x || (!x.attachment && !x.attachment_file_id)) throw notFound();
     if (!canSee(a, x.cashbox) || !canAttachmentView(a)) throw forbidden();
-    return ok({ attachment: (await readFileBytes(db, x.attachment, x.attachment_file_id)).toString('base64') });
+    return ok({ attachment: (await readFileBytes(db, x.attachment, x.attachment_file_id, 'expense_attachment')).toString('base64') });
   });
 
   // ------------------------------------------------------------------ نقل من البنك إلى خزنة المكتب
@@ -1351,7 +1355,7 @@ export const cashModule: Module = (r, { db, clock }) => {
     if (!x || (!x.attachment && !x.attachment_file_id)) throw notFound();
     // the one who recorded it, or who sees that cashbox and its receipts' photos
     if (x.recorded_by !== a.id && !(canSee(a, x.cashbox) && canAttachmentView(a))) throw forbidden();
-    return ok({ attachment: (await readFileBytes(db, x.attachment, x.attachment_file_id)).toString('base64') });
+    return ok({ attachment: (await readFileBytes(db, x.attachment, x.attachment_file_id, req.params.kind === 'receipt' ? 'receipt_attachment' : 'expense_attachment')).toString('base64') });
   });
 
   // ------------------------------------------------------------------ صورة الإيصال الموقّع: transfers and payouts
@@ -1376,7 +1380,7 @@ export const cashModule: Module = (r, { db, clock }) => {
     await attachmentAccess(a, req.params.entity, req.params.id, false);
     const x = await one(db, `SELECT * FROM cash_attachments WHERE entity = $1 AND entity_id = $2`, [req.params.entity, req.params.id]);
     if (!x) throw notFound();
-    return ok({ attachment: (await readFileBytes(db, x.attachment, x.attachment_file_id)).toString('base64') });
+    return ok({ attachment: (await readFileBytes(db, x.attachment, x.attachment_file_id, 'cash_attachment')).toString('base64') });
   });
   r.post('/cash/attachments/:entity/:id', async (req) => {
     const a = await authenticate(db, req);

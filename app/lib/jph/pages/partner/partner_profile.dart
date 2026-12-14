@@ -22,6 +22,7 @@ import '../login/otp_page.dart';
 import '../../services/api_service.dart';
 import '../notifications/notifications_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 import 'meta_ads_page.dart';
 
 /// the company's logo (its «صورة الملف الشخصي»), loaded once
@@ -342,7 +343,7 @@ class _PartnerEditAccountPageState extends State<PartnerEditAccountPage> {
   Future<void> _pickLogo() async {
     final x = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 80, maxWidth: 1024, maxHeight: 1024);
     if (x == null) return;
-    final b = await x.readAsBytes();
+    final b = await photoBytes(x);
     if (b.length > 3 * 1024 * 1024) return _say('الصورة أكبر من 3 ميجا');
     setState(() => _newLogo = b);
   }

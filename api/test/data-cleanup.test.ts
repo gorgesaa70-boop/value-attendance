@@ -83,7 +83,7 @@ test('dry run changes nothing; the real run keeps exactly what was asked and del
 });
 
 test('with 107 (project forms) installed, the file runs and keeps every template and version (never deleted)', async () => {
-  const h2 = await harness('2026-03-10T08:00:00Z'); const c2 = await cast(h2);
+  const h2 = await harness('2026-03-10T08:00:00Z', { preRelease: true }); const c2 = await cast(h2);
   try {
     const p = await h2.call(c2.t.owner, 'POST', '/exclusive/projects', { name: 'مشروع النماذج', ownerName: 'أ. سامي' });
     assert.equal(p.status, 201, JSON.stringify(p.body));

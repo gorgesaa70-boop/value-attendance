@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, cast, type Harness } from './helpers.ts';
+import { harness, cast, type Harness, legacyRows } from './helpers.ts';
 import { buildRouter } from '../src/app.ts';
 
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
@@ -37,7 +37,7 @@ test('every non-public route rejects anonymous callers with 401', async () => {
 });
 
 test('signed media: unsigned, forged or expired links are 404; a fresh link works', async () => {
-  await h.db.query(`UPDATE employees SET photo = '\\xffd8ffd9', photo_mime = 'image/jpeg' WHERE id = $1`, [c.ids.e1]);
+  await legacyRows(h, (q) => q.query(`UPDATE employees SET photo = '\\xffd8ffd9', photo_mime = 'image/jpeg' WHERE id = $1`, [c.ids.e1]));
   assert.equal((await h.call(null, 'GET', `/media/photo/${c.ids.e1}`)).status, 404);
   assert.equal((await h.call(null, 'GET', `/media/photo/${c.ids.e1}?exp=9999999999&sig=AAAA`)).status, 404);
   // a colleague gets no link for someone outside his scope; his team manager does

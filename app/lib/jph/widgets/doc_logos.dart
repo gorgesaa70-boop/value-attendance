@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/api_service.dart';
 import 'jph_form_ui.dart';
+import '../../core/upload_image.dart';
 
 /// The logos printed on documents: the company's (payment vouchers, payslips …) and a development company's
 /// (its reservation forms). Fetched once and kept for the session; replaced when a new one is uploaded.
@@ -47,7 +48,7 @@ class DocLogos {
       f = null;
     }
     if (f == null) return null;
-    final bytes = await f.readAsBytes();
+    final bytes = await photoBytes(f);
     if (bytes.length > 1000000) {
       if (context.mounted) JphUi.toast(context, {'success': false, 'message': 'الصورة كبيرة — اختار صورة أصغر من 1 ميجا'});
       return null;

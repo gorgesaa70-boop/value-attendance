@@ -19,6 +19,7 @@ import 'payout_tabs.dart' show pickSignedReceipt;
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../../widgets/app_search_field.dart';
+import '../../../core/upload_image.dart';
 
 /// الخزينة — the office cashbox (المدير / owner only) and the HR cashbox.
 /// Tabs by permission: الأرصدة • الحركات • التحويلات • المصروفات • التحصيلات.
@@ -1188,7 +1189,7 @@ Future<bool> _uploadReceiptPhoto(BuildContext context, String path) async {
     f = null;
   }
   if (f == null) return false;
-  final bytes = await f.readAsBytes();
+  final bytes = await photoBytes(f);
   if (!context.mounted) return false;
   if (bytes.length > 600000) {
     JphUi.toast(context, {'success': false, 'message': 'الصورة كبيرة — اختار صورة أصغر من 600 KB'});

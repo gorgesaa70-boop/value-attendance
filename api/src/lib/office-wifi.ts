@@ -4,6 +4,7 @@
  * used NEXT TO the location (never alone against a fake location: a mocked reading stays refused / an exit).
  */
 import { one, type Q } from '../db.ts';
+import { atDomain } from '../split/outbox.ts';
 import { createHmac } from 'node:crypto';
 import { haversineM } from './geo.ts';
 
@@ -159,7 +160,8 @@ export const trustedBssids = (list: OfficeAp[] | null | undefined, now: Date = n
  */
 export async function markFarSeen(q: Q, bssids: string[], now: Date, employeeId: string): Promise<string[]> {
   if (!bssids.length) return [];
-  const key = String((await one(q, `SELECT media_secret FROM company_settings`))?.media_secret ?? '');
+  const key = String((await one(atDomain(q, 'core'), `SELECT media_secret FROM company_settings`))?.media_secret ?? '');
+  if (key === '!replica') throw new Error('office-wifi: the secret was read from a read-only copy');
   const rows = (await q.query(`SELECT id, wifi_networks FROM work_locations WHERE wifi_networks IS NOT NULL FOR UPDATE`)).rows;
   const became: string[] = [];
   for (const r of rows) {

@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, cast, PW, type Harness, asLead } from './helpers.ts';
+import { harness, cast, installFileStorage, PW, type Harness, asLead } from './helpers.ts';
 import { forgetPermissionKeys } from '../src/auth/context.ts';
 
 // Exclusive projects: a salesperson reaches only his own units / clients / papers whatever ids he sends, the client's
@@ -12,7 +12,8 @@ const PHONE1 = '01077700011';
 const pdf = Buffer.from('%PDF-1.4\n% reservation form\n').toString('base64');
 
 before(async () => {
-  h = await harness('2026-11-10T10:00:00Z'); c = await cast(h);
+  h = await harness('2026-11-10T10:00:00Z', { preRelease: true }); c = await cast(h);
+  await installFileStorage(h);   // R2-only: uploads need the file storage (091 + 125)
   const gm = await h.call(c.t.owner, 'POST', '/employees', { code: 'GM1', fullName: 'المدير العام', role: 'manager' });
   gmId = gm.body.id;
   await h.db.query(`UPDATE employees SET must_change_password = false, password_hash = (SELECT password_hash FROM employees WHERE code = 'E1') WHERE id = $1`, [gmId]);

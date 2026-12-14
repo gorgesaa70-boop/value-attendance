@@ -25,7 +25,7 @@ test('each release migration is the reviewed db/proposed file, unchanged, under 
 });
 
 test('the deploy path: db/migrations on the pre-release production schema with records — applied once, in order, nothing lost', async () => {
-  const h = await harness('2026-03-10T08:00:00Z');
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true });
   try {
     const c = await cast(h);
     // records as production has them: money from March, an owner with his share
@@ -67,7 +67,7 @@ test('the deploy path: db/migrations on the pre-release production schema with r
 });
 
 test('the deploy path on a database with no money yet: 085 states this month and copies the shares', async () => {
-  const h = await harness('2026-03-10T08:00:00Z');
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true });
   try {
     const c = await cast(h);
     await h.db.query(`INSERT INTO company_owners (employee_id, pct) VALUES ($1, 100)`, [c.ids.owner]);

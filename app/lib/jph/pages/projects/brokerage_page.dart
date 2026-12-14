@@ -19,6 +19,7 @@ import '../../widgets/side_sheet.dart';
 import '../../forms/unit_quote_pdf.dart' show printListingQuote;
 import '../../widgets/lead_client_picker.dart';
 import '../../widgets/app_search_field.dart';
+import '../../../core/upload_image.dart';
 
 /// «التسويق» → إعادة بيع / إيجار (server: /brokerage — 087 deals, 088 listings).
 ///  - Any salesperson / employee lists a property: photos, name / type, address, area, price, finishing, description.
@@ -125,7 +126,7 @@ Future<List<_Picked>> _pickPhotos(BuildContext context, int room) async {
   final out = <_Picked>[];
   var big = 0;
   for (final f in files.take(room)) {
-    final bytes = await f.readAsBytes();
+    final bytes = await photoBytes(f);
     if (bytes.length > 1000000) {
       big++;
       continue;

@@ -89,8 +89,11 @@ const later = []; // [table, rows with only the id + the columns loaded empty]
 for (let pass = 0; pending.length && pass < 12; pass++) {
   const loose = pass >= 2; // after two full passes, what is still waiting is a circle
   for (const t of [...pending]) {
+    // generated columns (e.g. file_objects.access_class / quarantine_key, 091) are computed by the database: never inserted
     const meta = (await db.query(`SELECT column_name AS c, is_nullable = 'NO' AS req, data_type AS dt
-                                    FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`, [t])).rows;
+                                    FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1
+                                     AND is_generated = 'NEVER'`, [t])).rows;
+    const colList = meta.map((m) => `"${m.c}"`).join(', ');
     const cols = new Set(meta.map((m) => m.c));
     const rows = byTable.get(t).map((r) => fix(r, cols));
     // redacted credentials: required columns get an unusable value (nobody can sign in with it)
@@ -112,7 +115,7 @@ for (let pass = 0; pending.length && pass < 12; pass++) {
     try {
       await db.query('SAVEPOINT s');
       for (let i = 0; i < rows.length; i += 500) {
-        await db.query(`INSERT INTO "${t}" SELECT * FROM jsonb_populate_recordset(NULL::"${t}", $1::jsonb)`, [JSON.stringify(rows.slice(i, i + 500))]);
+        await db.query(`INSERT INTO "${t}" (${colList}) SELECT ${colList} FROM jsonb_populate_recordset(NULL::"${t}", $1::jsonb)`, [JSON.stringify(rows.slice(i, i + 500))]);
       }
       await db.query('RELEASE SAVEPOINT s');
       pending.splice(pending.indexOf(t), 1);

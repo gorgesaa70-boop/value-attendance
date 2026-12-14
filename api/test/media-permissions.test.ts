@@ -1,13 +1,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, cast, type Harness } from './helpers.ts';
+import { harness, cast, type Harness, legacyRows } from './helpers.ts';
 
 // /media/links + /media/:kind/:id: links only within the requester's scope, bound to him, re-checked when opened.
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
 before(async () => {
   h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
   for (const id of [c.ids.e1, c.ids.e2, c.ids.e3, c.ids.hr, c.ids.sm1]) {
-    await h.db.query(`UPDATE employees SET photo = '\\xffd8ffd9', photo_mime = 'image/jpeg' WHERE id = $1`, [id]);
+    await legacyRows(h, (q) => q.query(`UPDATE employees SET photo = '\\xffd8ffd9', photo_mime = 'image/jpeg' WHERE id = $1`, [id]));
   }
 });
 after(async () => { await h.close(); });
@@ -53,7 +53,7 @@ test('leads distributors see the salesmen they assign to; selfies stay within at
   // a selfie of E3 (team B): he checks in, the selfie row is attached to that day
   assert.equal((await h.call(c.t.e3, 'POST', '/attendance/check-in', {})).status, 201);
   const att = (await h.db.query(`SELECT id FROM attendance WHERE employee_id = $1`, [c.ids.e3])).rows[0];
-  await h.db.query(`INSERT INTO attendance_selfies (attendance_id, employee_id, image, mime) VALUES ($1,$2,'\\xffd8ffd9','image/jpeg')`, [att.id, c.ids.e3]);
+  await legacyRows(h, (q) => q.query(`INSERT INTO attendance_selfies (attendance_id, employee_id, image, mime) VALUES ($1,$2,'\\xffd8ffd9','image/jpeg')`, [att.id, c.ids.e3]));
   assert.equal((await links(c.t.sm1, [], [att.id]))[`selfie:${att.id}`], undefined, 'other team');
   const u = (await links(c.t.sm2, [], [att.id]))[`selfie:${att.id}`];
   assert.ok(u, 'his team');

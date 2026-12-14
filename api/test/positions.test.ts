@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { harness, cast, PW, type Harness } from './helpers.ts';
 
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
-before(async () => { h = await harness('2026-03-10T08:00:00Z'); c = await cast(h); });
+before(async () => { h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); c = await cast(h); });
 after(async () => { await h.close(); });
 
 let pos = '';

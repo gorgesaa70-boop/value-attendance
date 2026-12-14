@@ -16,6 +16,7 @@ import { deliverLead, type RouteMode } from './lead_routing.ts';
 import { canOffice } from './cash.ts';
 import { agencyInstalled, guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * شركات التسويق (db/migrations/075_marketing_partners.sql).
@@ -110,6 +111,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
       hash = await hashPassword(String(b.password));
     }
     const c = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before) throw notFound();
       if (!off && !hash && !before.password_hash) throw invalid('اكتب كلمة مرور أول مرة', { field: 'password' });
@@ -155,6 +157,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
     const keys = Object.keys(set);
     if (!keys.length) throw invalid('مفيش تغيير');
     const row = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's row
       const before = await one(q, `SELECT id, name, marketing_company_id, meta_campaign_ids FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before || (a.partner && before.marketing_company_id !== a.partner)) throw notFound();
       // a campaign runs with ONE company: moving it from one company to another is refused — free it first (companyId: null)
@@ -283,6 +286,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       campaigns = [...new Set(b.campaignIds.map(String))];
     }
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before) throw notFound();
       const set: Record<string, unknown> = {};
@@ -331,7 +335,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       if (!(await one(q, `SELECT 1 FROM marketing_companies WHERE id = $1`, [req.params.id]))) throw notFound();
       await q.query(...withFile(`INSERT INTO marketing_company_files (company_id, kind, file_name, mime, data, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6)
                      ON CONFLICT (company_id, kind) DO UPDATE SET file_name = EXCLUDED.file_name, mime = EXCLUDED.mime, data = EXCLUDED.data,
-                       uploaded_by = EXCLUDED.uploaded_by, uploaded_at = now()`, [req.params.id, kind, name, mime, data, a.id], 'data', fileId));
+                       uploaded_by = EXCLUDED.uploaded_by, uploaded_at = now()`, [req.params.id, kind, name, mime, null, a.id], 'data', fileId));
       await audit(q, a.id, 'marketing_company.file', 'marketing_company', req.params.id, undefined, { kind, name, bytes: data.length });
     });
     return ok({ ok: true });
@@ -342,7 +346,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     if (!isUuid(req.params.id) || !FILE_KINDS.includes(req.params.kind as any)) throw notFound();
     const f = await one(db, `SELECT * FROM marketing_company_files WHERE company_id = $1 AND kind = $2`, [req.params.id, req.params.kind]);
     if (!f) throw notFound('مفيش ملف');
-    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id)).toString('base64') });
+    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id, 'marketing_company_file')).toString('base64') });
   });
 
   r.delete('/marketing-companies/:id/files/:kind', async (req) => {
@@ -395,7 +399,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     if (req.params.kind !== 'logo' && !isCompanyLogin(p)) throw forbidden('ملفات التعاقد بتظهر على حساب الشركة نفسه بس');
     const f = await one(db, `SELECT * FROM marketing_company_files WHERE company_id = $1 AND kind = $2`, [p.companyId, req.params.kind]);
     if (!f) throw notFound('مفيش ملف');
-    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id)).toString('base64') });
+    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id, 'marketing_company_file')).toString('base64') });
   });
 
   /** «تعديل الحساب» → its photo: the company changes its own logo (the documents stay the office's to upload) */
@@ -407,7 +411,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     await db.tx(async (q) => {
       await q.query(...withFile(`INSERT INTO marketing_company_files (company_id, kind, file_name, mime, data, uploaded_by) VALUES ($1,'logo',$2,$3,$4,NULL)
                      ON CONFLICT (company_id, kind) DO UPDATE SET file_name = EXCLUDED.file_name, mime = EXCLUDED.mime, data = EXCLUDED.data,
-                       uploaded_by = NULL, uploaded_at = now()`, [p.companyId, name, mime, data], 'data', fileId));
+                       uploaded_by = NULL, uploaded_at = now()`, [p.companyId, name, mime, null], 'data', fileId));
       await audit(q, null, 'partner.logo', 'marketing_company', p.companyId, undefined, { name, bytes: data.length, user: p.userId });
     });
     return ok({ ok: true });
@@ -429,6 +433,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     const norm = phone ? phoneNorm(phone) : null;
     if (phone && norm!.length < 10) throw invalid('رقم الموبايل مش صحيح', { field: 'phone' });
     const c = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [p.companyId]);
       if (phone === null && !before.login_email) throw invalid('لازم يفضل إيميل أو موبايل للدخول', { field: 'phone' });
       if (phone !== undefined) await loginFree(q, null, norm, before.id);
@@ -753,6 +758,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     const p = await partner(req);
     if (!isUuid(req.params.id)) throw notFound();
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const old = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 AND marketing_company_id = $2 FOR UPDATE`, [req.params.id, p.companyId]);
       if (!old) throw notFound();
       if (old.created_by_company_id !== p.companyId) throw forbidden('الحملة دي بتاعة الإدارة — تقدر تختار حملات Meta بتاعتها بس');
@@ -842,6 +848,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     await needTeam();
     const f = await readUser(b, true);
     return db.tx(async (q) => {
+      await pinTo(q, 'crm');   // the company's lock is taken in crm (core only holds a read-only copy), where its users live
       const c = await one(q, `SELECT id FROM marketing_companies WHERE id = $1 FOR UPDATE`, [companyId]);
       if (!c) throw notFound();
       const n = await one(q, `SELECT count(*)::int AS n FROM marketing_company_users WHERE company_id = $1`, [companyId]);

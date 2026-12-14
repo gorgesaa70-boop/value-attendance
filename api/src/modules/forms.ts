@@ -1,5 +1,6 @@
 import { ok, type Module } from '../ctx.ts';
 import { one, type Q } from '../db.ts';
+import { r2OnlySchemaReady, storageUnavailable } from '../lib/files.ts';
 import { forbidden, invalid, notFound } from '../http/errors.ts';
 import { obj, str, isUuid } from '../http/validate.ts';
 import { audit, authenticate, can, has, type Actor, notSettled } from '../auth/context.ts';
@@ -132,9 +133,31 @@ async function prefill(q: Q, employeeId: string) {
      WHERE e.id = $1`, [employeeId]);
 }
 
+/**
+ * A generated form is structured application data (template, number, the fields typed in), not a file: since 125 it is
+ * kept in employee_documents.form_data (jsonb). Rows from before 125 hold the same JSON in the legacy content column
+ * until 126 moves them (read only here).
+ */
+function formBody(row: any): any {
+  if (row.form_data && typeof row.form_data === 'object') return row.form_data;
+  try { return JSON.parse(Buffer.from(row.content).toString('utf8')); } catch { return null; }
+}
+/** form_data whether or not 125 is installed (to_jsonb of the row has no such key before it: NULL) */
+const FORM_DATA = `(to_jsonb(d) -> 'form_data') AS form_data`;
+
+/** the form's row: structured data in form_data (125) — never in the bytea column; 503 without 125 */
+async function insertForm(q: Q, f: { employeeId: string; title: string; fileName: string; body: unknown; by: string }) {
+  if (!(await r2OnlySchemaReady(q))) throw storageUnavailable('storage_schema_missing');
+  const json = JSON.stringify(f.body);
+  return one(q, `
+    INSERT INTO employee_documents (employee_id, kind, title, file_name, mime, size_bytes, form_data, uploaded_by)
+    VALUES ($1, 'other', $2, $3, 'application/json', $4, $5::jsonb, $6)
+    RETURNING id, employee_id, title, form_data, created_at`,
+    [f.employeeId, f.title, f.fileName, Buffer.byteLength(json), json, f.by]);
+}
+
 function shapeRecord(row: any) {
-  let body: any = {};
-  try { body = JSON.parse(Buffer.from(row.content).toString('utf8')); } catch { /* keep empty */ }
+  const body: any = formBody(row) ?? {};
   return {
     id: row.id, employeeId: row.employee_id, number: body.number ?? null, title: row.title,
     template: body.template, templateVersion: body.templateVersion, data: body.data ?? {},
@@ -182,12 +205,7 @@ export const formsModule: Module = (r, { db }) => {
       const number = await nextNumber(q, dev.prefix);
       const body = { template: dev.template, templateVersion: dev.version, number, data,
         createdBy: a.id, createdAt: new Date().toISOString() };
-      const buf = Buffer.from(JSON.stringify(body), 'utf8');
-      const d = await one(q, `
-        INSERT INTO employee_documents (employee_id, kind, title, file_name, mime, size_bytes, content, uploaded_by)
-        VALUES ($1, 'other', $2, $3, 'application/json', $4, $5, $6)
-        RETURNING id, employee_id, title, content, created_at`,
-        [employeeId, `${dev.title} رقم ${number}`, `${dev.prefix}${number}.json`, buf.length, buf, a.id]);
+      const d = await insertForm(q, { employeeId, title: `${dev.title} رقم ${number}`, fileName: `${dev.prefix}${number}.json`, body, by: a.id });
       await audit(q, a.id, `forms.${dev.template}.create`, 'employee_document', d.id, undefined,
         { employeeId, number, templateVersion: dev.version });
       return { ...d, created_by_name: a.fullName };
@@ -205,7 +223,7 @@ export const formsModule: Module = (r, { db }) => {
     if (!canReadAll(a)) { vals.push(a.id); where += ` AND d.employee_id = $${vals.length}`; }
     else if (emp) { if (!isUuid(emp)) throw notFound(); vals.push(emp); where += ` AND d.employee_id = $${vals.length}`; }
     const rows = await db.query(`
-      SELECT d.id, d.employee_id, d.title, d.content, d.created_at, u.full_name AS created_by_name, e.full_name AS employee_name
+      SELECT d.id, d.employee_id, d.title, d.content, ${FORM_DATA}, d.created_at, u.full_name AS created_by_name, e.full_name AS employee_name
         FROM employee_documents d JOIN employees u ON u.id = d.uploaded_by JOIN employees e ON e.id = d.employee_id
        WHERE ${where} ORDER BY d.created_at DESC LIMIT 500`, vals);
     return ok({ receipts: rows.rows.map((x) => ({ ...shapeRecord(x), employeeName: x.employee_name })), canDelete: canDelete(a) });
@@ -215,7 +233,7 @@ export const formsModule: Module = (r, { db }) => {
     const a = await authenticate(db, req);
     if (!isUuid(req.params.id)) throw notFound();
     const row = await one(db, `
-      SELECT d.id, d.employee_id, d.title, d.content, d.created_at, d.file_name, u.full_name AS created_by_name
+      SELECT d.id, d.employee_id, d.title, d.content, ${FORM_DATA}, d.created_at, d.file_name, u.full_name AS created_by_name
         FROM employee_documents d JOIN employees u ON u.id = d.uploaded_by WHERE d.id = $1`, [req.params.id]);
     if (!row || !(String(row.file_name).startsWith(FILE_PREFIX) || String(row.file_name).startsWith('laptop-receipt-'))) throw notFound();
     if (!canReadAll(a) && row.employee_id !== a.id) throw notFound();
@@ -267,12 +285,7 @@ export const formsModule: Module = (r, { db }) => {
       await q.query(`SELECT pg_advisory_xact_lock(hashtext('forms:client_intro'))`);
       const number = await nextNumber(q, CLIENT_PREFIX);
       const body = { template: 'client_intro', templateVersion: 1, number, data, createdBy: a.id, createdAt: new Date().toISOString() };
-      const buf = Buffer.from(JSON.stringify(body), 'utf8');
-      const x = await one(q, `
-        INSERT INTO employee_documents (employee_id, kind, title, file_name, mime, size_bytes, content, uploaded_by)
-        VALUES ($1, 'other', $2, $3, 'application/json', $4, $5, $6)
-        RETURNING id, employee_id, title, content, created_at`,
-        [salesId, `استمارة تعارف رقم ${number} — ${data.clientName}`, `${CLIENT_PREFIX}${number}.json`, buf.length, buf, a.id]);
+      const x = await insertForm(q, { employeeId: salesId, title: `استمارة تعارف رقم ${number} — ${data.clientName}`, fileName: `${CLIENT_PREFIX}${number}.json`, body, by: a.id });
       await audit(q, a.id, 'forms.client_intro.create', 'employee_document', x.id, undefined, { number, salesId });
       return { ...x, created_by_name: a.fullName };
     });
@@ -286,7 +299,7 @@ export const formsModule: Module = (r, { db }) => {
     let where = `d.kind = 'other' AND d.file_name LIKE $1`;
     if (!canReadAll(a)) { vals.push(a.id); where += ` AND (d.employee_id = $2 OR d.uploaded_by = $2)`; }
     const rows = await db.query(`
-      SELECT d.id, d.employee_id, d.title, d.content, d.created_at, u.full_name AS created_by_name
+      SELECT d.id, d.employee_id, d.title, d.content, ${FORM_DATA}, d.created_at, u.full_name AS created_by_name
         FROM employee_documents d JOIN employees u ON u.id = d.uploaded_by
        WHERE ${where} ORDER BY d.created_at DESC LIMIT 500`, vals);
     return ok({ forms: rows.rows.map(shapeRecord), canPickSales: canManage(a), canDelete: canDelete(a), canFilterEmployees: canReadAll(a) });
@@ -299,10 +312,9 @@ export const formsModule: Module = (r, { db }) => {
     if (!canDelete(a)) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
     await db.tx(async (q) => {
-      const row = await one(q, `SELECT id, employee_id, title, file_name, content FROM employee_documents WHERE id = $1 AND kind = 'other' FOR UPDATE`, [req.params.id]);
+      const row = await one(q, `SELECT d.id, d.employee_id, d.title, d.file_name, d.content, ${FORM_DATA} FROM employee_documents d WHERE d.id = $1 AND d.kind = 'other' FOR UPDATE`, [req.params.id]);
       if (!row || !FORM_PREFIXES.some((p) => String(row.file_name).startsWith(p))) throw notFound();
-      let body: unknown = null;
-      try { body = JSON.parse(Buffer.from(row.content).toString('utf8')); } catch { /* keep null */ }
+      const body: unknown = formBody(row);
       await q.query(`SELECT set_config('va.form_delete', $1, true)`, [row.id]);
       await q.query(`DELETE FROM employee_documents WHERE id = $1`, [row.id]);
       await q.query(`SELECT set_config('va.form_delete', '', true)`);

@@ -7,6 +7,7 @@ import { seeMetaCampaign } from './partners.ts';
 import { unseal } from '../lib/secretbox.ts';
 import { graphBase, metaFetch } from '../lib/meta-oauth.ts';
 import { Budget, CLAIM_MINUTES, SCHEDULED_BUDGET_MS, eachWithin, passComplete } from '../lib/meta-sync-limits.ts';
+import { pinTo } from '../split/outbox.ts';
 export { CLAIM_MINUTES, SCHEDULED_BUDGET_MS };
 
 /**
@@ -68,6 +69,7 @@ export async function takeMetaLead(db: Db, g: any, now: Date, origin: MetaLeadOr
   const notes = [g.campaign_name ? `حملة: ${g.campaign_name}` : '', g.ad_name ? `إعلان: ${g.ad_name}` : '', ...extra].filter(Boolean).join(' — ').slice(0, 1900);
   const x = readLead({ fullName, phone, email: f.email ?? '', notes, kind: 'fresh' });
   const lead = await db.tx(async (q: Q) => {
+    await pinTo(q, 'crm');
     // one Meta lead at a time across webhook deliveries and sync runs (a transaction-scoped advisory lock, released at
     // commit), then checked again inside the lock: two concurrent takers never both add it, nor hit the unique index
     if (metaId) {
@@ -149,7 +151,13 @@ export async function syncMeta(db: Db, now: Date, opts: { campaignId?: string; d
     let next: string | null = `${edge}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}`;
     for (let page = 0; next && page < 20 && budget.left(); page++) {
       const r: any = await graph(next, token);
-      if (!(await eachWithin(Array.isArray(r.data) ? r.data : [], budget, takeFrom(pageId)))) { complete = false; return; }
+      // a pass that resumes a window re-reads the leads already in: one query per page, not one per lead (Neon 2026-12-14);
+      // only a shortcut — takeMetaLead checks again under its per-lead lock
+      const rows: any[] = Array.isArray(r.data) ? r.data : [];
+      const idOf = (g: any) => String(g?.id ?? '').replace(/\D/g, '');
+      const ids = rows.map(idOf).filter(Boolean);
+      const have = new Set<string>(ids.length ? (await db.query(`SELECT meta_lead_id FROM leads WHERE meta_lead_id = ANY($1::text[])`, [ids])).rows.map((x) => String(x.meta_lead_id)) : []);
+      if (!(await eachWithin(rows.filter((g) => !have.has(idOf(g))), budget, takeFrom(pageId)))) { complete = false; return; }
       const after = r?.paging?.cursors?.after;
       next = r?.paging?.next && after ? `${edge}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}&after=${encodeURIComponent(after)}` : null;
     }

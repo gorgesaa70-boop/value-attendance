@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { harness, cast, PW, type Harness } from './helpers.ts';
+import { harness, cast, installFileStorage, PW, type Harness } from './helpers.ts';
 import { forgetPermissionKeys } from '../src/auth/context.ts';
 
 // Settings / remaining finance items: printing and receipt photos, the payer's phone, the office's income vs the
@@ -12,7 +12,8 @@ let tGm = ''; let gmId = ''; let expenseId = '';
 const IMG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]).toString('base64');
 
 before(async () => {
-  h = await harness('2026-11-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-11-10T08:00:00Z', { preRelease: true }); c = await cast(h);
+  await installFileStorage(h);   // R2-only: uploads need the file storage (091 + 125)
   const gm = await h.call(c.t.owner, 'POST', '/employees', { code: 'GM1', fullName: 'المدير العام', role: 'manager' });
   gmId = gm.body.id;
   await h.db.query(`UPDATE employees SET must_change_password = false, password_hash = (SELECT password_hash FROM employees WHERE code = 'E1') WHERE id = $1`, [gmId]);

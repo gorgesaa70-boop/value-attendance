@@ -1,6 +1,7 @@
 import { one, type Q } from '../db.ts';
 import { holdersOf, notify } from './notify.ts';
 import { insertLead, log, OPEN_SQL, rotation, type NewLead } from './leads.ts';
+import { foreign } from '../split/outbox.ts';
 
 /**
  * Who gets a lead that came in by itself (Value Aqar, Meta lead ads, a campaign's public form) — see
@@ -28,7 +29,8 @@ export async function liveSales(q: Q, ids: string[]): Promise<string[]> {
 
 export async function onlineAmong(q: Q, ids: string[], now: Date): Promise<string[]> {
   if (!ids.length) return [];
-  const r = await q.query(`
+  // the sign-in sessions are core; the lead being routed is crm
+  const r = await foreign(q).query(`
     SELECT x.id FROM unnest($1::uuid[]) WITH ORDINALITY AS x(id, ord)
      WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.employee_id = x.id AND s.revoked_at IS NULL AND s.expires_at > $2
                      AND s.last_seen_at > $2::timestamptz - make_interval(mins => $3))

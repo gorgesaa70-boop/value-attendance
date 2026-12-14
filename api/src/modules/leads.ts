@@ -6,6 +6,8 @@ import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, has, teamMemberIds, type Actor } from '../auth/context.ts';
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
+import { defineCommand } from '../split/commands.ts';
+import { foreign, pinTo } from '../split/outbox.ts';
 import { refreshClientInDrafts } from './project-forms.ts';
 import { guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 
@@ -220,12 +222,29 @@ export async function findDuplicate(q: Q, phones: string[]) {
                   ORDER BY l.created_at LIMIT 1`, [norms]);
 }
 
+/** the unit sales (finance) of a lead that joins another one follow it — in the split, right after the lead's commit */
+/** 2026-12-10 (owner): a lead's new name / phone goes to its live units and their draft forms (finance) */
+const clientFromLead = defineCommand<{ leadId: string; fullName: string; phone: string; fields: string[]; byId: string; at: string }>(
+  'exclusive.client_from_lead', 'finance', async (q, { leadId, fullName, phone, fields, byId, at }) => {
+  const now = new Date(at);
+  const units = (await q.query(`UPDATE ex_units SET client_name = $2, client_phone = $3 WHERE lead_id = $1 AND status <> 'cancelled'
+      AND (client_name IS DISTINCT FROM $2 OR client_phone IS DISTINCT FROM $3) RETURNING id`, [leadId, fullName, phone])).rows.map((x) => x.id as string);
+  for (const id of units) await audit(q, byId, 'exclusive.unit.client_from_lead', 'ex_unit', id, undefined, { leadId, fields });
+  const all = (await q.query(`SELECT id FROM ex_units WHERE lead_id = $1 AND status <> 'cancelled'`, [leadId])).rows.map((x) => x.id as string);
+  await refreshClientInDrafts(q, all, { ...(fields.includes('fullName') ? { client_name: fullName } : {}),
+    ...(fields.includes('phone') ? { client_phone: phone } : {}) }, byId, now);
+});
+const moveUnitsLead = defineCommand<{ fromId: string; intoId: string }>('sales.move_lead', 'finance', async (q, { fromId, intoId }) => {
+  await q.query(`UPDATE ex_units SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+});
+
 /** a repeated lead joins another one: its comments, steps, files, visits, shares, requests and chats move over; then it goes */
 async function mergeLead(q: Q, fromId: string, intoId: string) {
   await q.query(`DELETE FROM lead_referrals f WHERE f.lead_id = $1 AND EXISTS (SELECT 1 FROM lead_referrals t WHERE t.lead_id = $2 AND t.employee_id = f.employee_id)`, [fromId, intoId]);
   await q.query(`DELETE FROM lead_requests WHERE lead_id = $1 AND EXISTS (SELECT 1 FROM lead_requests WHERE lead_id = $2)`, [fromId, intoId]);
-  for (const t of ['lead_actions', 'lead_attachments', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp', 'tasks', 'deals', 'ex_units'])
+  for (const t of ['lead_actions', 'lead_attachments', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp', 'tasks', 'deals'])
     await q.query(`UPDATE ${t} SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+  await moveUnitsLead(q, { fromId, intoId });                     // the unit sales are finance (a command)
   await q.query(`UPDATE leads SET duplicate_of = $2 WHERE duplicate_of = $1`, [fromId, intoId]);
   await q.query(`UPDATE leads SET updated_at = now() WHERE id = $1`, [intoId]);
   await q.query(`DELETE FROM leads WHERE id = $1`, [fromId]);
@@ -640,7 +659,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       await q.query(`UPDATE leads SET duplicate_of = NULL, updated_at = $2 WHERE id = $1`, [rep.id, now]);
       // the same customer's other records follow the lead that stays: other repeats, reservations, deals
       await q.query(`UPDATE leads SET duplicate_of = $2 WHERE duplicate_of = $1`, [orig.id, rep.id]);
-      await q.query(`UPDATE ex_units SET lead_id = $2 WHERE lead_id = $1`, [orig.id, rep.id]);
+      await moveUnitsLead(q, { fromId: orig.id, intoId: rep.id });   // the unit sales are finance (a command)
       await q.query(`UPDATE deals SET lead_id = $2 WHERE lead_id = $1`, [orig.id, rep.id]);
       await q.query(`UPDATE tasks SET lead_id = NULL WHERE lead_id = $1`, [orig.id]);
       // (each written out: the least-privilege role's DELETE grants are checked against these statements)
@@ -873,9 +892,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
        ${K4} GROUP BY ch.id, ch.name ORDER BY leads DESC`, P);
     const campaigns = await db.query(`
       SELECT c.id, c.name, c.cost AS budget, c.starts_on, c.ends_on, ch.name AS channel_name, p.name AS project_name,
-             -- 120: the real cost = its posted cashbox expenses; a campaign with none yet keeps the cost typed on it (from before)
-             COALESCE((SELECT sum(x.amount_egp) FROM cash_expenses x WHERE x.campaign_id = c.id AND x.status = 'posted'), c.cost) AS cost,
-             EXISTS (SELECT 1 FROM cash_expenses x WHERE x.campaign_id = c.id AND x.status = 'posted') AS cost_from_expenses,
+             c.cost AS typed_cost,
              (SELECT count(*) FROM leads l WHERE l.campaign_id = c.id AND ${scope})::int AS leads,
              (SELECT count(*) FROM ex_units u JOIN leads l ON l.id = u.lead_id WHERE l.campaign_id = c.id AND u.status <> 'cancelled')::int AS reservations,
              (SELECT count(*) FROM ex_units u JOIN leads l ON l.id = u.lead_id WHERE l.campaign_id = c.id AND u.status IN ('contracted','completed'))::int AS deals,
@@ -885,6 +902,15 @@ export const leadsModule: Module = (r, { db, clock }) => {
        WHERE (c.starts_on IS NULL OR c.starts_on <= $2::date) AND (c.ends_on IS NULL OR c.ends_on >= $1::date) ${K4}
          AND ($3::uuid[] IS NULL OR TRUE)
        ORDER BY c.created_at DESC`, P);
+    // 120: the real cost = its posted cashbox expenses; a campaign with none yet keeps the cost typed on it (from before).
+    // The expenses are finance rows: read on their own (4-database split) and merged here.
+    const spentBy = new Map<string, unknown>((await db.query(`SELECT x.campaign_id, sum(x.amount_egp) AS spent FROM cash_expenses x
+        WHERE x.status = 'posted' AND x.campaign_id = ANY($1::uuid[]) GROUP BY x.campaign_id`, [campaigns.rows.map((c) => c.id)])).rows
+      .map((r) => [String(r.campaign_id), r.spent]));
+    for (const c of campaigns.rows) {
+      c.cost_from_expenses = spentBy.has(String(c.id));
+      c.cost = c.cost_from_expenses ? spentBy.get(String(c.id)) : c.typed_cost;
+    }
     const reasons = await db.query(`
       SELECT rs.name, count(*)::int AS n FROM leads l JOIN lead_cancel_reasons rs ON rs.id = l.cancel_reason_id
        WHERE l.stage = 'cancelled' AND l.stage_changed_at >= ${F} AND l.stage_changed_at < ${T} AND ${scope} ${K4}
@@ -1064,6 +1090,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const company = await campaignCompany(obj(req.body), null);
     const ids = campaignMetaIds(obj(req.body));
     const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
       const x = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
       await campaignMeta(q, ids, x.id, company, []);
@@ -1083,6 +1110,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const company = await campaignCompany(obj(req.body), pre.marketing_company_id);
     const ids = campaignMetaIds(obj(req.body));
     const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
       const old = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!old) throw notFound();
       // a campaign that receives a Meta campaign a marketing company holds does not move to another owner here
@@ -1213,12 +1241,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
       // and so do their forms that are still drafts
       if (changed.includes('fullName') || changed.includes('phone')) {
         const nl = await one(q, `SELECT full_name, phone FROM leads WHERE id = $1`, [l.id]);
-        const units = (await q.query(`UPDATE ex_units SET client_name = $2, client_phone = $3 WHERE lead_id = $1 AND status <> 'cancelled'
-            AND (client_name IS DISTINCT FROM $2 OR client_phone IS DISTINCT FROM $3) RETURNING id`, [l.id, nl.full_name, nl.phone])).rows.map((x) => x.id as string);
-        for (const id of units) await audit(q, a.id, 'exclusive.unit.client_from_lead', 'ex_unit', id, undefined, { leadId: l.id, fields: changed });
-        const all = (await q.query(`SELECT id FROM ex_units WHERE lead_id = $1 AND status <> 'cancelled'`, [l.id])).rows.map((x) => x.id as string);
-        await refreshClientInDrafts(q, all, { ...(changed.includes('fullName') ? { client_name: nl.full_name } : {}),
-          ...(changed.includes('phone') ? { client_phone: nl.phone } : {}) }, a.id, now);
+        // the units and their forms are finance rows: a command (4-database split: applied in finance right after this
+        // commit, exactly once; one database: here, in this transaction, as before)
+        await clientFromLead(q, { leadId: l.id, fullName: nl.full_name, phone: nl.phone, fields: changed, byId: a.id, at: now.toISOString() });
       }
     });
     const [l] = (await db.query(`${LIST_SELECT} WHERE l.id = $1`, [req.params.id])).rows;
@@ -1410,7 +1435,17 @@ export async function leadsSweep(q: Q, now: Date) {
  * The reservation side tells the lead: «حجز» made from it (the deposit still to be received), the deposit received,
  * the contract approved (تم البيع), the reservation cancelled (back to متابعة).
  */
+/**
+ * The unit's sale moved (reserved / deposit / contract / cancel) → its lead shows it (crm). The sale is a finance record:
+ * in the 4-database split this is a command applied in crm right after the finance commit (split/commands.ts); in one
+ * database it runs inside the same transaction, as before.
+ */
 export async function leadFromUnit(q: Q, unitId: string, event: 'reserved' | 'deposit' | 'contract' | 'cancel', byId: string | null, now: Date) {
+  await leadUnitEvent(q, { unitId, event, byId, at: now.toISOString() });
+}
+const leadUnitEvent = defineCommand<{ unitId: string; event: 'reserved' | 'deposit' | 'contract' | 'cancel'; byId: string | null; at: string }>(
+  'leads.unit_event', 'crm', async (q, { unitId, event, byId, at }) => {
+  const now = new Date(at);
   const u = await one(q, `SELECT u.*, p.name AS project_name FROM ex_units u JOIN commission_projects p ON p.id = u.project_id WHERE u.id = $1`, [unitId]);
   if (!u?.lead_id) return;
   const l = await one(q, `SELECT * FROM leads WHERE id = $1 FOR UPDATE`, [u.lead_id]);
@@ -1438,10 +1473,12 @@ export async function leadFromUnit(q: Q, unitId: string, event: 'reserved' | 'de
   await q.query(`UPDATE leads SET stage = $2, stage_changed_at = CASE WHEN stage = $2 THEN stage_changed_at ELSE $3 END, next_at = $4, reminded_at = NULL,
       last_action_at = $3, last_action_by = COALESCE($5, last_action_by), last_comment = $6, updated_at = $3 WHERE id = $1`,
     [l.id, stage, now, next, byId, text2]);
-}
+});
 
 /** the reservation form asks for a lead: may this person reserve for it? (its salesman / his manager / the distributor) */
-export async function leadForReservation(q: Q, a: Actor, leadId: string) {
+export async function leadForReservation(q0: Q, a: Actor, leadId: string) {
+  // a check on the lead (crm) from inside a sale's transaction (finance): read from crm (split/outbox.ts sideRead)
+  const q = foreign(q0);
   const l = await one(q, `SELECT * FROM leads WHERE id = $1 FOR UPDATE`, [leadId]);
   if (!l || !await canSee(q, a, l.id)) throw invalid('الليد مش عندك', { field: 'leadId' });
   if (!await canWork(q, a, l)) throw forbidden('الحجز لسيلز العميل');

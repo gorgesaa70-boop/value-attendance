@@ -1,8 +1,10 @@
 import { test, before, after } from 'node:test';
+import pg from 'pg';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { harness, cast, regrantAppRole, type Harness } from './helpers.ts';
+import { harness, cast, regrantAppRole, inDomain, type Harness } from './helpers.ts';
 import { migrate } from '../src/migrate-core.ts';
+import { pinTo } from '../src/split/outbox.ts';
 
 /**
  * The agency Meta workflow of migration 124 (docs/MULTI_AGENCY_META.md), end to end, in the order an agency lives it:
@@ -163,6 +165,8 @@ async function member(co: string, role: 'manager' | 'media_buyer', phone: string
   assert.equal(lg.status, 200, JSON.stringify(lg.body));
   return { id: u.body.user.id as string, t: lg.body.token as string };
 }
+/** a read of crm's own per-database rows (its audit log): the router's default for those is core (TEST_SPLIT=1) */
+const crmRead = (sql: string, v: unknown[]) => inDomain(h, 'crm', sql, v);
 const call = (t: string | null, method: string, path: string, body?: unknown) => h.call(t, method, path, body);
 const assetId = async (co: string, kind: string, ext: string) => (await h.db.query(`SELECT id FROM meta_assets WHERE company_id = $1 AND kind = $2 AND external_id = $3`, [co, kind, ext])).rows[0]?.id;
 const at = (iso: string) => { h.now.value = new Date(iso); };
@@ -227,7 +231,7 @@ test('2. each agency selects eligible Value pages (shared pages allowed); other 
     assert.equal(r.status, 200, JSON.stringify(r.body));
   }
   assert.equal((await call(A.t, 'POST', '/integrations/meta/brand-pages', { pageId: '5099', name: 'x' })).status, 403, 'an agency does not decide what is a Value page');
-  for (const x of [A, B]) assert.equal((await call(x.mgr.t, 'POST', '/partner/meta-ads/discover', {})).status, 200);
+  for (const x of [A, B]) { const r = await call(x.mgr.t, 'POST', '/partner/meta-ads/discover', {}); assert.equal(r.status, 200, JSON.stringify(r.body)); }
   const as = (await call(A.buyer.t, 'GET', '/partner/meta-ads/assets')).body;
   assert.deepEqual(as.brandPages.map((p: any) => [p.pageId, p.reachable, p.selected]), [['5001', true, false], ['5002', true, false]]);
   const own = as.assets.find((a: any) => a.kind === 'page' && a.externalId === '5099');
@@ -469,14 +473,48 @@ test('14. a failed or partial pass never advances the lead checkpoint, so no lea
 test('an ad with more than 1000 leads in its window: every page is read, every lead arrives, the checkpoint moves', async () => {
   const n0 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);
   const made: string[] = [];
-  for (let i = 0; i < 1050; i++) made.push(metaLead('43001', `0115${String(i).padStart(7, '0')}`, `عميل كثير ${i}`));
+  // META_BENCH_LEADS (optional, the Neon measurement): how many leads; the default 1050 is the review's case
+  const N = Number(process.env.META_BENCH_LEADS || 1050), perPass: number[] = [];
+  // META_BENCH_STATS_URLS (optional, a local profile): servers with pg_stat_statements — reset here, the busiest statements printed at the end
+  const statUrls = (process.env.META_BENCH_STATS_URLS ?? '').split(',').filter(Boolean);
+  for (const u of statUrls) { const p = new pg.Pool({ connectionString: u, max: 1 }); await p.query('SELECT pg_stat_statements_reset()'); await p.end(); }
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) made.push(metaLead('43001', `0115${String(i).padStart(7, '0')}`, `عميل كثير ${i}`));
   try {
   at('2026-12-15T11:20:00Z');
-  const s = await sync(A.buyer.t);
+  let s = await sync(A.buyer.t);
+  let added = s.leadsAdded, passes = 1; perPass.push(s.leadsAdded);
+  // a manual pass has a time budget: on a slow runner (or with the split's relay after each commit, ≈2× per lead) it
+  // may stop before the 1050th lead. It then never moves the checkpoint, and the next pass continues — every pass makes
+  // progress, nothing is lost, nothing is taken twice (counted below). A fast runner: one pass, as before.
+  // the lead checkpoint moves only once every lead of the window is in; a later stage of the same pass (insights) may still
+  // run out of time and leave the PASS incomplete — then the next pass finds nothing new (2026-12-14, PG16 runner)
+  let cpMoved = s.leadCheckpointsAdvanced > 0;
+  while (!s.complete && passes < Number(process.env.META_BENCH_MAX_PASSES || 30)) {
+    if (cpMoved) assert.equal(added, N, 'the lead checkpoint moved only after every lead arrived');
+    else assert.ok(s.leadsAdded > 0, 'every pass makes progress until the checkpoint moves');
+    s = await sync(A.buyer.t); added += s.leadsAdded; passes++; perPass.push(s.leadsAdded);
+    cpMoved ||= s.leadCheckpointsAdvanced > 0;
+  }
+  const ms = performance.now() - t0;
+  // one round trip to each database the sync uses (the runner's distance to it), to read msPerLead against
+  const rtt = async (q: { query: (t: string) => Promise<unknown> }) => {
+    const t = performance.now(); for (let i = 0; i < 20; i++) await q.query('SELECT 1'); return +((performance.now() - t) / 20).toFixed(1);
+  };
+  console.error('[meta-bench] ' + JSON.stringify({ split: process.env.TEST_SPLIT === '1', leads: N, passes, perPass,
+    rttMs: h.split ? { core: await rtt(h.split.core), crm: await rtt(h.split.crm) } : { single: await rtt(h.db) },
+    seconds: +(ms / 1000).toFixed(1), msPerLead: +(ms / N).toFixed(1), leadsPerSecond: +(N * 1000 / ms).toFixed(1) }));
+  for (const u of statUrls) {
+    const p = new pg.Pool({ connectionString: u, max: 1 });
+    const r = (await p.query(`SELECT calls, round(total_exec_time::numeric, 1) AS ms, left(regexp_replace(query, '\\s+', ' ', 'g'), 110) AS q
+      FROM pg_stat_statements WHERE query NOT LIKE '%pg_stat_statements%' ORDER BY calls DESC LIMIT 25`)).rows;
+    console.error(`[meta-bench-stats] ${new URL(u).port}: ${r.reduce((a, x) => a + Number(x.calls), 0)} calls in top 25\n` + r.map((x) => `  ${x.calls}\t${x.ms}ms\t${x.q}`).join('\n'));
+    await p.end();
+  }
   assert.equal(s.complete, true, JSON.stringify(s));
-  assert.equal(s.leadsAdded, 1050, 'leads past the 10th page arrive too');
+  assert.equal(added, N, 'leads past the 10th page arrive too');
   const n1 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);
-  assert.equal(n1 - n0, 1050);
+  assert.equal(n1 - n0, N);
   assert.ok(await leadRow(made.at(-1)!), 'the last page\'s lead is in the CRM');
   const cp = (await h.db.query(`SELECT leads_synced_at FROM meta_ad_campaigns WHERE id = $1`, [A.camp])).rows[0].leads_synced_at.toISOString();
   assert.equal(cp, '2026-12-15T11:20:00.000Z');
@@ -652,6 +690,7 @@ test('concurrent selections of one ad account: exactly one company selects it, t
   await h.db.query(`UPDATE meta_assets SET selected = false WHERE kind = 'ad_account' AND external_id = '3700'`);
   let pending: Promise<any> | null = null;
   await h.db.tx(async (q) => {
+    await pinTo(q, 'crm');   // the API takes this lock in crm (split mode); one database: nothing to do
     await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('meta_ad_account:' || '3700', 0))`);
     await q.query(`UPDATE meta_assets SET selected = true WHERE company_id = $1 AND kind = 'ad_account' AND external_id = '3700'`, [winner.id]);
     const t = loser === B ? B.mgr.t : C.t;
@@ -715,7 +754,7 @@ test('disconnect ends the agency\'s selections and keeps its records and audit; 
   const dc = await call(C.t, 'POST', '/partner/meta-ads/connection/disconnect', {});
   assert.equal(dc.status, 200, JSON.stringify(dc.body));
   assert.equal((await h.db.query(`SELECT count(*)::int n FROM meta_assets WHERE company_id = $1 AND selected`, [C.id])).rows[0].n, 0);
-  assert.ok((await h.db.query(`SELECT 1 FROM audit_log WHERE action = 'meta_agency.disconnected' AND after->>'company' = $1`, [C.id])).rows.length);
+  assert.ok((await crmRead(`SELECT 1 FROM audit_log WHERE action = 'meta_agency.disconnected' AND after->>'company' = $1`, [C.id])).rows.length);
   const v = await call(c.t.acc, 'GET', `/marketing-companies/${A.id}/meta`);
   assert.equal(v.status, 200, JSON.stringify(v.body));
   assert.ok(!JSON.stringify(v.body).includes('enc:v1') && !JSON.stringify(v.body).includes('TOKEN_'));

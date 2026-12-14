@@ -18,6 +18,7 @@ import { hasBackupToken } from '../lib/backup-token.ts';
 import { agencyInstalled, companyOAuthCallback, companyPageTokens, forgetCompanyMetaUser } from './meta_agency.ts';
 import { parseCompanyActor } from '../lib/meta-agency.ts';
 import { metaAppSecrets, metaSignatureOk } from '../lib/meta-signature.ts';
+import { atDomain, pinTo } from '../split/outbox.ts';
 import {
   META_SCOPES, META_SCOPES_INSIGHTS, META_SCOPES_REQUIRED, STATE_ACTION, grantedScopes, insightsGranted, callbackPage, codeExchangeUrl, dialogUrl, graphBase, longLivedUrl, metaFetch, missingScopes,
   metaConnectionState, metaUserHash, newState, nonceHash, oauthConfig, parseSignedRequest, safeMetaError, tokenFrom, tokenIsOurs, verifyState,
@@ -339,6 +340,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     const ref = `valueaqar:${ext}`;
     const now = clock();
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');   // the listing's database: the advisory lock is taken there
       await q.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`listing:${ref}`]);
       const old = await one(q, `SELECT id, status FROM brokerage_listings WHERE external_ref = $1 FOR UPDATE`, [ref]);
       if (old) {
@@ -521,11 +523,11 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     const c = oauthConfig();
     if (!c.ok) return ok({ configured: false, missing: c.missing });
     const now = clock();
-    const recent = await one(db, `SELECT count(*)::int n FROM action_otps WHERE employee_id = $1 AND action = $2 AND created_at > $3::timestamptz - interval '10 minutes'`,
+    const recent = await one(atDomain(db, 'crm'), `SELECT count(*)::int n FROM action_otps WHERE employee_id = $1 AND action = $2 AND created_at > $3::timestamptz - interval '10 minutes'`,
       [a.id, STATE_ACTION, now]);
     if (recent.n >= 5) throw new AppError('rate_limited', 'استنى شوية وجرب تاني');
     const st = newState(a.id, now);
-    await db.query(`INSERT INTO action_otps (employee_id, action, code_hash, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)`,
+    await atDomain(db, 'crm').query(`INSERT INTO action_otps (employee_id, action, code_hash, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)`,
       [a.id, STATE_ACTION, nonceHash(a.id, st.nonce), now, st.expiresAt]);
     return ok({ configured: true, url: dialogUrl(c.cfg, st.state), scopes: [...META_SCOPES] });
   });
@@ -551,7 +553,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     const co = st.ok ? parseCompanyActor(st.actorId) : null;
     if (st.ok && co) return companyOAuthCallback(db, now, co, st.actorId, st.nonce, req.query, page);
     if (!st.ok || !isUuid(st.actorId)) return invalidLink();
-    const used = await one(db, `UPDATE action_otps SET used_at = $4
+    const used = await one(atDomain(db, 'crm'), `UPDATE action_otps SET used_at = $4
         WHERE employee_id = $1::uuid AND action = $2 AND code_hash = $3 AND used_at IS NULL AND expires_at > $4 RETURNING id`,
       [st.actorId, STATE_ACTION, nonceHash(st.actorId, st.nonce), now]);
     if (!used) return invalidLink();
@@ -685,7 +687,8 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     // one explicit state (not configured / not connected / pending / connected / denied / expired or revoked / sync failed /
     // sync succeeded) — derived from what is above plus the recorded OAuth and sync outcomes; never a token
     const now = clock();
-    const pendingAuth = !!(await one(db, `SELECT 1 FROM action_otps WHERE action = $1 AND used_at IS NULL AND expires_at > $2 LIMIT 1`, [STATE_ACTION, now]));
+    // the OAuth state lives in crm (action_otps is per database), with the Meta connection
+    const pendingAuth = !!(await one(atDomain(db, 'crm'), `SELECT 1 FROM action_otps WHERE action = $1 AND used_at IS NULL AND expires_at > $2 LIMIT 1`, [STATE_ACTION, now]));
     const lastOAuth = await one(db, `SELECT action FROM audit_log WHERE action = ANY($1::text[]) ORDER BY id DESC LIMIT 1`,
       [['integration.meta_oauth_connected', 'integration.meta_oauth_declined', 'integration.meta_oauth_incomplete', 'integration.meta_oauth_failed', 'integration.meta_deauthorized']]);
     const lastSync = await one(db, `SELECT after FROM audit_log WHERE action = $1 ORDER BY id DESC LIMIT 1`, [SYNC_OUTCOME]);
@@ -736,7 +739,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
   /** «Verify token جديد»: the 4-digit code goes to the person's own e-mail first */
   r.post('/integrations/meta/verify-token/code', async (req) => {
     const a = await admin(req);
-    return ok({ sentTo: await sendActionCode(db, a, 'meta_verify_token', 'Verify token جديد لـ Meta') });
+    return ok({ sentTo: await sendActionCode(atDomain(db, 'crm'), a, 'meta_verify_token', 'Verify token جديد لـ Meta') });
   });
 
   /** a new key for Value Aqar — shown this once; the old one stops */
@@ -771,7 +774,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     if (source === 'meta' && b.newVerifyToken === true) {
       // replacing one already in use: only with the code e-mailed to whoever does it (the first one needs none)
       const cur = await row('meta');
-      if (cur?.verify_token) await takeActionCode(db, a, 'meta_verify_token', b.code);
+      if (cur?.verify_token) await takeActionCode(atDomain(db, 'crm'), a, 'meta_verify_token', b.code);
       set.verify_token = randomBytes(12).toString('base64url');
     }
     const keys = Object.keys(set);
@@ -948,7 +951,8 @@ export const integrationsModule: Module = (r, { db, clock }) => {
 
   // ------------------------------------------------------------------ Value Aqar's webhooks (Supabase «Database Webhooks»)
   /** one number at a time (a new lead and its first WhatsApp message may arrive together): no two leads for one client */
-  const lockPhone = (q: Q, phone: string) => q.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`valueaqar:${phoneNorm(phone)}`]);
+  // split: the lead's database (an advisory lock names no table — without the pin it would be core's)
+  const lockPhone = async (q: Q, phone: string) => { await pinTo(q, 'crm'); return q.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`valueaqar:${phoneNorm(phone)}`]); };
 
   /**
    * Every lead of Value Aqar (new or repeated) is told to the managers (owner / general manager / sales manager /

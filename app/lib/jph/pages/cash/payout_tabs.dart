@@ -17,6 +17,7 @@ import '../../widgets/glass_ui.dart';
 import '../../widgets/payment_code.dart';
 import '../../forms/payment_voucher_pdf.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 /// الخزنة ← الطلبات: شريط تاني تحت شريط الصفحة — سلف | مرتبات | عمولات.
 /// الطريقة الوحيدة لصرف السلف والمرتبات والعمولات:
@@ -535,7 +536,7 @@ Future<String?> pickSignedReceipt(BuildContext context) async {
     f = null;
   }
   if (f == null) return null;
-  final bytes = await f.readAsBytes();
+  final bytes = await photoBytes(f);
   if (!context.mounted) return null;
   if (bytes.length > 600000) {
     JphUi.toast(context, {'success': false, 'message': 'الصورة كبيرة — صوّرها تاني أو اختار صورة أصغر من 600 KB'});

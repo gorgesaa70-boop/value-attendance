@@ -27,7 +27,7 @@ const effective = async () => {
   return out;
 };
 before(async () => {
-  h = await harness('2026-11-10T13:00:00Z'); c = await cast(h);
+  h = await harness('2026-11-10T13:00:00Z', { preRelease: true }); c = await cast(h);
   // individual exceptions on broad keys (066 must carry them over to the fine keys)
   await h.db.query(`INSERT INTO employee_permissions (employee_id, perm_key, allow) VALUES
     ($1, 'employee.manage', true), ($2, 'cash.office', false), ($3, 'attendance.read_team', false), ($4, 'cash.office', true)`,

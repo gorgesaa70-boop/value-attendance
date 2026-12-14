@@ -7,6 +7,7 @@ import { cairoInstant, local } from '../lib/time.ts';
 import { exitMinutes, exitTierFor, type ExitTier } from '../lib/attendance-policy.ts';
 import { attendancePolicy, dayShifts } from './presence.ts';
 import { notify } from './notify.ts';
+import { foreign } from '../split/outbox.ts';
 
 /**
  * «خروج بدون إذن» incidents (proposed migration 094) — one row per verified unauthorized exit:
@@ -23,7 +24,7 @@ import { notify } from './notify.ts';
 let installed: { at: number; ok: boolean } | null = null;
 export async function incidentsInstalled(q: Q): Promise<boolean> {
   if (installed && Date.now() - installed.at < 60_000) return installed.ok;
-  const r = await one(q, `SELECT to_regclass('public.unauthorized_exit_incidents') IS NOT NULL AS ok`);
+  const r = await one(foreign(q, 'core'), `SELECT to_regclass('public.unauthorized_exit_incidents') IS NOT NULL AS ok`);
   installed = { at: Date.now(), ok: r?.ok === true };
   return installed.ok;
 }
@@ -94,7 +95,8 @@ export async function closeEndedShifts(q: Q, now: Date): Promise<void> {
 export async function incidentDeductions(q: Q, ids: string[], period: string): Promise<Map<string, { count: number; amount: number }>> {
   const out = new Map<string, { count: number; amount: number }>();
   if (!ids.length || !(await incidentsInstalled(q))) return out;
-  const r = await q.query(`SELECT employee_id, count(*)::int AS n, COALESCE(sum(amount_egp), 0) AS s FROM unauthorized_exit_incidents
+  // the incidents are core; the payroll that asks runs in finance
+  const r = await foreign(q).query(`SELECT employee_id, count(*)::int AS n, COALESCE(sum(amount_egp), 0) AS s FROM unauthorized_exit_incidents
                             WHERE employee_id = ANY($1::uuid[]) AND period = $2 AND status = 'closed' AND amount_egp IS NOT NULL
                             GROUP BY employee_id`, [ids, period]);
   for (const x of r.rows) out.set(x.employee_id, { count: x.n, amount: Number(x.s) });
@@ -130,7 +132,8 @@ export const exitIncidentsModule: Module = (r, { db, clock }) => {
       if (!inc) throw notFound();
       if (inc.employee_id === a.id) throw forbidden('You cannot reverse your own incident');
       if (inc.status !== 'closed') throw conflict(inc.status === 'open' ? 'The incident is still open' : 'Already reversed');
-      const paid = await one(q, `SELECT 1 FROM payouts WHERE employee_id = $1 AND period = $2 AND kind = 'salary' AND status = 'received'`,
+      // the salary payments are finance (read there; the incident is core)
+      const paid = await one(foreign(q), `SELECT 1 FROM payouts WHERE employee_id = $1 AND period = $2 AND kind = 'salary' AND status = 'received'`,
         [inc.employee_id, inc.period]);
       if (paid && inc.amount_egp) {
         throw new AppError('unprocessable', 'That month\'s salary was already paid — use an approved bonus adjustment instead', { reason: 'month_paid' });

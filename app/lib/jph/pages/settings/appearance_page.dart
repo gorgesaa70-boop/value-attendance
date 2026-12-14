@@ -9,6 +9,7 @@ import '../../theme/appearance.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 /// «المظهر» (2026-12-08, owner): each person picks their own look — theme, colours, background, text size, glow,
 /// heading font, glass or solid cards, roundness, density, focus ring and motion. The whole app follows at once, and it
@@ -319,7 +320,7 @@ class _AppearancePageState extends State<AppearancePage> {
       // small enough to keep on the device with the rest of the look (it only sits blurred behind a veil)
       final x = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1600, maxHeight: 1600, imageQuality: 72);
       if (x == null) return;
-      final bytes = await x.readAsBytes();
+      final bytes = await photoBytes(x);
       if (!mounted) return;
       final mime = (x.mimeType ?? '').isNotEmpty ? x.mimeType! : 'image/jpeg';
       _set(_a.copyWith(background: 'mine', backgroundImage: 'data:$mime;base64,${base64Encode(bytes)}'));

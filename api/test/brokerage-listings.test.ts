@@ -6,7 +6,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { harness, cast, insertEmployee, regrantAppRole, PW, type Harness } from './helpers.ts';
+import { harness, cast, insertEmployee, installFileStorage, regrantAppRole, RELEASE_R2, PW, type Harness } from './helpers.ts';
 import { forgetPermissionKeys } from '../src/auth/context.ts';
 
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
@@ -16,7 +16,7 @@ const reason = (r: any) => r.body?.error?.details?.reason;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64').toString('base64');
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); c = await cast(h);
   ao = await insertEmployee(h.db, { code: 'AO1', name: 'المسؤول الإداري', role: 'accountant', joining: '2025-01-01' });
   await h.db.query(`UPDATE employees SET position_key = 'admin_officer' WHERE id = $1`, [ao]);
   aoT = await h.login('AO1', PW);
@@ -46,6 +46,7 @@ test('before 088: listings answer installed:false and adding one is refused', as
   await h.db.tx(async (q) => { await q.query(sql('088_brokerage_listings.sql')); });
   await h.db.tx(async (q) => { await q.query(sql('088_brokerage_listings.sql')); }); // a second run changes nothing
   await h.db.tx(async (q) => { await q.query(sql('089_brokerage_deal_lead.sql')); }); // the client is picked from the leads
+  await installFileStorage(h, RELEASE_R2);   // R2-only: listing photos need the file storage (091 + 125), as in production
   await regrantAppRole(h);
   const st = (await h.call(c.t.e1, 'GET', '/brokerage/status')).body;
   assert.equal(st.listings, true); assert.equal(st.can.propose, true); assert.equal(st.can.receive, false);

@@ -19,6 +19,7 @@ import {
   META_ID, accountNumber, accountUsable, agencyCan, budgetAmount, companyActor, companyNonceHash, lifecycleFromMeta, mergeSightings, metaErrorInfo,
   deliveryStatus, operatingDuration, relationOf, runState, runStep, usableForAds, type AgencyAction, type Run, type Sighting,
 } from '../lib/meta-agency.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * Multi-agency Meta (migrations 122 / 123 / 124, docs/MULTI_AGENCY_META.md).
@@ -254,6 +255,7 @@ export async function discoverAssets(db: Db, companyId: string, token: string, n
   const assets = mergeSightings(seen);
   const stats = { businesses: businesses.length, adAccounts: 0, pages: 0, instagram: 0, revoked: 0, released: 0 };
   await db.tx(async (q) => {
+    await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
     await q.query(`SELECT pg_advisory_xact_lock(hashtext('meta_agency_discover:' || $1))`, [companyId]);
     for (const b of businesses) {
       await q.query(`INSERT INTO meta_businesses (company_id, connection_id, business_id, name, verification, access, last_seen_at)
@@ -391,6 +393,7 @@ export async function companyOAuthCallback(db: Db, now: Date, actor: { companyId
     return page(400, false, 'الصلاحيات ناقصة — الربط ما اتحفظش', `اسمح بالصلاحيات دي وابدأ الربط تاني: ${missingRequired.join('، ')}. الربط القديم (لو موجود) فضل زي ما هو.`);
   }
   const conn = await db.tx(async (q) => {
+    await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
     const old = await one(q, `SELECT id, meta_user_hash FROM meta_connections WHERE company_id = $1 FOR UPDATE`, [actor.companyId]);
     const row = await one(q, `INSERT INTO meta_connections (company_id, status, access_token, token_expires_at, meta_user_hash, scopes, missing_scopes,
           connected_by_user, connected_at, last_checked_at, last_error, disconnected_at, updated_at)
@@ -649,6 +652,7 @@ const AD_FIELDS = 'id,name,status,effective_status,adset_id,creative{id},updated
  */
 export async function observeRun(db: Db, companyId: string, campaignId: string, effective: string | null, start: Date | null, stop: Date | null, now: Date) {
   await db.tx(async (q) => {
+    await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
     await q.query(`SELECT pg_advisory_xact_lock(hashtext('meta_run:' || $1))`, [campaignId]);
     const runs = (await q.query(`SELECT * FROM meta_campaign_runs WHERE campaign_id = $1 AND company_id = $2 ORDER BY started_at`, [campaignId, companyId])).rows;
     const o = runs.find((r) => !r.stopped_at);
@@ -694,6 +698,7 @@ export async function importAccount(db: Db, companyId: string, assetId: string, 
     const old = await one(db, `SELECT id, meta_updated_time, lead_campaign_id FROM meta_ad_campaigns WHERE meta_campaign_id = $1 AND company_id = $2`, [mid, companyId]);
     const fresh = !old || !old.meta_updated_time || !updated || updated.getTime() !== new Date(old.meta_updated_time).getTime();
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
       await q.query(`SELECT pg_advisory_xact_lock(hashtext('meta_campaign:' || $1))`, [mid]);
       const other = await one(q, `SELECT c.id, c.company_id, (${HELD}) AS held FROM meta_ad_campaigns c
           WHERE c.meta_campaign_id = $1 AND c.company_id <> $2 AND c.superseded_at IS NULL FOR UPDATE OF c`, [mid, companyId]);
@@ -834,8 +839,17 @@ export async function syncCompanyLeads(db: Db, companyId: string, token: string,
         // page by page under the time budget (review 2026-12-12): a fixed 10-page cap left the checkpoint in place for an ad
         // with more than 1000 leads in its window, so every pass re-read the same first pages and never reached the rest
         const done = await eachPage(`${ad.meta_ad_id}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}`, token, LEAD_PAGE_CAP, budget, async (page) => {
-          for (const g of page) {
-            if (String(g?.campaign_id ?? '') !== r.meta_campaign_id) continue;
+          const mine = page.filter((g) => String(g?.campaign_id ?? '') === r.meta_campaign_id);
+          // a pass that resumes a window re-reads the leads already in: one query per page, not one per lead (Neon 2026-12-14).
+          // Only a shortcut — takeMetaLead checks again under its per-lead lock
+          const idOf = (g: any) => String(g?.id ?? '').replace(/\D/g, '');
+          const ids = mine.map(idOf).filter(Boolean);
+          const have = new Set<string>(ids.length ? (await db.query(`SELECT meta_lead_id FROM leads WHERE meta_lead_id = ANY($1::text[])`, [ids])).rows.map((x) => String(x.meta_lead_id)) : []);
+          for (const g of mine) {
+            if (have.has(idOf(g))) continue;
+            // the budget before EVERY lead, as the office's pass (eachWithin): a page of slow leads must not run the function past
+            // its limit (Neon 2026-12-14: one page of 100 ran > 300 s from a distant runner). Stopped → the checkpoint stays
+            if (!budget.left()) { ok2 = false; return; }
             try {
               const out = await takeMetaLead(db, g, now, { source: 'meta_sync', pageId: null });
               if (out === 'added') added++;
@@ -1145,6 +1159,7 @@ export const metaAgencyModule: Module = (r, { db, clock }) => {
     if (token) { try { await graph('me/permissions', token, { method: 'DELETE' }); revokedAtMeta = true; } catch { /* already invalid */ } }
     const now = clock();
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
       await q.query(`UPDATE meta_connections SET status = 'disconnected', access_token = NULL, meta_user_hash = NULL, disconnected_at = $2, updated_at = $2 WHERE id = $1`, [conn.id, now]);
       // a deliberate withdrawal: the company's claims end (released) — its campaigns, leads and audit stay
       const released = await releaseConnectionAssets(q, conn.id, 'disconnected', now);
@@ -1233,6 +1248,7 @@ export const metaAgencyModule: Module = (r, { db, clock }) => {
     const now = clock();
     const before = (await db.query(`SELECT id FROM meta_assets WHERE company_id = $1 AND kind = 'page' AND selected`, [p.companyId])).rows.map((x) => x.id);
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
       await q.query(`UPDATE meta_assets SET selected = false, released_at = $3, release_reason = 'deselected' WHERE company_id = $1 AND kind = 'page' AND selected
           AND NOT (id = ANY($2::uuid[]))`, [p.companyId, ids, now]);
       await q.query(`UPDATE meta_assets SET selected = true, selected_at = $3, selected_by_user = $4, released_at = NULL, release_reason = NULL
@@ -1506,6 +1522,7 @@ export const metaAgencyModule: Module = (r, { db, clock }) => {
     const b = obj(req.body);
     const now = clock();
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
       const x = await one(q, `SELECT * FROM meta_brand_pages WHERE page_id = $1 FOR UPDATE`, [pageId]);
       if (!x) throw notFound();
       const active = typeof b.active === 'boolean' ? b.active : x.active;
@@ -1544,6 +1561,7 @@ export const metaAgencyModule: Module = (r, { db, clock }) => {
     const note = typeof b.note === 'string' ? b.note.trim().slice(0, 500) || null : null;
     try {
       await db.tx(async (q) => {
+        await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
         const x = await one(q, `SELECT * FROM meta_company_portfolios WHERE id = $1 FOR UPDATE`, [req.params.id]);
         if (!x) throw notFound();
         if (decision === 'verified' && await one(q, `SELECT 1 FROM meta_brand_pages bp JOIN meta_assets ma ON ma.kind = 'page' AND ma.external_id = bp.page_id
@@ -1652,6 +1670,7 @@ export const metaAgencyModule: Module = (r, { db, clock }) => {
     const note = typeof b.note === 'string' ? b.note.trim().slice(0, 500) : null;
     const now = clock();
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');   // Meta agency data is crm's: the lock / FOR UPDATE is taken there
       const x = await one(q, `SELECT * FROM meta_ownership_conflicts WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!x) throw notFound();
       if (x.status !== 'open') throw conflict('اتقفل قبل كده');

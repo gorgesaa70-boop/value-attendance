@@ -14,6 +14,7 @@ import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import 'autosave.dart';
 import 'editor_bridge.dart';
+import 'editor_images.dart';
 import 'pf_api.dart';
 import 'pf_preview.dart';
 import '../doc_templates/doc_templates_api.dart';
@@ -48,6 +49,9 @@ class _PfEditorPageState extends State<PfEditorPage> {
   /// a template's draft (a project form's or an application document's): drafts, versions, «اعتماد إصدار»
   bool get _isTemplate => widget.type == 'template' || _isAppDoc;
   bool get _isAppDoc => widget.type == 'appdoc';
+
+  /// R2 picture references ↔ the pictures the editor shows (editor_images.dart)
+  late final EditorImages _images = EditorImages(_isAppDoc ? 'doc_image' : 'form_image');
   String _msg(Object e) => _isAppDoc ? DocTemplatesApi.message(e) : PfApi.message(e);
   Future<Map<String, dynamic>> _fetch() =>
       _isAppDoc ? DocTemplatesApi.template(widget.id) : _isTemplate ? PfApi.template(widget.id) : PfApi.document(widget.id);
@@ -96,6 +100,10 @@ class _PfEditorPageState extends State<PfEditorPage> {
       final rev = (_isTemplate ? item['draftRev'] : item['rev']) as int;
       var html = '${_isTemplate ? item['draftHtml'] : item['html']}';
       var page = (((_isTemplate ? item['draftPage'] : item['page']) as Map?) ?? const {}).cast<String, dynamic>();
+      // the pictures are in R2: the editor gets them themselves (and so does the device copy below, which is in the
+      // editor's form); the server gets their references back (_save)
+      html = await _images.toEditor(html);
+      page = await _images.pageToEditor(page);
       _auto?.dispose();
       final auto = AutosaveController(
         backupKey: 'pf.unsaved.${widget.type}.${widget.id}',
@@ -145,6 +153,9 @@ class _PfEditorPageState extends State<PfEditorPage> {
 
   Future<SaveOutcome> _save(String html, Map<String, dynamic> page, int rev) async {
     try {
+      // a picture is uploaded to R2 first; what is saved carries only its reference
+      html = await _images.toServer(html);
+      page = await _images.pageToServer(page);
       final r = _isAppDoc
           ? await DocTemplatesApi.saveDraft(widget.id, html: html, page: page, rev: rev)
           : _isTemplate ? await PfApi.saveDraft(widget.id, html: html, page: page, rev: rev) : await PfApi.saveDocument(widget.id, html: html, page: page, rev: rev);
@@ -255,18 +266,36 @@ class _PfEditorPageState extends State<PfEditorPage> {
   Future<void> _preview() async {
     await _flush();
     if (!mounted) return;
-    await Navigator.push(context, MaterialPageRoute(builder: (_) => PfPreviewPage(html: _html, page: _page, title: _title,
-        documentId: _isTemplate ? null : widget.id, render: _sampleRender)));
+    final out = await _forServerOrSay();
+    if (out == null || !mounted) return;
+    final (html, page) = out;
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => PfPreviewPage(html: html, page: page, title: _title,
+        documentId: _isTemplate ? null : widget.id, render: _sampleRenderOf(html, page))));
   }
 
   Future<void> _print() async {
     await _flush();
     if (!mounted) return;
-    await printForm(context, html: _html, page: _page, title: _title, documentId: _isTemplate ? null : widget.id, render: _sampleRender);
+    final out = await _forServerOrSay();
+    if (out == null || !mounted) return;
+    final (html, page) = out;
+    await printForm(context, html: html, page: page, title: _title, documentId: _isTemplate ? null : widget.id, render: _sampleRenderOf(html, page));
   }
 
   /// an application document's preview: its draft with the type's sample values (never a real record)
-  PrintRender? get _sampleRender => _isAppDoc ? (engine) => DocTemplatesApi.preview(widget.id, engine: engine, html: _html, page: _page) : null;
+  PrintRender? _sampleRenderOf(String html, Map<String, dynamic> page) =>
+      _isAppDoc ? (engine) => DocTemplatesApi.preview(widget.id, engine: engine, html: html, page: page) : null;
+
+  /// the editor's HTML as the server takes it (pictures as R2 references; a new picture is uploaded first)
+  Future<(String, Map<String, dynamic>)?> _forServerOrSay() async {
+    try {
+      return (await _images.toServer(_html), await _images.pageToServer(_page));
+    } catch (e) {
+      // e.g. storage unavailable (503): no preview with a picture the server never got
+      if (mounted) JphUi.toast(context, {'success': false, 'message': _msg(e)});
+      return null;
+    }
+  }
 
   Future<void> _publish() async {
     if (!await _saveNow()) return;

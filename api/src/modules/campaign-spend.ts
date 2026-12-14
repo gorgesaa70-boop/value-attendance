@@ -5,6 +5,7 @@ import { date, isUuid, num, obj, str } from '../http/validate.ts';
 import { audit, authenticate, has, type Actor } from '../auth/context.ts';
 import { canHrOperate, canOffice } from './cash.ts';
 import { commissionOf, companyOtpInstalled, feeOf } from './company-payouts.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * 120 (owner, 2026-12-11) — a campaign's money from every side:
@@ -133,6 +134,7 @@ export const campaignSpendModule: Module = (r, { db }) => {
       throw invalid('مجموع النسب لازم يبقى 100%', { field: 'shares', reason: 'not_100' });
     }
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const c = await one(q, `SELECT id, project_shares FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!c) throw notFound();
       for (const s of shares) {
@@ -164,6 +166,9 @@ export const campaignSpendModule: Module = (r, { db }) => {
     if (from && to && to < from) throw invalid('آخر المدة قبل أولها', { field: 'periodTo' });
     const note = (str(b, 'note', { optional: true, max: 1000 }) ?? '').trim();
     const out = await db.tx(async (q) => {
+      // the report is a finance row (the ad budget's balance): the transaction runs in finance, where the campaign is the
+      // read-only copy (split/replicas.ts); one database: nothing changes
+      await pinTo(q, 'finance');
       const c = await one(q, `SELECT id, marketing_company_id FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!c) throw notFound();
       if (!c.marketing_company_id) throw new AppError('conflict', 'الحملة دي مالهاش شركة تسويق', { reason: 'campaign_without_company' });

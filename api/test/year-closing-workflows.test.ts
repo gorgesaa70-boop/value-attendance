@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { harness, cast, PW, type Harness, confirmPayout, approvedRequest } from './helpers.ts';
+import { harness, cast, installFileStorage, PW, type Harness, confirmPayout, approvedRequest } from './helpers.ts';
 import { forgetPermissionKeys } from '../src/auth/context.ts';
 
 /**
@@ -18,7 +18,8 @@ const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(6
 const ids: Record<string, string> = {};
 
 before(async () => {
-  h = await harness('2026-01-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-01-10T08:00:00Z', { preRelease: true }); c = await cast(h);
+  await installFileStorage(h);   // R2-only: uploads need the file storage (091 + 125)
   const gm = await h.call(c.t.owner, 'POST', '/employees', { code: 'GM1', fullName: 'المدير العام', role: 'manager' });
   gmId = gm.body.id;
   await h.db.query(`UPDATE employees SET must_change_password = false, password_hash = (SELECT password_hash FROM employees WHERE code = 'E1') WHERE id = $1`, [gmId]);

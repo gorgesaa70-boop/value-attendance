@@ -6,7 +6,7 @@ import { harness, cast, type Harness } from './helpers.ts';
 // (throwaway database; before migration 066 the fine keys resolve to the broad ones they were split from).
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
 before(async () => {
-  h = await harness(); c = await cast(h);
+  h = await harness(undefined, { preRelease: true }); c = await cast(h);
   await h.db.query(`UPDATE employees SET phone = '+201000000001', email = 'e1@example.com', address = 'x',
                       emergency_contact_name = 'y', emergency_contact_phone = '+201000000002',
                       legacy_fields = '{"nationalIdNo":"29001010101010","birthDate":"1990-01-01","nationality":"مصري"}'::jsonb WHERE id = $1`, [c.ids.e1]);

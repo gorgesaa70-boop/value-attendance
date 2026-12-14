@@ -9,6 +9,7 @@ import { canHrOperate, canOffice, parseReceipt, priorByClientRef, sameAmount, re
 import { createCommissionRequest, parseCommissionRequest } from './commissions.ts';
 import { holdersOf, notify } from './notify.ts';
 import { leadForReservation } from './leads.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * Financial system, phase 2 — unit sales: reservation → down payment → installments.
@@ -394,6 +395,7 @@ export const salesModule: Module = (r, { db, clock }) => {
     const lines = buildSchedule({ total, down, downDue, frequency, count, installmentAmount: instAmount, firstDue });
     const commission = b.withCommission === true ? parseCommissionRequest({ ...b, projectId, unitNo, note: b.commissionNote ?? '' }, a) : null;
     const id = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const lead = await leadForReservation(q, a, leadId);
       const buyerName = String(lead.full_name ?? '').trim().slice(0, 120);
       const buyerPhone = String(lead.phone ?? '').trim().slice(0, 30);

@@ -10,7 +10,7 @@ import { vaFinishingOf, vaKindOf, vaListingDraft, vaPhotoUrls } from '../src/mod
  */
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>; let key: string;
 before(async () => {
-  h = await harness('2026-12-09T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-12-09T08:00:00Z', { preRelease: true }); c = await cast(h);
   await h.db.query(`UPDATE employees SET position_key = 'admin_officer' WHERE id = $1`, [c.ids.acc]);
   key = (await h.call(c.t.acc, 'POST', '/integrations/valueaqar/key', {})).body.key;
   const sql = (f: string) => readFileSync(new URL(`../../db/migrations/${f}`, import.meta.url), 'utf8');

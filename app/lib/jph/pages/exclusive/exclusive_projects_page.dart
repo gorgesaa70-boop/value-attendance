@@ -32,6 +32,7 @@ import '../leads/leads_import.dart' show readXlsx, readCsv;
 import '../leads/leads_extra.dart' show writeXlsx;
 import '../projects/brokerage_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 part '../projects/projects_hub.dart';
 
@@ -721,7 +722,7 @@ Future<(String, String)?> _pickProjectImage(BuildContext context) async {
     f = null;
   }
   if (f == null) return null;
-  final bytes = await f.readAsBytes();
+  final bytes = await photoBytes(f);
   if (bytes.length > 1000000) {
     if (context.mounted) JphUi.toast(context, {'success': false, 'message': 'الصورة كبيرة — اختار صورة أصغر من 1 ميجا'});
     return null;

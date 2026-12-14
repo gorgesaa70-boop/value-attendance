@@ -19,6 +19,7 @@ import '../widgets/swipe_tabs.dart';
 import '../widgets/adjustment_form.dart';
 import '../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../core/upload_image.dart';
 
 class AdvanceRequestPage extends StatefulWidget {
   final String uid;
@@ -1197,9 +1198,9 @@ class _AdvanceRequestPageState extends State<AdvanceRequestPage> {
     try {
       String? imageBase64;
       if (_selectedImage != null) {
-        final bytes = await _selectedImage!.readAsBytes();
+        final bytes = await jpegIfHeic(await _selectedImage!.readAsBytes());
         final base64Raw = base64Encode(bytes);
-        imageBase64 = "data:image/jpeg;base64,$base64Raw";
+        imageBase64 = "data:${photoMime(bytes) ?? 'image/jpeg'};base64,$base64Raw";
       }
 
       final res = await AdvanceRequestApi.submitAdvanceRequestByManager(

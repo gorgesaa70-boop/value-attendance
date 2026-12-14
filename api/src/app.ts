@@ -1,5 +1,6 @@
 import { Router } from './http/router.ts';
-import type { Ctx } from './ctx.ts';
+import type { Ctx, CtxInput } from './ctx.ts';
+import { singleDbs } from './db-split.ts';
 import { authModule } from './modules/auth.ts';
 import { employeesModule } from './modules/employees.ts';
 import { orgModule } from './modules/org.ts';
@@ -52,7 +53,8 @@ import { pushEnabled } from './lib/fcm.ts';
 import { mailEnabled } from './lib/mail.ts';
 import { hasBackupToken } from './lib/backup-token.ts';
 
-export function buildRouter(ctx: Ctx): Router {
+export function buildRouter(input: CtxInput): Router {
+  const ctx: Ctx = { ...input, dbs: input.dbs ?? singleDbs(input.db) };
   const r = new Router();
   r.get('/healthz', async () => ({ json: { ok: true } }));
   /**

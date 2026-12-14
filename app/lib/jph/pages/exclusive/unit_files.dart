@@ -10,6 +10,7 @@ import '../../services/api_service.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 /// مستندات وحدة في مشروع تسويق: «استمارة الحجز» و«عقد التعاقد» — صورة أو PDF (لحد 3 ميجا للملف).
 /// In the reservation / contract forms the files are only picked; they are uploaded once the unit is saved.
@@ -46,12 +47,16 @@ Future<PickedUnitFile?> pickUnitFile(BuildContext context, bool isDark) async {
       final x = await ImagePicker().pickImage(
           source: how == 'camera' ? ImageSource.camera : ImageSource.gallery, imageQuality: 75, maxWidth: 2000, maxHeight: 2000);
       if (x != null) {
-        final bytes = await x.readAsBytes();
-        final png = bytes.length > 3 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+        final bytes = await photoBytes(x);
+        final mime = photoMime(bytes);
+        if (mime == null) throw const UnsupportedPhoto();
         final name = x.name.isEmpty ? 'صورة.jpg' : x.name;
-        f = PickedUnitFile(name, png ? 'image/png' : 'image/jpeg', bytes);
+        f = PickedUnitFile(name, mime, bytes);
       }
     }
+  } on UnsupportedPhoto catch (e) {
+    if (context.mounted) JphUi.toast(context, {'success': false, 'message': e.message});
+    return null;
   } catch (_) {
     if (context.mounted) JphUi.toast(context, {'success': false, 'message': 'مقدرناش نفتح الملف'});
     return null;

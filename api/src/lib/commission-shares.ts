@@ -1,6 +1,7 @@
 import { one, type Q } from '../db.ts';
 import { invalid } from '../http/errors.ts';
 import { isUuid } from '../http/validate.ts';
+import { sideRead } from '../split/outbox.ts';
 
 /**
  * عمولات المشاريع (115, owner decision 2026-12-10): the staff and marketing commissions are a SHARE OF THE COMMISSION —
@@ -100,7 +101,8 @@ export async function applyProjectShares(q: Q, projectId: string, s?: Shares, pa
 export async function unitShares(q: Q, p: any, lead: { channel_id?: string | null } | null, mk: { id: string; kind?: string } | null) {
   const base = projectBase(p), sh = sharesOf(p);
   const ch = lead?.channel_id
-    ? await one(q, `SELECT sales_adj, manager_adj FROM lead_channels WHERE id = $1`, [lead.channel_id]) : null;
+    // split: the channel (crm) read from the sale's (finance) transaction — a display/split input, never written back
+    ? (await sideRead(q, `SELECT sales_adj, manager_adj FROM lead_channels WHERE id = $1`, [lead.channel_id])).rows[0] ?? null : null;
   const clamp = (v: number) => Math.min(Math.max(v, 0), 100);
   const sales = clamp(sh.sales + n(ch?.sales_adj)), manager = clamp(sh.manager + n(ch?.manager_adj));
   const mkKind = mk ? (mk.kind ?? (await one(q, `SELECT kind FROM marketing_companies WHERE id = $1`, [mk.id]))?.kind) : null;

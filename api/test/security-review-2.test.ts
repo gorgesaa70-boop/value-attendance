@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { harness, cast, PW, type Harness, confirmPayout } from './helpers.ts';
+import { harness, cast, PW, type Harness, confirmPayout, legacyRows } from './helpers.ts';
 
 /**
  * Independent review (2026-11-18): each finding reproduced exactly as the reviewer ran it — now refused.
@@ -25,7 +25,7 @@ test('#1 media links: the leaked database key alone signs nothing; a link can no
   const ci = await h.call(c.t.e3, 'POST', '/attendance/check-in', { lat: OFFICE.lat, lng: OFFICE.lng, accuracyM: 10 });
   assert.equal(ci.status, 201, JSON.stringify(ci.body));
   const att = { id: ci.body.attendance.id as string };
-  await h.db.query(`INSERT INTO attendance_selfies (attendance_id, employee_id, image, mime) VALUES ($1,$2,'\\xffd8ffd9','image/jpeg')`, [att.id, c.ids.e3]);
+  await legacyRows(h, (q) => q.query(`INSERT INTO attendance_selfies (attendance_id, employee_id, image, mime) VALUES ($1,$2,'\\xffd8ffd9','image/jpeg')`, [att.id, c.ids.e3]));
   const leaked = (await h.db.query(`SELECT media_secret FROM company_settings`)).rows[0].media_secret as string;
   const now = Math.floor(h.now.value.getTime() / 1000);
   const forge = (key: Buffer | string, exp: number) =>
