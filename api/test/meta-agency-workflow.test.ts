@@ -472,24 +472,33 @@ test('14. a failed or partial pass never advances the lead checkpoint, so no lea
 test('an ad with more than 1000 leads in its window: every page is read, every lead arrives, the checkpoint moves', async () => {
   const n0 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);
   const made: string[] = [];
-  for (let i = 0; i < 1050; i++) made.push(metaLead('43001', `0115${String(i).padStart(7, '0')}`, `عميل كثير ${i}`));
+  // META_BENCH_LEADS (optional, the Neon measurement): how many leads; the default 1050 is the review's case
+  const N = Number(process.env.META_BENCH_LEADS || 1050), t0 = performance.now(), perPass: number[] = [];
+  for (let i = 0; i < N; i++) made.push(metaLead('43001', `0115${String(i).padStart(7, '0')}`, `عميل كثير ${i}`));
   try {
   at('2026-12-15T11:20:00Z');
   let s = await sync(A.buyer.t);
-  let added = s.leadsAdded, passes = 1;
+  let added = s.leadsAdded, passes = 1; perPass.push(s.leadsAdded);
   // a manual pass has a time budget: on a slow runner (or with the split's relay after each commit, ≈2× per lead) it
   // may stop before the 1050th lead. It then never moves the checkpoint, and the next pass continues — every pass makes
   // progress, nothing is lost, nothing is taken twice (counted below). A fast runner: one pass, as before.
-  while (!s.complete && passes < 30) {
+  while (!s.complete && passes < Number(process.env.META_BENCH_MAX_PASSES || 30)) {
     assert.equal(s.leadCheckpointsAdvanced, 0, 'an incomplete pass never moves the checkpoint');
     assert.ok(s.leadsAdded > 0, 'every pass makes progress');
-    s = await sync(A.buyer.t); added += s.leadsAdded; passes++;
+    s = await sync(A.buyer.t); added += s.leadsAdded; passes++; perPass.push(s.leadsAdded);
   }
+  const ms = performance.now() - t0;
+  // one round trip to each database the sync uses (the runner's distance to it), to read msPerLead against
+  const rtt = async (q: { query: (t: string) => Promise<unknown> }) => {
+    const t = performance.now(); for (let i = 0; i < 20; i++) await q.query('SELECT 1'); return +((performance.now() - t) / 20).toFixed(1);
+  };
+  console.error('[meta-bench] ' + JSON.stringify({ split: process.env.TEST_SPLIT === '1', leads: N, passes, perPass,
+    rttMs: h.split ? { core: await rtt(h.split.core), crm: await rtt(h.split.crm) } : { single: await rtt(h.db) },
+    seconds: +(ms / 1000).toFixed(1), msPerLead: +(ms / N).toFixed(1), leadsPerSecond: +(N * 1000 / ms).toFixed(1) }));
   assert.equal(s.complete, true, JSON.stringify(s));
-  if (passes > 1) console.error(`[meta] 1050 leads in ${passes} manual passes${process.env.TEST_SPLIT === '1' ? ' (split)' : ''}`);
-  assert.equal(added, 1050, 'leads past the 10th page arrive too');
+  assert.equal(added, N, 'leads past the 10th page arrive too');
   const n1 = Number((await h.db.query(`SELECT count(*) FROM leads WHERE meta_campaign_id = '41001'`)).rows[0].count);
-  assert.equal(n1 - n0, 1050);
+  assert.equal(n1 - n0, N);
   assert.ok(await leadRow(made.at(-1)!), 'the last page\'s lead is in the CRM');
   const cp = (await h.db.query(`SELECT leads_synced_at FROM meta_ad_campaigns WHERE id = $1`, [A.camp])).rows[0].leads_synced_at.toISOString();
   assert.equal(cp, '2026-12-15T11:20:00.000Z');

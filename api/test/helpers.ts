@@ -55,9 +55,69 @@ async function applyR2Only(db: Db) {
   for (const f of R2_ONLY_MIGRATIONS) await db.query(readFileSync(join(PROPOSED_DIR, f), 'utf8'));
 }
 
-async function admin<T>(fn: (c: InstanceType<typeof pg.Pool>) => Promise<T>): Promise<T> {
-  const p = new pg.Pool({ connectionString: ADMIN_URL, max: 1 });
+async function admin<T>(fn: (c: InstanceType<typeof pg.Pool>) => Promise<T>, url = ADMIN_URL): Promise<T> {
+  const p = new pg.Pool({ connectionString: url, max: 1 });
   try { return await fn(p); } finally { await p.end(); }
+}
+
+/**
+ * CREATE DATABASE (… TEMPLATE t): on Neon the compute's own agent may hold a short session on a database just created,
+ * so a clone of it is refused for a moment (55006) — retried; anywhere else the first try succeeds.
+ */
+async function createDatabase(name: string, template?: string, url = ADMIN_URL) {
+  for (let i = 0; ; i++) {
+    try { await admin((p) => p.query(`CREATE DATABASE ${name}${template ? ` TEMPLATE ${template}` : ''}`), url); return; }
+    catch (e: any) { if (e?.code !== '55006' || i >= 20) throw e; await new Promise((r) => setTimeout(r, 500)); }
+  }
+}
+
+/**
+ * TEST_SPLIT_PG_URL_CRM / _FINANCE / _REALESTATE (optional, TEST_SPLIT=1 only): that domain's database on its own server —
+ * the Neon run puts the four on the four Neon test projects, as the split runs (core stays on TEST_PG_URL). Without them
+ * all four are on TEST_PG_URL, as before.
+ */
+const SPLIT_ADMIN = Object.fromEntries(DOMAINS.map((d) => [d, d === 'core' ? ADMIN_URL
+  : (process.env[`TEST_SPLIT_PG_URL_${d.toUpperCase()}`] || ADMIN_URL)])) as Record<Domain, string>;
+const REMOTE_SPLIT = DOMAINS.some((d) => SPLIT_ADMIN[d] !== ADMIN_URL);
+/**
+ * The template with no rows, on one server (REMOTE_SPLIT): built once per server (an advisory lock across test files).
+ * No superuser there (Neon refuses session_replication_role), so the user triggers are switched off for the TRUNCATE
+ * by the owner instead — the clones then need no emptying.
+ */
+const emptyReady = new Map<string, Promise<string>>();
+function emptyTemplate(url: string, shape: Shape): Promise<string> {
+  const name = TEMPLATES[shape] + '_e', key = url + '|' + name;
+  if (!emptyReady.has(key)) emptyReady.set(key, (async () => {
+    const p = new pg.Pool({ connectionString: url, max: 1 });
+    const c = await p.connect();
+    try {
+      await c.query(`SELECT pg_advisory_lock(424243)`);
+      if (!(await c.query(`SELECT 1 FROM pg_database WHERE datname = $1`, [name])).rowCount) {
+        await createDatabase(name, undefined, url);
+        const u = new URL(url); u.pathname = '/' + name;
+        const db = createDb(u.toString());
+        try {
+          if (shape === 'current') { await migrate(db, MIGRATIONS_DIR); await applyR2Only(db); }
+          else await migrate(db, MIGRATIONS_DIR, { skip: (f) => PRE_RELEASE.includes(f) });
+          for (const f of EXTRA_MIGRATIONS) await db.query(readFileSync(join(PROPOSED_DIR, f), 'utf8'));
+          await db.tx(async (q) => {
+            const ts = (await q.query(`SELECT quote_ident(tablename) AS t FROM pg_tables WHERE schemaname = 'public'
+              AND tablename NOT IN ('schema_migrations', 'schema_migration_rollbacks')`)).rows.map((r: any) => r.t);
+            for (const t of ts) await q.query(`ALTER TABLE ${t} DISABLE TRIGGER USER`);
+            if (ts.length) await q.query(`TRUNCATE ${ts.join(', ')} CASCADE`);
+            for (const t of ts) await q.query(`ALTER TABLE ${t} ENABLE TRIGGER USER`);
+          });
+        } catch (e) {
+          await db.end().catch(() => {});
+          await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+          throw e;
+        } finally { await db.end().catch(() => {}); }
+      }
+      await c.query(`SELECT pg_advisory_unlock(424243)`);
+    } finally { c.release(); await p.end(); }
+    return name;
+  })());
+  return emptyReady.get(key)!;
 }
 
 const templateReady: Partial<Record<Shape, Promise<void>>> = {};
@@ -174,15 +234,15 @@ export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrati
   } else {
     const shape: Shape = opts.preRelease ? 'pre' : 'current';
     await ensureTemplate(shape);
-    await admin((p) => p.query(`CREATE DATABASE ${dbName} TEMPLATE ${TEMPLATES[shape]}`));
+    await createDatabase(dbName, TEMPLATES[shape]);
     db = createDb(u.toString());
   }
   // TEST_SPLIT=1: the same suite on the 4-database split — four clones of the template emptied, «prepare» (the real
   // layouts), «copy» from this database, then the API and h.db go through the split router (SPLIT_ENABLED as in staging)
-  let split: { dbs: Dbs; names: string[] } | null = null;
+  let split: { dbs: Dbs; names: [string, string][] } | null = null;
   if (opts.split || process.env.TEST_SPLIT === '1') {
     if (opts.migrationsExcept) throw new Error('TEST_SPLIT=1 needs the template (no migrationsExcept)');
-    split = await splitOf(db, dbName, TEMPLATES[opts.preRelease ? 'pre' : 'current']);
+    split = await splitOf(db, dbName, opts.preRelease ? 'pre' : 'current');
     db = createRouterDb(split.dbs, true, { leastPrivilege: false });
   }
   const now = { value: new Date(startIso) };
@@ -220,7 +280,7 @@ export async function harness(startIso = '2026-03-10T08:00:00Z', opts: { migrati
       await new Promise<void>((res) => server.close(() => res()));
       await db.end();   // split: the router's end() closes the four pools
       await appDb?.end();
-      if (split) { for (const n of split.names) await admin((p) => p.query(`DROP DATABASE IF EXISTS ${n} WITH (FORCE)`)); }
+      if (split) { for (const [n, url] of split.names) await admin((p) => p.query(`DROP DATABASE IF EXISTS ${n} WITH (FORCE)`), url); }
       await admin((p) => p.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`));
     },
   };
@@ -235,13 +295,14 @@ export function inDomain(h: { db: Db }, d: Domain, sql: string, v?: unknown[]) {
 }
 
 /** four empty clones of the template, prepared and filled from `source` exactly as the Neon drill does (prepare → copy) */
-async function splitOf(source: Db, dbName: string, template: string): Promise<{ dbs: Dbs; names: string[] }> {
+async function splitOf(source: Db, dbName: string, shape: Shape): Promise<{ dbs: Dbs; names: [string, string][] }> {
   // the runtime role is not created here (split-guards.test.ts owns it, with a login, in parallel): «prepare» skips its grants
-  const urls = {} as Record<Domain, string>; const targets = {} as Record<Domain, Db>; const names: string[] = [];
+  const urls = {} as Record<Domain, string>; const targets = {} as Record<Domain, Db>; const names: [string, string][] = [];
   for (const d of DOMAINS) {
-    const n = `${dbName}_${d}`; names.push(n);
-    await admin((p) => p.query(`CREATE DATABASE ${n} TEMPLATE ${template}`));
-    const u = new URL(ADMIN_URL); u.pathname = '/' + n; urls[d] = u.toString(); targets[d] = createDb(urls[d], 2);
+    const n = `${dbName}_${d}`, server = SPLIT_ADMIN[d]; names.push([n, server]);
+    await createDatabase(n, REMOTE_SPLIT ? await emptyTemplate(server, shape) : TEMPLATES[shape], server);
+    const u = new URL(server); u.pathname = '/' + n; urls[d] = u.toString(); targets[d] = createDb(urls[d], 2);
+    if (REMOTE_SPLIT) continue;   // cloned from the empty template
     // a fresh clone: the template's rows go (the copy brings the source's); its own triggers stay out of the way
     await targets[d].tx(async (q) => {
       await q.query(`SET LOCAL session_replication_role = replica`);
