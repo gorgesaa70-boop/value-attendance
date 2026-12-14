@@ -25,6 +25,10 @@ after(async () => { await h.close(); });
 const hook = (body: unknown) => h.call(null, 'POST', '/public/hooks/valueaqar', body, { 'x-value-key': key });
 
 test('reading Value Aqar\'s data: kind, finishing, draft, photo addresses', () => {
+  // 2026-12-14: «skeleton» is red brick (no finishing); a plot of land has none
+  assert.equal(vaFinishingOf({ finishing: 'skeleton' }), 'none');
+  assert.equal(vaFinishingOf({ type: 'أرض' }), 'none');
+  assert.equal(vaFinishingOf({ type: 'شقة' }), '', 'an apartment without a finishing still asks a person');
   assert.equal(vaKindOf({ listing_type: 'rent' }), 'rental');
   assert.equal(vaKindOf({ purpose: 'للإيجار' }), 'rental');
   assert.equal(vaKindOf({ offer_type: 'resale' }), 'resale');
