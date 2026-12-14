@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
-import { one, type Q } from '../db.ts';
+import { hasColumn, hasTable, one, type Q } from '../db.ts';
 import { AppError, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, obj, oneOf, str } from '../http/validate.ts';
 import { actorById, audit, authenticate, has } from '../auth/context.ts';
@@ -65,17 +65,15 @@ const PROJECT_NAME = ['project_name', 'project_title', 'compound_name', 'project
 // ------------------------------------------------------------------ Value Aqar properties → «إعادة بيع» / «إيجار» (112)
 /** 112 installed: brokerage_listings.external_ref and partner_agent_links */
 export async function vaImportInstalled(q: Q) {
-  return !!(await one(q, `SELECT to_regclass('public.partner_agent_links') IS NOT NULL
-      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'brokerage_listings' AND column_name = 'external_ref') AS ok`))?.ok;
+  return await hasTable(q, 'partner_agent_links') && await hasColumn(q, 'brokerage_listings', 'external_ref');
 }
 /** 116 installed: partner_changes + ex_inventory.external_state (Value Aqar both ways) */
 export async function vaTwoWayInstalled(q: Q) {
-  return !!(await one(q, `SELECT to_regclass('public.partner_changes') IS NOT NULL
-      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ex_inventory' AND column_name = 'external_state') AS ok`))?.ok;
+  return await hasTable(q, 'partner_changes') && await hasColumn(q, 'ex_inventory', 'external_state');
 }
 /** 116: the listing part installed (brokerage_listings.external_state) */
 async function vaListingStateInstalled(q: Q) {
-  return !!(await one(q, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'brokerage_listings' AND column_name = 'external_state') AS ok`))?.ok;
+  return hasColumn(q, 'brokerage_listings', 'external_state');
 }
 /** reserved / sold ON VALUE AQAR (null: free there) — from the status it sends */
 export function vaStateOf(d: Record<string, any>): 'reserved' | 'sold' | null {
@@ -858,6 +856,19 @@ export const integrationsModule: Module = (r, { db, clock }) => {
   });
 
   // ------------------------------------------------------------------ «المشاريع الواردة»: adopt / ignore
+  /**
+   * A unit number not used by ANOTHER unit of the project (ex_inventory_unit is unique per project). Value Aqar may send
+   * the same number on two floors (2026-12-14, PALM SQUARE: «ROOM 32» on the 2nd and the 3rd — 32 such pairs made the
+   * adoption fail with «Duplicate record»): the second one gets its floor, then its Value Aqar code, then its id.
+   */
+  async function freeUnitNo(q: Q, projectId: string, base: string, d: any, externalId: string, selfId: string | null): Promise<string> {
+    const taken = async (no: string) => !!(await one(q, `SELECT 1 FROM ex_inventory WHERE project_id = $1 AND lower(trim(unit_no)) = lower(trim($2))
+        AND id IS DISTINCT FROM $3::uuid`, [projectId, no, selfId]));
+    const extra = [pick(d, ['floor', 'floor_no', 'level']), pick(d, ['code', 'listing_no']), String(externalId).slice(0, 8)].filter(Boolean);
+    for (const no of [base, ...extra.map((x) => `${base} - ${x}`.slice(0, 60))]) if (!(await taken(no))) return no;
+    return `${base} - ${externalId}`.slice(0, 60);
+  }
+
   /** units of an adopted project → its inventory (new ones added, changed ones updated, deleted ones switched off) */
   async function syncUnits(q: Q, pp: any) {
     if (!pp.project_id) return 0;
@@ -884,6 +895,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
       }
       if (old && twoWay) await q.query(`UPDATE ex_inventory SET external_state = $2 WHERE id = $1`, [old.id, vaStateOf(d)]);
       if (old) {
+        vals[0] = await freeUnitNo(q, pp.project_id, unitNo, d, u.external_id, old.id);
         await q.query(`UPDATE ex_inventory SET unit_no = $2, unit_type = $3, floor = $4, net_area_m2 = $5, area_m2 = $6, meter_price = $7, unit_price = $8,
                          activity = $9, active = $10 WHERE id = $1`, [old.id, ...vals]);
       } else if (!u.deleted) {
@@ -891,6 +903,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         const same = await one(q, `SELECT id FROM ex_inventory WHERE project_id = $1 AND lower(trim(unit_no)) = lower(trim($2)) AND external_ref IS NULL`, [pp.project_id, unitNo]);
         if (same) await q.query(`UPDATE ex_inventory SET external_ref = $2 WHERE id = $1`, [same.id, ref]);
         else {
+          vals[0] = await freeUnitNo(q, pp.project_id, unitNo, d, u.external_id, null);
           const x = await one(q, `INSERT INTO ex_inventory (project_id, unit_no, unit_type, floor, net_area_m2, area_m2, meter_price, unit_price, activity, active, notes, external_ref)
               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'من فاليو عقار',$11) RETURNING id`, [pp.project_id, ...vals, ref]);
           if (twoWay) await q.query(`UPDATE ex_inventory SET external_state = $2 WHERE id = $1`, [x.id, vaStateOf(d)]);

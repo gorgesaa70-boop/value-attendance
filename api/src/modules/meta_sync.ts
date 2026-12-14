@@ -1,5 +1,5 @@
 import type { Db, Q } from '../db.ts';
-import { one } from '../db.ts';
+import { hasColumn, one } from '../db.ts';
 import { audit } from '../auth/context.ts';
 import { phoneNorm, readLead } from './leads.ts';
 import { deliverLead, type RouteMode } from './lead_routing.ts';
@@ -46,7 +46,7 @@ let adAccountColumn: boolean | null = null;
 /** whether leads.meta_ad_account_id exists (migration 124); remembered once it does */
 async function leadsHaveAdAccount(q: Q): Promise<boolean> {
   if (adAccountColumn) return true;
-  adAccountColumn = !!(await one(q, `SELECT 1 FROM information_schema.columns WHERE table_name = 'leads' AND column_name = 'meta_ad_account_id'`));
+  adAccountColumn = await hasColumn(q, 'leads', 'meta_ad_account_id');
   return adAccountColumn;
 }
 
