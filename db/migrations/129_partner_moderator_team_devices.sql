@@ -24,9 +24,12 @@ ALTER TABLE marketing_company_users
 
 -- the permission rows: only in the database that owns these tables (one database, or core under the split — the other
 -- three hold read-only copies that the relay fills)
-DO $$ BEGIN
-  IF to_regclass('public.split_placements') IS NULL
-     OR EXISTS (SELECT 1 FROM split_placements WHERE table_name = 'permissions' AND placement = 'own') THEN
+DO $$ DECLARE owned boolean := true; BEGIN
+  -- split_placements exists only under the split (read through EXECUTE: a plain reference fails where it does not exist)
+  IF to_regclass('public.split_placements') IS NOT NULL THEN
+    EXECUTE $q$SELECT EXISTS (SELECT 1 FROM split_placements WHERE table_name = 'permissions' AND placement = 'own')$q$ INTO owned;
+  END IF;
+  IF owned THEN
     INSERT INTO permissions (key, description) VALUES
       ('marketing.companies', 'Marketing companies: see and manage them, their team accounts and devices')
       ON CONFLICT (key) DO NOTHING;
