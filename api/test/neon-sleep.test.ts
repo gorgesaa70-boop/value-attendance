@@ -67,6 +67,16 @@ test('a follow-up rings at its minute: crm sleeps until then; a lead changed mea
   assert.equal(await told(), 2);
 });
 
+test('a marketing company\'s own bookkeeping in crm does not wake the leads\' pass; a change to a lead does', async () => {
+  await sweep(h.db, at('2026-12-15T10:00:00Z'));
+  assert.notEqual(await due('crm'), '-infinity');
+  await h.db.query(`UPDATE partner_sessions SET last_seen_at = now() WHERE false`);
+  await h.db.query(`UPDATE integrations SET last_error = NULL WHERE false`);
+  assert.notEqual(await due('crm'), '-infinity');
+  await h.db.query(`UPDATE leads SET updated_at = updated_at WHERE false`);
+  assert.equal(await due('crm'), '-infinity');
+});
+
 test('an event a relay left behind is delivered at the next beat; with none left no database is woken to look', async () => {
   const now = at('2026-12-15T09:00:00Z'); const got: string[] = [];
   const deliver = async (_: unknown, n: { title: string }) => { got.push(n.title); };

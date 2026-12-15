@@ -51,6 +51,8 @@ export function tableRefs(sql: string): { kw: string; table: string }[] {
   }
   return out;
 }
+/** a write to what the crm jobs' deadlines are made of (leads.ts nextLeadsDue) */
+const DEADLINES = /\b(?:into|update|from)\s+(?:only\s+)?(?:"?public"?\.)?"?(leads|lead_stages|tasks)\b/i;
 const WRITE = /^\s*(?:with\b[\s\S]*?\)\s*)?(insert|update|delete|truncate|merge)\b/i;
 
 /** a statement that takes a lock held until the end of the transaction */
@@ -118,10 +120,11 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
   if (!split) return dbs.core;
   const afterCommit = opts.afterCommit ?? relayAfterCommit(dbs);
   const ready = opts.checkIdentity === false ? async () => {} : checkOnUse(dbs, { leastPrivilege: opts.leastPrivilege });
-  /** after a commit that changed something: the crm jobs look again at the next beat; Value Aqar hears of a new change */
-  const changed = async (d: Domain) => {
+  /** after a commit that changed something: the crm jobs look again at the next beat (only a change to what they read:
+   *  the leads, their stages, the tasks — a marketing company's own bookkeeping is not one); Value Aqar hears of a new change */
+  const changed = async (d: Domain, deadlines: boolean) => {
     try {
-      if (d === 'crm' && currentJob() !== 'crm' && await jobsInstalled(dbs.core)) await markDue(dbs.core, 'crm');
+      if (d === 'crm' && deadlines && currentJob() !== 'crm' && await jobsInstalled(dbs.core)) await markDue(dbs.core, 'crm');
       if (d === 'realestate') await valueAqarChanged(dbs.realestate);
     } catch (e) { console.error({ changed: d, error: (e as Error).message }); }   // the safety look finds it
   };
@@ -145,12 +148,12 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
       const d = pick(t); await ready(d);
       const out = await dbs.of(d).query(t, v);
       if (emits(t, route(t))) await afterCommit(d);
-      if (WRITE.test(t)) await changed(d);
+      if (WRITE.test(t)) await changed(d, DEADLINES.test(t));
       return out;
     },
     async tx(fn) {
       // the transaction starts on core and moves to the first domain it needs, as long as it has only READ so far
-      let domain: Domain | null = null; let wrote = false; let locked = false; let emitted = false;
+      let domain: Domain | null = null; let wrote = false; let deadlines = false; let locked = false; let emitted = false;
       let open: { d: Domain; q: Q; done: (ok: boolean) => Promise<void> } | null = null;
       const begin = async (d: Domain) => {
         await ready(d);
@@ -176,7 +179,7 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
           const r = route(t);
           if (r.domains.length > 1) throw new CrossDatabaseError(r.domains, t);
           await place(r.domains[0], t);
-          if (WRITE.test(t)) wrote = true;
+          if (WRITE.test(t)) { wrote = true; if (DEADLINES.test(t)) deadlines = true; }
           if (LOCKS.test(t) || (!r.domains.length && PER_DB_REF.test(t))) locked = true;
           if (emits(t, r)) emitted = true;
           return open!.q.query(t, v);
@@ -187,7 +190,7 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
         const out = await fn(q);
         if (open) { const o = open as { d: Domain; done: (ok: boolean) => Promise<void> }; await o.done(true); committed = o.d; }
         if (emitted && committed) await afterCommit(committed);
-        if (wrote && committed) await changed(committed);
+        if (wrote && committed) await changed(committed, deadlines);
         return out;
       } catch (e) {
         if (open && !committed) await (open as { done: (ok: boolean) => Promise<void> }).done(false).catch(() => {});
