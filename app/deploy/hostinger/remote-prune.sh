@@ -21,8 +21,8 @@ WIN="$APP/windows"
 test -d "$ROOT" || { echo "site folder missing: $ROOT"; exit 1; }
 
 # fingerprint of everything this clean-up must NOT change: all of public_html except the android/ and windows/ folders
-# (WordPress's page caches rewrite themselves at any moment: not counted — as remote-deploy-windows.sh)
-others() { (cd "$ROOT" && find . \( -path ./valunivo/android -o -path ./value-attendance/android -o -path ./valunivo/windows -o -path ./wp-content/cache -o -path ./wp-content/litespeed \) -prune -o -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1); }
+# (WordPress's page caches, llms.txt and WooCommerce's logs rewrite themselves at any moment: not counted — as remote-deploy-windows.sh)
+others() { (cd "$ROOT" && find . \( -path ./valunivo/android -o -path ./value-attendance/android -o -path ./valunivo/windows -o -path ./wp-content/cache -o -path ./wp-content/litespeed -o -path ./wp-content/uploads/hostinger/llms.txt -o -path './wp-content/uploads/wc-logs/*.log' \) -prune -o -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1); }
 space() { du -sm "$APP/android" "$ROOT/value-attendance/android" "$WIN" "$HOME/va-backups" 2>/dev/null || true; }
 BEFORE=$(others)
 echo "--- space before (MB)"; space
