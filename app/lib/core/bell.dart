@@ -2,8 +2,8 @@ import 'package:http/http.dart' as http;
 
 /// The notification bell (2026-12-15): in the quiet hours an open app asks the bell (a tiny Cloudflare address that
 /// never touches the database) instead of asking the server for its notifications every 20 seconds, so the free database
-/// sleeps until something really comes (api/src/lib/bell.ts). The server hands the bell out with the notifications, until
-/// the end of the hour; with no bell, or a bell that does not answer, the app asks the server exactly as before.
+/// sleeps until something really comes (api/src/lib/bell.ts). The server hands the bell out with the notifications, for
+/// three hours at most; with no bell, or a bell that does not answer, the app asks the server exactly as before.
 class Bell {
   Bell({Future<String?> Function(String url)? read}) : _read = read ?? _http;
   final Future<String?> Function(String url) _read;
@@ -33,7 +33,7 @@ class Bell {
     if (url is! String || s is! num) return forget();
     if (url != _url) _last = null;
     _url = url;
-    _until = (now ?? DateTime.now()).add(Duration(seconds: s.toInt().clamp(0, 3600)));
+    _until = (now ?? DateTime.now()).add(Duration(seconds: s.toInt().clamp(0, 3 * 3600)));
   }
 
   /// whether this tick asks the server

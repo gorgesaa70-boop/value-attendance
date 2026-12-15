@@ -16,7 +16,9 @@ import { boardInside, isWeakFix, neverPingedDue, silentCause, SILENT_CAUSE_AR, W
 import { generalManagerOf, holdersOf, notify, suppressedFor } from './notify.ts';
 import { WORK_TRACKING_SQL } from './employees.ts';
 import { pushTo, type PushResult } from '../lib/fcm.ts';
-import { leadsSweep } from './leads.ts';
+import { leadsSweep, nextLeadsDue } from './leads.ts';
+import { jobsInstalled, runDue } from '../split/jobs.ts';
+import { quiet } from '../lib/bell.ts';
 import { leadsAutoReassign } from './leads2.ts';
 import { activeOuting, markReturned } from './outings.ts';
 import { shiftEligibility } from '../lib/attendance-policy.ts';
@@ -135,18 +137,23 @@ const SWEEP_EVERY_MS = 60 * 1000;
  * (POST /backup/sweep) and also triggered by normal traffic — tracking pings during shifts and managers opening boards.
  */
 export async function sweep(q: Q, now: Date) {
-  const claimed = await one(q, `
-    UPDATE company_settings SET last_sweep_at = $1
-     WHERE last_sweep_at IS NULL OR last_sweep_at < $1::timestamptz - make_interval(secs => $2)
-     RETURNING checkin_reminder_minutes, tracking_enabled, tracking_stale_minutes, tracking_interval_minutes`, [now, SWEEP_EVERY_MS / 1000]);
-  if (!claimed) return;
+  // its clock is core's own (131): company_settings is copied to the other databases, so a timestamp there woke all four
+  if (await jobsInstalled(q)) {
+    if (!await one(q, `INSERT INTO job_runs (name, ran_at) VALUES ('sweep', $1) ON CONFLICT (name) DO UPDATE SET ran_at = $1
+        WHERE job_runs.ran_at IS NULL OR job_runs.ran_at < $1::timestamptz - make_interval(secs => $2) RETURNING 1 AS ok`, [now, SWEEP_EVERY_MS / 1000])) return;
+  } else if (!await one(q, `UPDATE company_settings SET last_sweep_at = $1
+      WHERE last_sweep_at IS NULL OR last_sweep_at < $1::timestamptz - make_interval(secs => $2) RETURNING 1 AS ok`, [now, SWEEP_EVERY_MS / 1000])) return;
+  const claimed = (await one(q, `SELECT checkin_reminder_minutes, tracking_enabled, tracking_stale_minutes, tracking_interval_minutes FROM company_settings`))!;
   // abandoned staged uploads (employee never created) are discarded after a day
   await q.query(`DELETE FROM employee_documents WHERE employee_id IS NULL AND created_at < $1::timestamptz - interval '1 day'`, [now]);
   // the leads' follow-ups, leads nobody acted on, tasks — every day (holidays too)
-  await leadsSweep(q, now);
-  await leadsAutoReassign(q, now);
-  // a new lead that found no salesman online → the first chosen one who comes online
-  await assignWaiting(q, now);
+  // (the crm database is woken only when one of them is due, or something changed there — split/jobs.ts)
+  await runDue(q, 'crm', now, quiet(now) ? 180 : 60, async () => {
+    await leadsSweep(q, now);
+    await leadsAutoReassign(q, now);
+    // a new lead that found no salesman online → the first chosen one who comes online
+    await assignWaiting(q, now);
+  }, () => nextLeadsDue(q, now));
   // unauthorized-exit incidents still open when the scheduled shift ended are closed at the shift end
   await closeEndedShifts(q, now);
   // المحفظة الداخلية: due-date reminders (holidays too) — never allowed to stop the attendance reminders below

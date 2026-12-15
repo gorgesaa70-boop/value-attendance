@@ -6,6 +6,7 @@ import { local } from '../lib/time.ts';
 import { mailEnabled, sendMail } from '../lib/mail.ts';
 import { hasBackupToken } from '../lib/backup-token.ts';
 import { STAGE_AR, type Stage } from './leads.ts';
+import { foreign } from '../split/outbox.ts';
 
 /**
  * «تقرير الليدز اليومي» — every day at 23:59 Cairo an email to the general manager(s) and the administrative officer:
@@ -165,7 +166,9 @@ export async function runDailyLeadsReport(db: Db, now: Date, opts: { send?: type
       return { sent: false, reason: 'already_sent' as const, date };
     }
     const to = await recipients(q);
-    const data = await dailyLeadsData(q, date);
+    // the once-a-day lock and its record are core's, the leads are crm's: read beside this transaction (2026-12-15: under
+    // the split the report had failed every night since the switch)
+    const data = await dailyLeadsData(foreign(q, 'crm'), date);
     const results: { id: string; ok: boolean }[] = [];
     for (const r of to) {
       const m = dailyLeadsMail(data, r.full_name);

@@ -1585,11 +1585,14 @@ class _PendingSalesMoneyCardState extends State<PendingSalesMoneyCard> {
     super.initState();
     if (!_can) return;
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 45), (_) { if (!AlertCenter.bell.asleep()) _load(); });
+    // a payment to confirm comes with a notification: that brings it here; the timer only catches what another person did
+    AlertCenter.news.addListener(_load);
+    _timer = Timer.periodic(const Duration(minutes: 30), (_) { if (!AlertCenter.bell.asleep()) _load(); });
   }
 
   @override
   void dispose() {
+    AlertCenter.news.removeListener(_load);
     _timer?.cancel();
     super.dispose();
   }

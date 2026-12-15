@@ -1,3 +1,4 @@
+import { valueAqarAnswered, valueAqarBell, valueAqarStillNothing } from '../lib/bell.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
 import { hasColumn, hasTable, one, type Q } from '../db.ts';
@@ -1053,13 +1054,16 @@ export const integrationsModule: Module = (r, { db, clock }) => {
    */
   r.get('/public/hooks/valueaqar/changes', async (req) => {
     const key = String(req.headers['x-value-key'] ?? '').trim() || String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim();
+    const after = Math.max(0, Math.floor(Number(req.query.get('after') ?? 0)) || 0);
+    const bell = await valueAqarBell();   // read before the database, so a change made meanwhile rings after it
+    if (key && valueAqarStillNothing(sha(key), after, bell, clock())) return ok({ changes: [], more: false });
     const it = await row('valueaqar');
     if (!it?.key_hash || !key || sha(key) !== it.key_hash) throw new AppError('unauthenticated', 'Wrong key');
     if (!it.active || !(await vaTwoWayInstalled(db))) return ok({ changes: [], more: false });
-    const after = Math.max(0, Math.floor(Number(req.query.get('after') ?? 0)) || 0);
     const limit = Math.min(500, Math.max(1, Math.floor(Number(req.query.get('limit') ?? 200)) || 200));
     const rows = (await db.query(`SELECT id, ref, kind, state, data, at FROM partner_changes WHERE source = 'valueaqar' AND id > $1 ORDER BY id LIMIT $2`,
       [after, limit + 1])).rows;
+    valueAqarAnswered(it.key_hash, after, bell, !rows.length, clock());
     return ok({ changes: rows.slice(0, limit).map((x) => ({ id: Number(x.id), ref: x.ref, kind: x.kind, state: x.state, data: x.data ?? {}, at: iso(x.at) })),
       more: rows.length > limit });
   });

@@ -7,7 +7,8 @@ import { adminOfficerSql, audit, authenticate, has, teamMemberIds, type Actor } 
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
 import { defineCommand } from '../split/commands.ts';
-import { foreign, pinTo } from '../split/outbox.ts';
+import { foreign, pinTo, splitMark } from '../split/outbox.ts';
+import { jobsInstalled, markDue } from '../split/jobs.ts';
 import { refreshClientInDrafts } from './project-forms.ts';
 import { guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 
@@ -1177,6 +1178,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       : b.autoReassignMinutes === null || b.autoReassignMinutes === 0 ? null : num(b, 'autoReassignMinutes', { min: 10, max: 10080, int: true })!;
     if (auto != null && auto <= m) throw invalid('السحب لازم يكون بعد معاد التنبيه', { field: 'autoReassignMinutes' });
     await db.query(`UPDATE company_settings SET lead_pending_minutes = $1, lead_auto_reassign_minutes = $2`, [m, auto]);
+    if (splitMark(db) && await jobsInstalled(db)) await markDue(db, 'crm');   // the leads' deadlines moved
     await audit(db, a.id, 'lead.settings', 'company', null, undefined, { pendingMinutes: m, autoReassignMinutes: auto });
     return ok({ pendingMinutes: m, autoReassignMinutes: auto });
   });
@@ -1471,6 +1473,27 @@ export async function leadsSweep(q: Q, now: Date) {
     await q.query(`UPDATE tasks SET reminded_at = $2 WHERE id = $1`, [k.id, now]);
     await notify(q, { to: k.assigned_to, type: 'task_due', title: `معاد المهمة: ${k.title} ⏰`, entity: 'task', entityId: k.id, dedupeKey: `task:${k.id}:due` });
   }
+}
+
+/**
+ * When leadsSweep / leadsAutoReassign / assignWaiting next have something to do, from what is in crm now (null: nothing is
+ * waiting). A change in crm marks the pass due again by itself (split/jobs.ts).
+ */
+export async function nextLeadsDue(q: Q, now: Date): Promise<Date | null> {
+  const r = await one(q, `
+    SELECT LEAST(
+      (SELECT min(l.next_at - make_interval(mins => COALESCE(st.alert_minutes, 0))) FROM leads l LEFT JOIN lead_stages st ON st.key = l.stage
+        WHERE ${OPEN_SQL} AND l.assigned_to IS NOT NULL AND l.next_at IS NOT NULL
+          AND (l.reminded_at IS NULL OR l.reminded_at < l.next_at - make_interval(mins => COALESCE(st.alert_minutes, 0)))),
+      (SELECT min(l.assigned_at + make_interval(mins => cs.lead_pending_minutes)) FROM leads l CROSS JOIN company_settings cs
+        WHERE ${OPEN_SQL} AND l.assigned_to IS NOT NULL AND l.pending_alerted_at IS NULL AND (l.last_action_at IS NULL OR l.last_action_at < l.assigned_at)),
+      (SELECT min(l.assigned_at + make_interval(mins => cs.lead_auto_reassign_minutes)) FROM leads l CROSS JOIN company_settings cs
+        WHERE ${OPEN_SQL} AND cs.lead_auto_reassign_minutes IS NOT NULL AND cardinality(l.assign_pool) > 1
+          AND (l.last_action_at IS NULL OR l.last_action_at < l.assigned_at)),
+      (SELECT min(due_at) FROM tasks WHERE status IN ('open','doing') AND due_at IS NOT NULL AND reminded_at IS NULL),
+      (SELECT $1::timestamptz FROM leads l WHERE l.assigned_to IS NULL AND l.wait_since IS NOT NULL AND cardinality(l.wait_pool) > 0 AND ${OPEN_SQL} LIMIT 1)
+    ) AS at`, [now]);
+  return r?.at ? new Date(r.at) : null;
 }
 
 /**

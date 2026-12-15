@@ -67,7 +67,7 @@ test('the heartbeat pulls the linked campaign\'s leads; the next minutes do not 
   assert.equal((await beat()).status, 200);
   assert.equal(String((await h.db.query(`SELECT meta_sync_at FROM integrations WHERE source = 'meta'`)).rows[0].meta_sync_at), String(syncedAt),
     'inside 5 minutes the lead pass is not claimed again');
-  minutes(6);
+  minutes(31);
   metaLeads = [...metaLeads, lead('7003', '01077770003')];
   assert.equal((await beat()).status, 200);
   assert.equal(await metaLeadCount(), 3, 'only the new lead is added');
@@ -76,7 +76,7 @@ test('the heartbeat pulls the linked campaign\'s leads; the next minutes do not 
 });
 
 test('the GitHub knock and the heartbeat share one claim: right after a heartbeat pass the knock answers «recent»', async () => {
-  minutes(6);
+  minutes(31);
   assert.equal((await beat()).status, 200);
   const k = await h.call(null, 'POST', '/integrations/meta/sync/run', {}, { 'x-backup-token': TOKEN });
   assert.equal(k.status, 200);
@@ -85,7 +85,7 @@ test('the GitHub knock and the heartbeat share one claim: right after a heartbea
 });
 
 test('Meta down: the heartbeat still answers 200 (attendance sweep unaffected) and loses nothing', async () => {
-  minutes(6);
+  minutes(31);
   const before = await metaLeadCount();
   const prev = globalThis.fetch;
   globalThis.fetch = (async (url: any, init: any) => {
@@ -98,7 +98,7 @@ test('Meta down: the heartbeat still answers 200 (attendance sweep unaffected) a
     assert.deepEqual(r.body, { ok: true });
   } finally { globalThis.fetch = prev; }
   assert.equal(await metaLeadCount(), before);
-  minutes(6);
+  minutes(31);
   metaLeads = [...metaLeads, lead('7004', '01077770004')];
   assert.equal((await beat()).status, 200);
   assert.equal(await metaLeadCount(), before + 1, 'the next pass after the outage catches up');

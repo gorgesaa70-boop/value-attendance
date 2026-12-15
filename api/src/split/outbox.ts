@@ -1,5 +1,7 @@
 import type { Db, Q } from '../db.ts';
 import type { Dbs } from '../db-split.ts';
+import { claimDue, jobsInstalled, markDue } from './jobs.ts';
+import { valueAqarChanged } from '../lib/bell.ts';
 import { DOMAINS, type Domain } from '../db-domains.ts';
 import { REPLICA_OWNER, REPLICA_REDACT, replicaJson } from './replicas.ts';
 import { route } from '../db-router.ts';
@@ -157,6 +159,7 @@ async function applyReplica(dbs: Dbs, table: string, keys: unknown[] | 'all', ta
 
 /** applies a batch of events from `source` in `target`, in ONE target transaction (all or nothing) */
 async function applyBatch(dbs: Dbs, source: Domain, target: Domain, events: Event[], deliverNotify: (q: Q, n: NotifyEvent) => Promise<unknown>) {
+  await ready(dbs, target);
   await dbs.of(target).tx(async (t) => {
     await t.query(`SELECT set_config('valunivo.replica_apply', 'on', true)`);
     await t.query(`SET CONSTRAINTS ALL DEFERRED`);
@@ -198,6 +201,8 @@ export interface DrainResult { delivered: number; failed: number; errors: string
  */
 export async function drain(dbs: Dbs, source: Domain, deliverNotify: (q: Q, n: NotifyEvent) => Promise<unknown>, limit = 200): Promise<DrainResult> {
   const out: DrainResult = { delivered: 0, failed: 0, errors: [] };
+  let toRealestate = false;
+  await ready(dbs, source);
   await dbs.of(source).tx(async (q) => {
     // one relay per source database at a time: a second one waits, so the follow-up commands of this database are
     // applied in the order they were made (SKIP LOCKED alone would let two relays apply later events first)
@@ -232,8 +237,11 @@ export async function drain(dbs: Dbs, source: Domain, deliverNotify: (q: Q, n: N
           attempts = attempts + CASE WHEN $3::text IS NULL THEN 0 ELSE 1 END, last_error = coalesce($3, last_error) WHERE id = $1`,
         [e.id, left, err]);
       if (left.length) { out.failed++; if (err) out.errors.push(`#${e.id} ${err}`); } else out.delivered++;
+      toRealestate ||= e.pending.includes('realestate') && e.kind === 'command';
     }
   });
+  // a sale's follow-up in realestate may be news for Value Aqar (a commit the router did not make)
+  if (toRealestate) await valueAqarChanged(dbs.realestate).catch(() => undefined);
   return out;
 }
 
@@ -241,6 +249,24 @@ export async function drain(dbs: Dbs, source: Domain, deliverNotify: (q: Q, n: N
 export async function drainAll(dbs: Dbs, deliverNotify: (q: Q, n: NotifyEvent) => Promise<unknown>) {
   const out: Partial<Record<Domain, DrainResult>> = {};
   for (const d of DOMAINS) out[d] = await drain(dbs, d, deliverNotify);
+  return out;
+}
+
+/**
+ * The minute heartbeat under the split: core's events always (core is awake: the beat reads it); another database's only
+ * when a relay said it left something (or never reported back), else every few hours — never woken just to look.
+ */
+export const OUTBOX_LOOK_MINUTES = 6 * 60;
+export const outboxJob = (d: Domain) => `outbox:${d}`;
+export async function drainWaiting(dbs: Dbs, now: Date, deliverNotify: (q: Q, n: NotifyEvent) => Promise<unknown>) {
+  if (!(await jobsInstalled(dbs.core))) return drainAll(dbs, deliverNotify);
+  const out: Partial<Record<Domain, DrainResult>> = { core: await drain(dbs, 'core', deliverNotify) };
+  for (const d of DOMAINS) {
+    if (d === 'core' || !(await claimDue(dbs.core, outboxJob(d), now, OUTBOX_LOOK_MINUTES))) continue;
+    const r = await drain(dbs, d, deliverNotify).catch((e): DrainResult => ({ delivered: 0, failed: 1, errors: [(e as Error).message] }));
+    if (r.failed) await markDue(dbs.core, outboxJob(d));
+    out[d] = r;
+  }
   return out;
 }
 
@@ -304,9 +330,30 @@ export async function installSplitTriggers(db: Db, domain: Domain) {
   await db.query(`SELECT split_install_triggers($1, $2::jsonb)`, [domain, JSON.stringify(Object.fromEntries(REPLICA_OWNER))]);
 }
 
+/**
+ * The same check, each database once per process and only before its first use (2026-12-15): a new instance used to check —
+ * and wake — all four for a request that needs one.
+ */
+export type Ready = (d: Domain) => Promise<void>;
+const relayReady = new WeakMap<Dbs, Ready>();
+export function checkOnUse(dbs: Dbs, opts: { leastPrivilege?: boolean }): Ready {
+  const done = new Map<Domain, Promise<void>>();
+  const ready: Ready = (d) => {
+    let p = done.get(d);
+    if (!p) {
+      p = checkIdentity(dbs, { ...opts, only: d }).catch((e) => { done.delete(d); throw e; });
+      done.set(d, p);
+    }
+    return p;
+  };
+  if (!relayReady.has(dbs)) relayReady.set(dbs, ready);   // the relay (below) goes to these connections without the router
+  return ready;
+}
+const ready = async (dbs: Dbs, d: Domain) => relayReady.get(dbs)?.(d);
+
 /** refuses to start the split when a connection string points at the wrong database (or two domains at one) */
-export async function checkIdentity(dbs: Dbs, opts: { leastPrivilege?: boolean } = {}) {
-  for (const d of DOMAINS) {
+export async function checkIdentity(dbs: Dbs, opts: { leastPrivilege?: boolean; only?: Domain } = {}) {
+  for (const d of opts.only ? [opts.only] : DOMAINS) {
     // which database this is, and how many tables it does NOT hold (absent: guarded by split_apply_layout) the
     // connecting role can still read — those would answer a misrouted SELECT with an empty result instead of an error
     const r = await dbs.of(d).query<{ domain: string; readable_absent: number }>(`
