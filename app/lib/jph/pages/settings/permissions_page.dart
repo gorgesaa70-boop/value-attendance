@@ -6,6 +6,7 @@ import '../../theme/app_colors.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/glass_ui_widgets.dart';
 import '../../widgets/glass_ui.dart';
+import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../../widgets/app_search_field.dart';
 
@@ -80,36 +81,15 @@ class _PermissionsPageState extends State<PermissionsPage> with SingleTickerProv
     ('سجل التغييرات', Icons.history_rounded),
   ];
 
-  /// owner 2026-12-14: on a wide screen the sections are a side bar (like the app's own menu); a phone keeps the tabs
-  Widget _sideBar() => AnimatedBuilder(
+  /// owner 2026-12-15: the sections as the bar of «الخزينة» (whole names; it scrolls when they don't fit)
+  Widget _bar(bool isDark) => AnimatedBuilder(
         animation: _tabs,
-        builder: (context, _) => Container(
-          width: 220,
-          margin: const EdgeInsetsDirectional.only(start: 12, end: 4, top: 8, bottom: 12),
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: BoxDecoration(color: Theme.of(context).colorScheme.surface.withOpacity(0.55), borderRadius: BorderRadius.circular(16)),
-          child: ListView(children: [
-            for (var i = 0; i < _sections.length; i++)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                child: ListTile(
-                  dense: true,
-                  selected: _tabs.index == i,
-                  selectedTileColor: AppColors.primary.withOpacity(0.14),
-                  selectedColor: AppColors.primary,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  leading: Icon(_sections[i].$2),
-                  title: Text(txs(_sections[i].$1), style: const TextStyle(fontWeight: FontWeight.w700)),
-                  onTap: () => _tabs.animateTo(i),
-                ),
-              ),
-          ]),
-        ),
+        builder: (context, _) => JphUi.segmented(isDark, [for (final x in _sections) txs(x.$1)], _tabs.index, (i) => _tabs.animateTo(i)),
       );
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final isDark = Provider.of<AppController>(context).isDark;
     final views = TabBarView(controller: _tabs, children: [
       _RolesTab(state: this),
       _EmployeesTab(state: this),
@@ -125,19 +105,15 @@ class _PermissionsPageState extends State<PermissionsPage> with SingleTickerProv
           title: const Text('الصلاحيات', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
           leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.of(context).pop()),
           actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _load)],
-          bottom: wide
-              ? null
-              : TabBar(controller: _tabs, isScrollable: true, labelColor: AppColors.primary, tabs: [
-                  for (final x in _sections) Tab(text: txs(x.$1)),
-                ]),
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error.isNotEmpty
                 ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error, textAlign: TextAlign.center)))
-                : wide
-                    ? Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_sideBar(), Expanded(child: views)])
-                    : views,
+                : Column(children: [
+                    Padding(padding: const EdgeInsets.fromLTRB(14, 4, 14, 8), child: _bar(isDark)),
+                    Expanded(child: views),
+                  ]),
       ),
     );
   }

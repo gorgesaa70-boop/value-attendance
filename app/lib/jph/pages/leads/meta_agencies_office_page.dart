@@ -25,41 +25,9 @@ class MetaAgenciesOfficePage extends StatelessWidget {
     ('حملات الشركات', Icons.campaign_rounded),
   ];
 
-  /// on a wide screen the sections are a side bar (owner 2026-12-15), on a phone the tabs stay
-  Widget _sideBar(BuildContext context) {
-    final tabs = DefaultTabController.of(context);
-    final primary = Theme.of(context).colorScheme.primary;
-    return AnimatedBuilder(
-      animation: tabs,
-      builder: (context, _) => Container(
-        width: 220,
-        margin: const EdgeInsetsDirectional.only(start: 12, end: 4, top: 8, bottom: 12),
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        decoration: BoxDecoration(color: Theme.of(context).colorScheme.surface.withOpacity(0.55), borderRadius: BorderRadius.circular(16)),
-        child: ListView(children: [
-          for (var i = 0; i < _sections.length; i++)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              child: ListTile(
-                dense: true,
-                selected: tabs.index == i,
-                selectedTileColor: primary.withOpacity(0.14),
-                selectedColor: primary,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                leading: Icon(_sections[i].$2),
-                title: Text(tr(_sections[i].$1), style: const TextStyle(fontWeight: FontWeight.w700)),
-                onTap: () => tabs.animateTo(i),
-              ),
-            ),
-        ]),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDark = context.watch<AppController>().isDark;
-    final wide = MediaQuery.sizeOf(context).width >= 760;
     final views = TabBarView(children: [
       _List(isDark: isDark, path: '/integrations/meta/brand-pages', listKey: 'pages', kind: _Kind.pages),
       _List(isDark: isDark, path: '/integrations/meta/portfolios', listKey: 'portfolios', kind: _Kind.portfolios),
@@ -78,11 +46,18 @@ class MetaAgenciesOfficePage extends StatelessWidget {
                 backgroundColor: Colors.transparent,
                 elevation: 0,
                 title: Text(tr('Meta للشركات'), style: const TextStyle(fontWeight: FontWeight.w900)),
-                bottom: wide ? null : TabBar(isScrollable: true, tabs: [for (final x in _sections) Tab(text: tr(x.$1))]),
               ),
-              body: wide
-                  ? Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_sideBar(context), Expanded(child: views)])
-                  : views,
+              body: Column(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+                  child: AnimatedBuilder(
+                    animation: DefaultTabController.of(context),
+                    builder: (context, _) => JphUi.segmented(isDark, [for (final x in _sections) tr(x.$1)],
+                        DefaultTabController.of(context).index, (i) => DefaultTabController.of(context).animateTo(i)),
+                  ),
+                ),
+                Expanded(child: views),
+              ]),
             ),
           ),
         ),
