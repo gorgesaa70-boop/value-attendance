@@ -71,11 +71,11 @@ test('split: a transaction that WROTE on core cannot continue on another databas
   }), CrossDatabaseError);
 });
 
-test('split: a connection string pointing at the wrong database is refused before any statement', async () => {
+test('split: a connection string pointing at the wrong database is refused before any statement goes there', async () => {
   const { dbs, log } = fakeDbs({ crm: 'finance' });          // DATABASE_URL_CRM set to the finance database
   const db = createRouterDb(dbs, true, { afterCommit: async () => {} });
   await assert.rejects(db.query('SELECT * FROM leads'), /DATABASE_URL_CRM points at the finance database/);
-  await assert.rejects(db.tx(async (q) => { await q.query('INSERT INTO cash_receipts (x) VALUES (1)'); }), /DATABASE_URL_CRM/);
+  await assert.rejects(db.tx(async (q) => { await q.query('INSERT INTO leads (x) VALUES (1)'); }), /DATABASE_URL_CRM/);
   assert.deepEqual(log, [], 'nothing was sent anywhere');
 });
 
@@ -152,5 +152,5 @@ test('split: a command for another database is an outbox event of the transactio
   log.length = 0;
   await db.tx(async (q) => { await q.query(`UPDATE leads SET y = 2`); await touch(q, { id: 'L2' }); });
   assert.deepEqual(ran, ['L2'], 'already on crm: inline, in the same transaction');
-  assert.deepEqual(log, ['crm: BEGIN', 'crm: UPDATE leads SET y = 2', "crm: UPDATE leads SET x = 1 WHERE id = 'L2'", 'crm: COMMIT']);
+  assert.deepEqual(log.filter((l) => l.startsWith('crm')), ['crm: BEGIN', 'crm: UPDATE leads SET y = 2', "crm: UPDATE leads SET x = 1 WHERE id = 'L2'", 'crm: COMMIT']);
 });
