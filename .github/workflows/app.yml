@@ -101,6 +101,7 @@ jobs:
           grep -q 'editor/va-editor.js' build/web/index.html
       - name: The start of loading — the orbiting logo until the app's first frame
         run: |
+          cp web_legal/privacy.html web_legal/terms.html build/web/   # public pages: Meta (and anyone) reads them without signing in
           cp web_loader/va-loader.js build/web/   # its script is a file, not inline: the enforced CSP allows no inline script
           python3 - <<'PY'
           p = 'build/web/index.html'; s = open(p).read()
@@ -131,7 +132,7 @@ jobs:
           rm -rf build/hostinger && cp -r build/web build/hostinger
           cp deploy/hostinger/.htaccess build/hostinger/.htaccess
           # the build must be complete and point at /valunivo/ before anything is uploaded
-          for f in index.html va-loader.js flutter_bootstrap.js main.dart.js assets/AssetManifest.bin.json assets/assets/bg/dark_bg.webp push-sw.js va-push.js \
+          for f in index.html privacy.html terms.html va-loader.js flutter_bootstrap.js main.dart.js assets/AssetManifest.bin.json assets/assets/bg/dark_bg.webp push-sw.js va-push.js \
               editor/va-editor.js editor/va-print.js editor/va-editor.css editor/vendor/jodit.fat.min.js editor/vendor/paged.polyfill.min.js editor/vendor/purify.min.js; do
             test -s "build/hostinger/$f" || { echo "::error::missing $f"; exit 1; }
           done
