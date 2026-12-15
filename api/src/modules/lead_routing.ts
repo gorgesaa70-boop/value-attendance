@@ -86,7 +86,9 @@ export async function deliverLead(q: Q, x: NewLead, mode: RouteMode, chosen: str
  * Every minute (the sweep): a waiting lead nobody distributed goes, in turn, to one of its chosen salesmen who came
  * online. A lead a manager distributed in the meantime is no longer waiting (it has someone).
  */
-export async function assignWaiting(q: Q, now: Date) {
+/** returns how many still wait for a salesman to come online */
+export async function assignWaiting(q: Q, now: Date): Promise<number> {
+  let waiting = 0;
   const rows = await q.query(`
     SELECT l.id, l.full_name, l.wait_pool FROM leads l
      WHERE l.assigned_to IS NULL AND l.wait_since IS NOT NULL AND cardinality(l.wait_pool) > 0 AND ${OPEN_SQL}
@@ -96,6 +98,7 @@ export async function assignWaiting(q: Q, now: Date) {
     const on = await onlineAmong(q, live, now);
     if (!on.length) {
       if (!live.length) await q.query(`UPDATE leads SET wait_pool = '{}', wait_since = NULL WHERE id = $1`, [l.id]); // nobody left to wait for
+      else waiting++;
       continue;
     }
     const to = (await rotation(q, on))[0];
@@ -105,6 +108,7 @@ export async function assignWaiting(q: Q, now: Date) {
     await notify(q, { to, type: 'lead_assigned', title: `ليد جديد ليك: ${l.full_name}`, body: 'كان مستني أول سيلز يفتح', entity: 'lead',
       entityId: l.id, dedupeKey: `lead:${l.id}:online` });
   }
+  return waiting;
 }
 
 /** a rule for a lead of Value Aqar: the property's, else its project's, else the default one */

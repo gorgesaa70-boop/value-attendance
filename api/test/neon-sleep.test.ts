@@ -77,6 +77,24 @@ test('a marketing company\'s own bookkeeping in crm does not wake the leads\' pa
   assert.equal(await due('crm'), '-infinity');
 });
 
+test('a lead waiting for the first salesman online: crm sleeps all night; his opening the app brings it to him at once', async () => {
+  const l = await h.call(c.t.owner, 'POST', '/leads', { fullName: 'عميل مستني', phone: '01055550077', projectLater: true, assignees: [c.ids.e1] });
+  assert.equal(l.status, 201, JSON.stringify(l.body));
+  await h.db.query(`UPDATE sessions SET last_seen_at = '2000-01-01' WHERE employee_id = $1`, [c.ids.e1]);
+  await h.db.query(`UPDATE leads SET assigned_to = NULL, wait_pool = $2, wait_since = $3 WHERE id = $1`, [l.body.lead.id, [c.ids.e1], new Date('2026-12-15T11:00:00Z')]);
+  const owner = async () => (await h.db.query(`SELECT assigned_to FROM leads WHERE id = $1`, [l.body.lead.id])).rows[0].assigned_to;
+  await sweep(h.db, at('2026-12-15T11:02:00Z'));
+  assert.equal(await owner(), null, 'nobody is online');
+  reset();
+  for (const m of ['04', '06', '08']) await sweep(h.db, at(`2026-12-15T11:${m}:00Z`));
+  assert.equal(touched.crm, 0, 'not asked every minute');
+  at('2026-12-15T11:10:00Z');
+  assert.equal((await h.call(c.t.e1, 'GET', '/me')).status, 200);
+  assert.equal(await due('crm'), '-infinity');
+  await sweep(h.db, at('2026-12-15T11:10:30Z'));
+  assert.equal(await owner(), c.ids.e1);
+});
+
 test('an event a relay left behind is delivered at the next beat; with none left no database is woken to look', async () => {
   const now = at('2026-12-15T09:00:00Z'); const got: string[] = [];
   const deliver = async (_: unknown, n: { title: string }) => { got.push(n.title); };

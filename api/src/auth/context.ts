@@ -1,3 +1,4 @@
+import { cameOnline } from '../split/jobs.ts';
 import type { Q } from '../db.ts';
 import { one } from '../db.ts';
 import { AppError, forbidden, notFound } from '../http/errors.ts';
@@ -125,6 +126,7 @@ export async function authenticate(q: Q, req: Req, opts: { allowPasswordChange?:
   if (row.stale) {
     await q.query(`UPDATE sessions SET last_seen_at = now(),
                      expires_at = now() + make_interval(hours => $2) WHERE id = $1`, [row.session_id, SESSION_TTL_HOURS]);
+    await cameOnline(q);
   }
   const actor: Actor = {
     id: row.id, code: row.code, fullName: row.full_name, role: row.role_key,

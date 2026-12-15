@@ -1476,10 +1476,11 @@ export async function leadsSweep(q: Q, now: Date) {
 }
 
 /**
- * When leadsSweep / leadsAutoReassign / assignWaiting next have something to do, from what is in crm now (null: nothing is
- * waiting). A change in crm marks the pass due again by itself (split/jobs.ts).
+ * When leadsSweep / leadsAutoReassign next have something to do, from what is in crm now (null: nothing is waiting). A
+ * change in crm marks the pass due again by itself; a lead waiting for a salesman, the salesman who opens the app does
+ * (split/jobs.ts).
  */
-export async function nextLeadsDue(q: Q, now: Date): Promise<Date | null> {
+export async function nextLeadsDue(q: Q): Promise<Date | null> {
   const r = await one(q, `
     SELECT LEAST(
       (SELECT min(l.next_at - make_interval(mins => COALESCE(st.alert_minutes, 0))) FROM leads l LEFT JOIN lead_stages st ON st.key = l.stage
@@ -1490,9 +1491,8 @@ export async function nextLeadsDue(q: Q, now: Date): Promise<Date | null> {
       (SELECT min(l.assigned_at + make_interval(mins => cs.lead_auto_reassign_minutes)) FROM leads l CROSS JOIN company_settings cs
         WHERE ${OPEN_SQL} AND cs.lead_auto_reassign_minutes IS NOT NULL AND cardinality(l.assign_pool) > 1
           AND (l.last_action_at IS NULL OR l.last_action_at < l.assigned_at)),
-      (SELECT min(due_at) FROM tasks WHERE status IN ('open','doing') AND due_at IS NOT NULL AND reminded_at IS NULL),
-      (SELECT $1::timestamptz FROM leads l WHERE l.assigned_to IS NULL AND l.wait_since IS NOT NULL AND cardinality(l.wait_pool) > 0 AND ${OPEN_SQL} LIMIT 1)
-    ) AS at`, [now]);
+      (SELECT min(due_at) FROM tasks WHERE status IN ('open','doing') AND due_at IS NOT NULL AND reminded_at IS NULL)
+    ) AS at`);
   return r?.at ? new Date(r.at) : null;
 }
 

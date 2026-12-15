@@ -17,7 +17,7 @@ import { generalManagerOf, holdersOf, notify, suppressedFor } from './notify.ts'
 import { WORK_TRACKING_SQL } from './employees.ts';
 import { pushTo, type PushResult } from '../lib/fcm.ts';
 import { leadsSweep, nextLeadsDue } from './leads.ts';
-import { jobsInstalled, runDue } from '../split/jobs.ts';
+import { jobsInstalled, leadsWaiting, runDue } from '../split/jobs.ts';
 import { quiet } from '../lib/bell.ts';
 import { leadsAutoReassign } from './leads2.ts';
 import { activeOuting, markReturned } from './outings.ts';
@@ -152,8 +152,8 @@ export async function sweep(q: Q, now: Date) {
     await leadsSweep(q, now);
     await leadsAutoReassign(q, now);
     // a new lead that found no salesman online → the first chosen one who comes online
-    await assignWaiting(q, now);
-  }, () => nextLeadsDue(q, now));
+    await leadsWaiting(q, await assignWaiting(q, now) > 0);
+  }, () => nextLeadsDue(q));
   // unauthorized-exit incidents still open when the scheduled shift ended are closed at the shift end
   await closeEndedShifts(q, now);
   // المحفظة الداخلية: due-date reminders (holidays too) — never allowed to stop the attendance reminders below

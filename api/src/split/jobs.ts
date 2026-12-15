@@ -57,3 +57,16 @@ export async function markDue(core: Q, name: string): Promise<void> {
 export async function settleDue(core: Q, name: string, at: Date): Promise<void> {
   await core.query(`UPDATE job_runs SET due_at = $2 WHERE name = $1`, [name, at]);
 }
+
+/** a lead waits for the first of its salesmen who comes online (lead_routing.ts): remembered in core, where they sign in */
+export async function leadsWaiting(q: Q, yes: boolean): Promise<void> {
+  if (!splitMark(q) || !(await jobsInstalled(q))) return;
+  await q.query(`INSERT INTO job_runs (name, due_at) VALUES ('leads-waiting', $1) ON CONFLICT (name) DO UPDATE SET due_at = $1
+                  WHERE job_runs.due_at <> $1`, [yes ? '-infinity' : 'infinity']);
+}
+/** someone came online: while a lead waits, the leads' pass looks at the next beat (core only; crm is not touched here) */
+export async function cameOnline(q: Q): Promise<void> {
+  if (!splitMark(q) || !(await jobsInstalled(q))) return;
+  await q.query(`UPDATE job_runs SET due_at = '-infinity' WHERE name = 'crm' AND due_at > '-infinity'
+                  AND EXISTS (SELECT 1 FROM job_runs w WHERE w.name = 'leads-waiting' AND w.due_at = '-infinity')`);
+}
