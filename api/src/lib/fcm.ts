@@ -33,12 +33,12 @@ async function accessToken(a: ServiceAccount): Promise<string> {
   const claim = b64url(JSON.stringify({ iss: a.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging',
     aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
   const sig = createSign('RSA-SHA256').update(`${head}.${claim}`).sign(a.private_key).toString('base64url');
-  const r = await fetch('https://oauth2.googleapis.com/token', {
+  const r = await sendTwice(() => fetch('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${head}.${claim}.${sig}` }),
     signal: AbortSignal.timeout(5000),
-  });
-  if (!r.ok) throw new Error(`fcm auth ${r.status}`);
+  }));
+  if (!r?.ok) throw new Error(`fcm auth ${r?.status ?? 'unreachable'}`);
   const j = await r.json() as { access_token: string; expires_in: number };
   cached = { token: j.access_token, exp: now + j.expires_in };
   return j.access_token;
@@ -58,6 +58,22 @@ export const MANAGER_RING_TYPES: ReadonlySet<string> = new Set([
   'outing_awaiting', 'outing_extension_awaiting', 'outing_overdue_watch', 'unauthorized_exit',
 ]);
 export const RING_TYPES: ReadonlySet<string> = new Set([...SELF_RING_TYPES, ...MANAGER_RING_TYPES]);
+
+/**
+ * 2026-12-15 (owner: high priority for the important ones only): news that needs nothing done now. Normal priority — a
+ * sleeping phone shows it at its next wake-up instead of being woken for it. Every other type stays high.
+ */
+export const QUIET_TYPES: ReadonlySet<string> = new Set([
+  'back_in_office', 'tracking_weak_gps', 'attendance_corrected', 'request_submitted', 'request_progress', 'lead_duplicate_resolved',
+]);
+
+/** Google busy or unreachable: one more try (a refusal is final). The same message twice shows once: its tag / id. */
+async function sendTwice(send: () => Promise<Response>): Promise<Response | null> {
+  const r = await send().catch(() => null);
+  if (r && r.status !== 429 && r.status < 500) return r;
+  await new Promise((f) => setTimeout(f, 400));
+  return send().catch(() => null);
+}
 
 /** What a push did, device by device (diagnostics: dispatch ≠ delivery ≠ sound). */
 export interface PushResult {
@@ -95,7 +111,7 @@ async function fcmTo(q: Q, employeeId: string, m: PushMessage,
     if (!rows.rows.length) return out;
     const bearer = await accessToken(a);
     await Promise.all(rows.rows.map(async ({ token }) => {
-      const r = await fetch(`https://fcm.googleapis.com/v1/projects/${a.project_id}/messages:send`, {
+      const r = await sendTwice(() => fetch(`https://fcm.googleapis.com/v1/projects/${a.project_id}/messages:send`, {
         method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
         body: JSON.stringify({ message: RING_TYPES.has(m.type)
           // ring: data-only, so the app itself shows a full-screen ringing alert (even closed / locked)
@@ -104,9 +120,9 @@ async function fcmTo(q: Q, employeeId: string, m: PushMessage,
           // normal notification: shown by the system with the default sound
           : { token, notification: { title: m.title, body: m.body },
               data: { v: '1', id: m.id, type: m.type, entity: m.entity ?? '', entityId: m.entityId ?? '' },
-              android: { priority: 'HIGH', notification: { channel_id: 'general_channel', default_sound: true, default_vibrate_timings: true } } } }),
+              android: { priority: QUIET_TYPES.has(m.type) ? 'NORMAL' : 'HIGH', notification: { tag: m.id, channel_id: 'general_channel', default_sound: true, default_vibrate_timings: true } } } }),
         signal: AbortSignal.timeout(5000),
-      }).catch(() => null);
+      }));
       if (r?.ok) { out.sent++; return; }
       out.failed++;
       if (r && (r.status === 404 || r.status === 400)) {
