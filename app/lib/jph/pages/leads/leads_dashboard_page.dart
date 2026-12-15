@@ -279,31 +279,51 @@ class _LeadsDashboardPageState extends State<LeadsDashboardPage> {
   Widget _viewBar(bool isDark) {
     final people = ll(_meta['assignees']);
     final view = _view ?? '${_d['view'] ?? 'all'}';
+    final who = _person == null ? null : '${people.firstWhere((p) => p['id'] == _person, orElse: () => const {'name': ''})['name']}';
+    // the three side by side, on a phone too (owner 2026-12-15), in the app's own box style
+    Widget seg(String label, IconData icon, bool on, VoidCallback tap) => Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: tap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+              decoration: on ? BoxDecoration(color: Ar.accent, borderRadius: BorderRadius.circular(14)) : JphUi.box(isDark),
+              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(icon, size: 18, color: on ? Colors.white : Ar.accent),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w800, color: on ? Colors.white : JphUi.text(isDark))),
+                ),
+              ]),
+            ),
+          ),
+        );
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-        ChoiceChip(selected: view == 'all' && _person == null, label: Text(tr('الكل')), onSelected: (_) {
+      child: Row(children: [
+        seg(tr('الكل'), Icons.groups_rounded, view == 'all' && _person == null, () {
           _view = 'all';
           _person = null;
           _load();
         }),
-        ChoiceChip(selected: view == 'me', label: Text(tr('بتوعي')), onSelected: (_) {
+        const SizedBox(width: 8),
+        seg(tr('بتوعي'), Icons.person_rounded, view == 'me' && _person == null, () {
           _view = 'me';
           _person = null;
           _load();
         }),
-        if (people.isNotEmpty)
-          ActionChip(
-            avatar: const Icon(Icons.person_search_rounded, size: 18),
-            label: Text(_person == null ? tr('سيلز معيّن') : '${people.firstWhere((p) => p['id'] == _person, orElse: () => const {'name': ''})['name']}'),
-            onPressed: () async {
-              final v = await pickPeople(context, isDark, tr('لوحة مين'), people, multi: false);
-              if (v == null || v.isEmpty) return;
-              _view = 'all';
-              _person = v.first;
-              _load();
-            },
-          ),
+        if (people.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          seg(who == null || who.isEmpty ? tr('سيلز معيّن') : who, Icons.person_search_rounded, _person != null, () async {
+            final v = await pickPeople(context, isDark, tr('لوحة مين'), people, multi: false);
+            if (v == null || v.isEmpty) return;
+            _view = 'all';
+            _person = v.first;
+            _load();
+          }),
+        ],
       ]),
     );
   }

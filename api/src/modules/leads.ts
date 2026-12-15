@@ -1,5 +1,5 @@
 import { ok, type Module } from '../ctx.ts';
-import { one, type Q } from '../db.ts';
+import { hasColumn, one, type Q } from '../db.ts';
 import { AppError } from '../http/errors.ts';
 import { conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
@@ -184,6 +184,12 @@ export async function pendingMinutes(q: Q): Promise<number> {
   return n(s?.lead_pending_minutes) || 25;
 }
 
+/** a campaign's channels: channel_ids (130) or else its single channel_id */
+function channelsOf(c: { channel_id?: string | null; channel_ids?: string[] | null }): string[] {
+  const ids = Array.isArray(c.channel_ids) ? c.channel_ids : [];
+  // a list that lost its first channel (changed on the single-channel form of a marketing company) is out of date
+  return ids.length && ids[0] === c.channel_id ? ids : c.channel_id ? [c.channel_id] : [];
+}
 /** a reference (channel / campaign / project / reason) that must exist and be active */
 export async function ref(q: Q, table: string, id: unknown, field: string, msg: string): Promise<string | null> {
   if (id === undefined || id === null || id === '') return null;
@@ -317,7 +323,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const a = await auth(req);
     const [channels, campaigns, reasons, projects, people] = await Promise.all([
       db.query(`SELECT id, name FROM lead_channels WHERE active ORDER BY sort, name`),
-      db.query(`SELECT c.id, c.name, c.channel_id, c.project_id, mk.name AS company_name FROM lead_campaigns c
+      db.query(`SELECT c.id, c.name, c.channel_id, to_jsonb(c) -> 'channel_ids' AS channel_ids, c.project_id, mk.name AS company_name FROM lead_campaigns c
                   LEFT JOIN marketing_companies mk ON mk.id = c.marketing_company_id
                  WHERE c.active AND ($1::uuid IS NULL OR c.marketing_company_id = $1) ORDER BY c.created_at DESC`, [a.partner ?? null]),
       db.query(`SELECT id, name FROM lead_cancel_reasons WHERE active ORDER BY sort, name`),
@@ -327,7 +333,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     return ok({
       stages: (await stagesOf(db)).map(stageShape),
       channels: channels.rows, cancelReasons: reasons.rows, projects: projects.rows,
-      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, projectId: c.project_id, company: c.company_name ?? null })),
+      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelIds: channelsOf(c), projectId: c.project_id, company: c.company_name ?? null })),
       assignees: (canDistribute(a) || canTeam(a)) ? people.map((e) => ({ id: e.id, name: e.full_name, code: e.code })) : [],
       // a marketing company: it adds leads (on its campaigns) and opens the settings to look — nothing else
       can: a.partner ? { all: false, distribute: false, team: false, own: false, config: true, reports: false, import: false, assign: false,
@@ -501,8 +507,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const st = await one(db, `SELECT * FROM lead_stages WHERE key = $1 AND active AND kind IN ('action','lost')`, [typeof b.stage === 'string' ? b.stage : '']);
     if (!st) throw invalid('اختار المرحلة', { field: 'stage' });
     const stage: string = st.key;
-    const comment = str(b, 'comment', { min: 1, max: 2000 })!;
     const answered = bool(b, 'answered') ?? stage !== 'no_answer';
+    // «مردّش» (owner 2026-12-15): the comment is optional — an empty one reads «مردّش»
+    const comment = answered ? str(b, 'comment', { min: 1, max: 2000 })! : str(b, 'comment', { optional: true, max: 2000 })?.trim() || 'مردّش';
     const callSeconds = num(b, 'callSeconds', { optional: true, min: 0, max: 36000, int: true }) ?? null;
     const now = clock();
     let nextAt: Date | null = null;
@@ -963,7 +970,8 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const [channels, campaigns, reasons, templates, st] = await Promise.all([
       db.query(`SELECT id, name, sort, active, COALESCE((to_jsonb(c) ->> 'sales_adj')::numeric, 0) AS sales_adj,
                        COALESCE((to_jsonb(c) ->> 'manager_adj')::numeric, 0) AS manager_adj FROM lead_channels c ORDER BY sort, name`),
-      db.query(`SELECT c.*, ch.name AS channel_name, p.name AS project_name, mk.name AS company_name,
+      db.query(`SELECT c.*, COALESCE((SELECT string_agg(x.name, '، ' ORDER BY j.n) FROM jsonb_array_elements_text(COALESCE(to_jsonb(c) -> 'channel_ids', '[]'))
+                        WITH ORDINALITY j(id, n) JOIN lead_channels x ON x.id::text = j.id), ch.name) AS channel_name, p.name AS project_name, mk.name AS company_name,
                        (SELECT count(*) FROM leads l WHERE l.campaign_id = c.id)::int AS leads
                   FROM lead_campaigns c LEFT JOIN lead_channels ch ON ch.id = c.channel_id LEFT JOIN commission_projects p ON p.id = c.project_id
                   LEFT JOIN marketing_companies mk ON mk.id = c.marketing_company_id
@@ -980,7 +988,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       canChannelCommission: has(a, 'commission.project_manage'),
       cancelReasons: reasons.rows, pendingMinutes: await pendingMinutes(db), templates: templates.rows,
       autoReassignMinutes: st?.lead_auto_reassign_minutes ?? null,
-      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelName: c.channel_name, projectId: c.project_id,
+      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelIds: channelsOf(c), channelName: c.channel_name, projectId: c.project_id,
         projectName: c.project_name, startsOn: iso(c.starts_on)?.slice(0, 10) ?? null, endsOn: iso(c.ends_on)?.slice(0, 10) ?? null,
         cost: pc ? 0 : n(c.cost), active: c.active, leads: c.leads, formToken: pc ? null : c.form_token ?? null, formAssignees: pc ? [] : c.form_assignees ?? [],
         formTitle: c.form_title ?? '', companyId: c.marketing_company_id ?? null, companyName: c.company_name ?? null,
@@ -1059,10 +1067,29 @@ export const leadsModule: Module = (r, { db, clock }) => {
     return {
       name, startsOn, endsOn,
       cost: b.cost !== undefined ? num(b, 'cost', { optional: true, min: 0, max: 1_000_000_000 }) ?? 0 : n(old?.cost),
-      channelId: b.channelId !== undefined ? await ref(q, 'lead_channels', b.channelId, 'channelId', 'اختار القناة') : old?.channel_id ?? null,
+      ...(await readChannels(q, b, old)),
       projectId: b.projectId !== undefined ? await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع') : old?.project_id ?? null,
       active: bool(b, 'active') ?? old?.active ?? true,
     };
+  };
+  /** a campaign's channels (130): channelIds (one or more) or the older channelId; the first is channel_id */
+  const readChannels = async (q: Q, b: Record<string, unknown>, old?: any) => {
+    if (b.channelIds === undefined) {
+      if (b.channelId === undefined) return { channelId: old?.channel_id ?? null, channelIds: old ? channelsOf(old) : [] };
+      const one_ = await ref(q, 'lead_channels', b.channelId, 'channelId', 'اختار القناة');
+      return { channelId: one_, channelIds: one_ ? [one_] : [] };
+    }
+    if (!Array.isArray(b.channelIds) || b.channelIds.length > 20) throw invalid('اختار القنوات', { field: 'channelIds' });
+    const ids: string[] = [];
+    for (const v of b.channelIds) {
+      const id = await ref(q, 'lead_channels', v, 'channelIds', 'اختار القنوات');
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+    return { channelId: ids[0] ?? null, channelIds: ids };
+  };
+  /** the campaign's channel list (written only where 130 is applied) */
+  const saveChannels = async (q: Q, id: string, ids: string[]) => {
+    if (await hasColumn(q, 'lead_campaigns', 'channel_ids')) await q.query(`UPDATE lead_campaigns SET channel_ids = $2 WHERE id = $1`, [id, ids]);
   };
   /** شركة التسويق that runs the campaign (075): companyId in the body; absent = unchanged */
   const campaignCompany = async (b: Record<string, unknown>, old: string | null) => {
@@ -1107,6 +1134,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       const x = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
       await campaignMeta(q, ids, x.id, company, []);
+      await saveChannels(q, x.id, c.channelIds);
       await audit(q, a.id, 'lead.campaign.create', 'lead_campaign', x.id, undefined, x);
       return x;
     }));
@@ -1131,6 +1159,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       const x = await one(q, `UPDATE lead_campaigns SET name = $2, channel_id = $3, project_id = $4, starts_on = $5, ends_on = $6, cost = $7, active = $8,
           marketing_company_id = $9 WHERE id = $1 RETURNING *`, [old.id, c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, company]);
       await campaignMeta(q, ids, old.id, company, old.meta_campaign_ids ?? []);
+      await saveChannels(q, old.id, c.channelIds);
       await audit(q, a.id, 'lead.campaign.update', 'lead_campaign', old.id, old, x);
       return x;
     }));

@@ -391,7 +391,13 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
     final meta = await LeadsMeta.load(fresh: true);
     if (!mounted) return;
     final name = TextEditingController(text: '${c?['name'] ?? ''}'), cost = TextEditingController(text: c == null ? '' : '${c['cost']}');
-    String? channel = c?['channelId']?.toString(), project = c?['projectId']?.toString();
+    String? project = c?['projectId']?.toString();
+    // a campaign runs on one channel or more (فيسبوك + إنستجرام …)
+    final channels = <String>[for (final x in (c?['channelIds'] as List? ?? [if (c?['channelId'] != null) c!['channelId']])) '$x'];
+    final allChannels = ll(meta['channels']);
+    String channelNames() => channels.isEmpty
+        ? tr('اختار')
+        : channels.map((id) => '${allChannels.where((x) => '${x['id']}' == id).firstOrNull?['name'] ?? ''}').where((n) => n.isNotEmpty).join('، ');
     DateTime? from = DateTime.tryParse('${c?['startsOn'] ?? ''}'), to = DateTime.tryParse('${c?['endsOn'] ?? ''}');
     bool active = c?['active'] != false;
     String? company = c?['companyId']?.toString();
@@ -401,7 +407,10 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
     Future<DateTime?> pick(DateTime? v) => showDatePicker(context: context, initialDate: v ?? DateTime.now(), firstDate: DateTime(2024), lastDate: DateTime(2035));
     final ok = await leadForm(context, isDark, c == null ? tr('حملة جديدة') : tr('تعديل الحملة'), (set) => [
           JphUi.input(isDark: isDark, label: tr('اسم الحملة'), controller: name, icon: Icons.ads_click_rounded),
-          refPicker(context, isDark, tr('القناة'), Icons.campaign_rounded, ll(meta['channels']), channel, (v) => set(() => channel = v)),
+          JphUi.picker(isDark: isDark, icon: Icons.campaign_rounded, iconColor: Ar.accent, label: tr('القنوات'), value: channelNames(), onTap: () async {
+            final v = await pickPeople(context, isDark, tr('قنوات الحملة'), allChannels, selected: channels);
+            if (v != null) set(() => channels..clear()..addAll(v));
+          }),
           refPicker(context, isDark, tr('المشروع'), Icons.apartment_rounded, ll(meta['projects']), project, (v) => set(() => project = v)),
           JphUi.input(isDark: isDark, label: tr('الميزانية المخططة'), controller: cost, number: true, suffix: tr('جنيه'), icon: Icons.payments_rounded),
           JphUi.picker(isDark: isDark, icon: Icons.event_rounded, iconColor: Ar.accent, label: tr('من'), value: from == null ? tr('اختار') : day(from!), onTap: () async {
@@ -427,7 +436,7 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
           if (c != null) SwitchListTile(value: active, onChanged: (v) => set(() => active = v), title: Text(tr('شغالة'))),
         ], () async {
       final b = {
-        'name': name.text.trim(), 'channelId': channel, 'projectId': project, 'cost': num.tryParse(cost.text.replaceAll(',', '')) ?? 0,
+        'name': name.text.trim(), 'channelIds': channels, 'projectId': project, 'cost': num.tryParse(cost.text.replaceAll(',', '')) ?? 0,
         'startsOn': from == null ? null : day(from!), 'endsOn': to == null ? null : day(to!), if (c != null) 'active': active,
         'companyId': company, 'metaCampaignIds': metaIds.toList(),
       };

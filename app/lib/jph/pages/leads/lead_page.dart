@@ -825,12 +825,12 @@ Future<bool> addLeadAction(BuildContext context, bool isDark, Map<String, dynami
       ],
       if (lost) refPicker(context, isDark, tr('سبب الإلغاء'), Icons.cancel_rounded, reasons, reason, (v) => set(() => reason = v), allowNone: false),
       if (!noDate) WhenField(isDark: isDark, value: next, onPick: (v) => set(() => next = v), label: meeting ? tr('معاد الميتنج') : tr('معاد المتابعة الجاية')),
-      JphUi.input(isDark: isDark, label: tr('التعليق'), controller: comment, icon: Icons.notes_rounded, big: false),
+      JphUi.input(isDark: isDark, label: answered ? tr('التعليق') : tr('التعليق (اختياري)'), controller: comment, icon: Icons.notes_rounded, big: false),
     ];
   }, () async {
     String? err;
     if (stage == null) err = tr('اختار المرحلة');
-    else if (comment.text.trim().isEmpty) err = tr('اكتب التعليق');
+    else if (answered && comment.text.trim().isEmpty) err = tr('اكتب التعليق');   // «مردّش»: optional
     else if (stageInfo(stage)?['kind'] == 'lost' && reason == null) err = tr('اختار سبب الإلغاء');
     else if (stageInfo(stage)?['kind'] != 'lost' && stageInfo(stage)?['needsDate'] != false && next == null) err = tr('حدد المعاد الجاي');
     if (err != null) {
@@ -889,7 +889,9 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
               campaign = v;
               final c = camps.where((x) => '${x['id']}' == v).firstOrNull;
               if (c != null) {
-                if (c['channelId'] != null) channel = '${c['channelId']}';
+                final chs = [for (final x in (c['channelIds'] as List? ?? [if (c['channelId'] != null) c['channelId']])) '$x'];
+                // one channel: it is the lead's; more: the one picked stays if it is one of them, else the first
+                if (chs.isNotEmpty && (channel == null || !chs.contains(channel))) channel = chs.first;
                 if (project == null && c['projectId'] != null) project = '${c['projectId']}';
               }
             })),
@@ -897,7 +899,8 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
               channel = v;
               // a campaign of another channel no longer fits
               final c = camps.where((x) => '${x['id']}' == campaign).firstOrNull;
-              if (c != null && c['channelId'] != null && '${c['channelId']}' != v) campaign = null;
+              final chs = [for (final x in (c?['channelIds'] as List? ?? [if (c?['channelId'] != null) c!['channelId']])) '$x'];
+              if (c != null && chs.isNotEmpty && !chs.contains(v)) campaign = null;
             })),
       ],
       SegmentedButton<String>(

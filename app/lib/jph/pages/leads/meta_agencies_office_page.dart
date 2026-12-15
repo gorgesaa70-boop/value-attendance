@@ -18,33 +18,72 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 class MetaAgenciesOfficePage extends StatelessWidget {
   const MetaAgenciesOfficePage({super.key});
 
+  static const _sections = [
+    ('صفحات Value', Icons.flag_rounded),
+    ('البورتفوليو', Icons.business_center_rounded),
+    ('الخلافات', Icons.gavel_rounded),
+    ('حملات الشركات', Icons.campaign_rounded),
+  ];
+
+  /// on a wide screen the sections are a side bar (owner 2026-12-15), on a phone the tabs stay
+  Widget _sideBar(BuildContext context) {
+    final tabs = DefaultTabController.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    return AnimatedBuilder(
+      animation: tabs,
+      builder: (context, _) => Container(
+        width: 220,
+        margin: const EdgeInsetsDirectional.only(start: 12, end: 4, top: 8, bottom: 12),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(color: Theme.of(context).colorScheme.surface.withOpacity(0.55), borderRadius: BorderRadius.circular(16)),
+        child: ListView(children: [
+          for (var i = 0; i < _sections.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              child: ListTile(
+                dense: true,
+                selected: tabs.index == i,
+                selectedTileColor: primary.withOpacity(0.14),
+                selectedColor: primary,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                leading: Icon(_sections[i].$2),
+                title: Text(tr(_sections[i].$1), style: const TextStyle(fontWeight: FontWeight.w700)),
+                onTap: () => tabs.animateTo(i),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = context.watch<AppController>().isDark;
+    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final views = TabBarView(children: [
+      _List(isDark: isDark, path: '/integrations/meta/brand-pages', listKey: 'pages', kind: _Kind.pages),
+      _List(isDark: isDark, path: '/integrations/meta/portfolios', listKey: 'portfolios', kind: _Kind.portfolios),
+      _List(isDark: isDark, path: '/integrations/meta/ownership-conflicts', listKey: 'conflicts', kind: _Kind.conflicts),
+      _List(isDark: isDark, path: '/integrations/meta/campaign-report', listKey: 'campaigns', kind: _Kind.campaigns),
+    ]);
     return AppBackground(
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: DefaultTabController(
-          length: 4,
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            appBar: AppBar(
+          length: _sections.length,
+          child: Builder(
+            builder: (context) => Scaffold(
               backgroundColor: Colors.transparent,
-              elevation: 0,
-              title: Text(tr('Meta للشركات'), style: const TextStyle(fontWeight: FontWeight.w900)),
-              bottom: TabBar(isScrollable: true, tabs: [
-                Tab(text: tr('صفحات Value')),
-                Tab(text: tr('البورتفوليو')),
-                Tab(text: tr('الخلافات')),
-                Tab(text: tr('حملات الشركات')),
-              ]),
+              appBar: AppBar(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                title: Text(tr('Meta للشركات'), style: const TextStyle(fontWeight: FontWeight.w900)),
+                bottom: wide ? null : TabBar(isScrollable: true, tabs: [for (final x in _sections) Tab(text: tr(x.$1))]),
+              ),
+              body: wide
+                  ? Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_sideBar(context), Expanded(child: views)])
+                  : views,
             ),
-            body: TabBarView(children: [
-              _List(isDark: isDark, path: '/integrations/meta/brand-pages', listKey: 'pages', kind: _Kind.pages),
-              _List(isDark: isDark, path: '/integrations/meta/portfolios', listKey: 'portfolios', kind: _Kind.portfolios),
-              _List(isDark: isDark, path: '/integrations/meta/ownership-conflicts', listKey: 'conflicts', kind: _Kind.conflicts),
-              _List(isDark: isDark, path: '/integrations/meta/campaign-report', listKey: 'campaigns', kind: _Kind.campaigns),
-            ]),
           ),
         ),
       ),
