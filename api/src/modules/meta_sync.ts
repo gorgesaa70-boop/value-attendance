@@ -225,7 +225,7 @@ async function recordSyncOutcome(db: Db | Q, now: Date, r: { complete: boolean; 
  * API instances, at most every 5 minutes), with a longer time budget. Idempotent: every Meta lead comes in once
  * (leads.meta_lead_id is unique), so a webhook and a scheduled run that see the same lead add it once.
  */
-export async function runScheduledMetaSync(db: Db, now: Date): Promise<{ ran: boolean; reason?: string; added?: number; complete?: boolean; errors?: string[]; rejected?: string[] }> {
+export async function runScheduledMetaSync(db: Db, now: Date, deadlineMs = SCHEDULED_BUDGET_MS): Promise<{ ran: boolean; reason?: string; added?: number; complete?: boolean; errors?: string[]; rejected?: string[] }> {
   const claimed = await one(db, `UPDATE integrations SET meta_sync_at = $1
       WHERE source = 'meta' AND active AND (meta_sync_at IS NULL OR meta_sync_at < $1::timestamptz - make_interval(mins => $2))
         AND (access_token IS NOT NULL OR EXISTS (SELECT 1 FROM meta_pages))
@@ -241,7 +241,7 @@ export async function runScheduledMetaSync(db: Db, now: Date): Promise<{ ran: bo
   // most one Meta request in flight (8 s timeout) + the checkpoint write. A killed run loses nothing: each lead is its own
   // transaction and the checkpoint (meta_synced_at) only moves after a complete pass, so the next run re-reads the window.
   // Two scheduled runs cannot overlap: the claim lasts 5 minutes, ten times the longest a run can live.
-  const r = await syncMeta(db, now, { deadlineMs: SCHEDULED_BUDGET_MS });
+  const r = await syncMeta(db, now, { deadlineMs });
   return { ran: true, added: r.added, complete: r.complete, errors: [...new Set(r.errors)].slice(0, 5), rejected: [...new Set(r.rejected)].slice(0, 5) };
 }
 

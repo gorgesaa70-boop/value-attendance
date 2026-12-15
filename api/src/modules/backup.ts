@@ -9,6 +9,7 @@ import { heartbeatReportDue, runDailyLeadsReport } from './leads-daily.ts';
 import { SPLIT_ENABLED } from '../db-split.ts';
 import { drainAll, outboxStatus, verifyReplicas } from '../split/outbox.ts';
 import { notify } from './notify.ts';
+import { metaHeartbeat } from './meta-heartbeat.ts';
 
 /**
  * Daily backup export, read by a Google Apps Script in the owner's Google Drive.
@@ -54,6 +55,9 @@ export const backupModule: Module = (r, { db, dbs, clock }) => {
     if (SPLIT_ENABLED) {
       try { await drainAll(dbs, (q, n) => notify(q, n)); } catch { /* the next minute tries again; status shows it */ }
     }
+    // Meta (2026-12-15): GitHub runs this repository's schedules hours late or not at all, so the heartbeat is the
+    // scheduler that keeps the Meta passes going; each pass keeps its own claim, so the GitHub knock can still run too.
+    try { await metaHeartbeat(db, clock()); } catch { /* never fails the heartbeat; the next minute tries again */ }
     return ok({ ok: true });
   });
 
