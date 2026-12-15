@@ -4,9 +4,7 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide Text;
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pinenacl/ed25519.dart' as nacl;
@@ -15,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../jph/theme/app_colors.dart';
 import '../jph/widgets/glass_dialog.dart';
 import 'platform_info.dart';
+import 'self_restart.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// Automatic updates for the Windows app (VALUNIVO.exe). Android keeps its own updater (AppUpdater).
@@ -23,8 +22,8 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 ///    The signature is checked against the public key compiled into this build BEFORE anything in it is used.
 /// 2. A newer build is downloaded quietly in the background (small status chip); size + SHA-256 must match the
 ///    signed manifest, otherwise the file is thrown away.
-/// 3. When it is ready: restart now (asked) — or automatically when nobody is signed in and the app is idle —
-///    or on the next close. VALUNIVO closes first; the bundled helper (VALUNIVO-Updater.exe) checks the installer
+/// 3. When it is ready: restart now (asked) — or automatically when nobody uses it (self_restart.dart; a minute is
+///    enough when nobody is signed in) — or on the next close. VALUNIVO closes first; the bundled helper (VALUNIVO-Updater.exe) checks the installer
 ///    again, backs up the app, installs, reopens VALUNIVO and waits for it to report healthy. If anything fails it
 ///    restores the backup and reopens the previous version.
 /// Never downgrades unless the signed manifest itself says it is a rollback release. Settings, the sign-in
@@ -51,15 +50,15 @@ class WindowsUpdater {
       })
       .where((k) => k.length == 32)
       .toList();
-  static const Duration _every = Duration(hours: 4);
+  static const Duration _every = Duration(hours: 1);
   static const Duration _idleForAutoRestart = Duration(seconds: 60);
 
   final ValueNotifier<WinUpdateState> state = ValueNotifier(const WinUpdateState.idle());
   GlobalKey<NavigatorState>? _nav;
   bool Function() _signedIn = () => true;
   Timer? _timer, _safeTimer;
-  bool _busy = false, _asked = false, _applying = false;
-  DateTime _lastInput = DateTime.now();
+  bool _busy = false, _asked = false, _asking = false, _applying = false;
+  bool _openWhenAsked = false; // a page / form was open when the restart was offered (the offer itself is a dialog too)
   int _mine = 0;
   _Ready? _ready;
   AppLifecycleListener? _exitListener;
@@ -81,11 +80,7 @@ class WindowsUpdater {
       return;
     }
     // remember when the person last used mouse / keyboard (an automatic restart only happens when idle)
-    GestureBinding.instance.pointerRouter.addGlobalRoute((_) => _lastInput = DateTime.now());
-    HardwareKeyboard.instance.addHandler((_) {
-      _lastInput = DateTime.now();
-      return false;
-    });
+    Idle.watch();
     _exitListener = AppLifecycleListener(onExitRequested: _onExitRequested);
     Future.delayed(const Duration(seconds: 6), () => check());
     _timer = Timer.periodic(_every, (_) => check());
@@ -212,10 +207,12 @@ class WindowsUpdater {
   void _onReady() {
     final r = _ready;
     if (r == null || _applying) return;
-    // safe to restart on its own: nobody signed in and no mouse / keyboard for a minute
+    // safe to restart on its own: nobody signed in and no mouse / keyboard for a minute, or left open and unused
     _safeTimer ??= Timer.periodic(const Duration(seconds: 10), (_) {
-      if (_ready != null && !_applying && !_signedIn() && DateTime.now().difference(_lastInput) >= _idleForAutoRestart) {
-        _log('nobody signed in and idle — restarting to update automatically');
+      if (_ready == null || _applying) return;
+      final open = _asking ? _openWhenAsked : (_nav?.currentState?.canPop() ?? false);
+      if (_signedIn() ? Idle.mayRestart(Idle.time, somethingOpen: open) : Idle.time >= _idleForAutoRestart) {
+        _log('${_signedIn() ? 'left open and unused' : 'nobody signed in and idle'} — restarting to update automatically');
         unawaited(apply(relaunch: true));
       }
     });
@@ -227,6 +224,8 @@ class WindowsUpdater {
     final r = _ready;
     if (ctx == null || r == null || _asked) return;
     _asked = true;
+    _openWhenAsked = _nav?.currentState?.canPop() ?? false;
+    _asking = true;
     showDialog<bool>(
       context: ctx,
       builder: (c) => Directionality(
@@ -248,6 +247,7 @@ class WindowsUpdater {
         ),
       ),
     ).then((now) {
+      _asking = false;
       if (now == true) unawaited(apply(relaunch: true));
     });
   }
