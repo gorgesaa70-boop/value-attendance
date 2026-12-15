@@ -334,18 +334,22 @@ export async function installSplitTriggers(db: Db, domain: Domain) {
  * The same check, each database once per process and only before its first use (2026-12-15): a new instance used to check —
  * and wake — all four for a request that needs one.
  */
-const checked = new WeakMap<Dbs, { opts: { leastPrivilege?: boolean }; done: Map<Domain, Promise<void>> }>();
-export function checkOnUse(dbs: Dbs, opts: { leastPrivilege?: boolean }) { checked.set(dbs, { opts, done: new Map() }); }
-export async function ready(dbs: Dbs, d: Domain): Promise<void> {
-  const c = checked.get(dbs);
-  if (!c) return;
-  let p = c.done.get(d);
-  if (!p) {
-    p = checkIdentity(dbs, { ...c.opts, only: d }).catch((e) => { c.done.delete(d); throw e; });
-    c.done.set(d, p);
-  }
-  return p;
+export type Ready = (d: Domain) => Promise<void>;
+const relayReady = new WeakMap<Dbs, Ready>();
+export function checkOnUse(dbs: Dbs, opts: { leastPrivilege?: boolean }): Ready {
+  const done = new Map<Domain, Promise<void>>();
+  const ready: Ready = (d) => {
+    let p = done.get(d);
+    if (!p) {
+      p = checkIdentity(dbs, { ...opts, only: d }).catch((e) => { done.delete(d); throw e; });
+      done.set(d, p);
+    }
+    return p;
+  };
+  if (!relayReady.has(dbs)) relayReady.set(dbs, ready);   // the relay (below) goes to these connections without the router
+  return ready;
 }
+const ready = async (dbs: Dbs, d: Domain) => relayReady.get(dbs)?.(d);
 
 /** refuses to start the split when a connection string points at the wrong database (or two domains at one) */
 export async function checkIdentity(dbs: Dbs, opts: { leastPrivilege?: boolean; only?: Domain } = {}) {

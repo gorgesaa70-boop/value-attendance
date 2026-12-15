@@ -1,7 +1,7 @@
 import type { Db, Q } from './db.ts';
 import type { Dbs } from './db-split.ts';
 import { TABLE_DOMAIN, type Domain } from './db-domains.ts';
-import { markSplit, WRITES_OUTBOX, drain, checkOnUse, ready, outboxJob, OUTBOX_LOOK_MINUTES, type NotifyEvent } from './split/outbox.ts';
+import { markSplit, WRITES_OUTBOX, drain, checkOnUse, outboxJob, OUTBOX_LOOK_MINUTES, type NotifyEvent } from './split/outbox.ts';
 import { currentJob, jobsInstalled, markDue, settleDue } from './split/jobs.ts';
 import { valueAqarChanged } from './lib/bell.ts';
 
@@ -117,7 +117,7 @@ export function relayAfterCommit(dbs: Dbs) {
 export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {}): Db {
   if (!split) return dbs.core;
   const afterCommit = opts.afterCommit ?? relayAfterCommit(dbs);
-  if (opts.checkIdentity !== false) checkOnUse(dbs, { leastPrivilege: opts.leastPrivilege });
+  const ready = opts.checkIdentity === false ? async () => {} : checkOnUse(dbs, { leastPrivilege: opts.leastPrivilege });
   /** after a commit that changed something: the crm jobs look again at the next beat; Value Aqar hears of a new change */
   const changed = async (d: Domain) => {
     try {
@@ -139,10 +139,10 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
     if (!current && at && !PER_DB_REF.test(sql)) return at;
     return current ?? 'core';
   };
-  const on = (d: Domain): Q => ({ query: async (t: string, v?: unknown[]) => { await ready(dbs, d); return dbs.of(d).query(t, v); } }) as Q;
+  const on = (d: Domain): Q => ({ query: async (t: string, v?: unknown[]) => { await ready(d); return dbs.of(d).query(t, v); } }) as Q;
   const router: Db = markSplit({
     query: async (t: string, v?: unknown[]) => {
-      const d = pick(t); await ready(dbs, d);
+      const d = pick(t); await ready(d);
       const out = await dbs.of(d).query(t, v);
       if (emits(t, route(t))) await afterCommit(d);
       if (WRITE.test(t)) await changed(d);
@@ -153,7 +153,7 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
       let domain: Domain | null = null; let wrote = false; let locked = false; let emitted = false;
       let open: { d: Domain; q: Q; done: (ok: boolean) => Promise<void> } | null = null;
       const begin = async (d: Domain) => {
-        await ready(dbs, d);
+        await ready(d);
         let release!: (ok: boolean) => void; let opened!: (q: Q) => void;
         const qReady = new Promise<Q>((res) => { opened = res; });
         const finished = dbs.of(d).tx((q) => { opened(q); return new Promise<void>((res, rej) => { release = (ok) => (ok ? res() : rej(new Error('rollback'))); }); });

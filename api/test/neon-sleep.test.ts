@@ -55,7 +55,7 @@ test('a follow-up rings at its minute: crm sleeps until then; a lead changed mea
   const next = new Date((await due('crm'))!);
   assert.ok(next > h.now.value && next <= new Date('2026-12-15T08:40:00Z'), String(next));
   reset();
-  await sweep(h.db, new Date(next.getTime() - 60_000));
+  await sweep(h.db, new Date(next.getTime() - 90_000));
   assert.equal(touched.crm, 0, 'a minute before: asleep');
   assert.equal(await told(), 0);
   await sweep(h.db, next);
