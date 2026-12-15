@@ -18,11 +18,11 @@ function store() {
 const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-222222222222';
 const NIGHT = new Date('2026-12-15T20:10:00Z'); // Tuesday 22:10 in Cairo
 
-test('quiet hours: 21:00–08:00 Cairo and all of Friday; summer time too', () => {
+test('quiet hours: 19:30–09:30 Cairo and all of Friday; summer time too', () => {
   const q = (s: string) => quiet(new Date(s));
-  assert.deepEqual([q('2026-12-15T18:59:00Z'), q('2026-12-15T19:00:00Z'), q('2026-12-16T05:59:00Z'), q('2026-12-16T06:00:00Z')], [false, true, true, false]);
+  assert.deepEqual([q('2026-12-15T17:29:00Z'), q('2026-12-15T17:30:00Z'), q('2026-12-16T07:29:00Z'), q('2026-12-16T07:30:00Z')], [false, true, true, false]);
   assert.equal(q('2026-12-18T10:00:00Z'), true, 'Friday noon');
-  assert.equal(q('2027-07-06T18:00:00Z'), true, '21:00 in summer (UTC+3)');
+  assert.equal(q('2027-07-06T16:30:00Z'), true, '19:30 in summer (UTC+3)');
 });
 
 test('the bell is given only when it is set up, in the quiet hours, to the end of the hour; each person has their own', () => {
@@ -31,6 +31,8 @@ test('the bell is given only when it is set up, in the quiet hours, to the end o
   assert.equal(bellFor(A, new Date('2026-12-15T10:00:00Z')), null, 'working hours: nothing changes');
   const a = bellFor(A, NIGHT)!;
   assert.equal(a.seconds, 50 * 60);
+  assert.equal(bellFor(A, new Date('2026-12-15T21:10:00Z'), 3)!.seconds, 170 * 60, 'a newer app: every third hour, the same moment for all');
+  assert.equal(bellFor(A, new Date('2026-12-16T07:10:00Z'), 3)!.seconds, 20 * 60, 'never past 09:30');
   assert.match(a.url, /^https:\/\/mirror\.test\/__bell\/[0-9a-f]{32}$/);
   assert.ok(!a.url.includes(A.slice(0, 8)), 'never the employee id');
   assert.notEqual(a.url, bellFor(B, NIGHT)!.url);

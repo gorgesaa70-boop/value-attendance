@@ -1,7 +1,9 @@
 import type { Db, Q } from './db.ts';
 import type { Dbs } from './db-split.ts';
 import { TABLE_DOMAIN, type Domain } from './db-domains.ts';
-import { markSplit, WRITES_OUTBOX, drain, checkIdentity, type NotifyEvent } from './split/outbox.ts';
+import { markSplit, WRITES_OUTBOX, drain, checkOnUse, ready, outboxJob, OUTBOX_LOOK_MINUTES, type NotifyEvent } from './split/outbox.ts';
+import { currentJob, jobsInstalled, markDue, settleDue } from './split/jobs.ts';
+import { valueAqarChanged } from './lib/bell.ts';
 
 /**
  * Statement router for the 4 databases (plan phase 1). Every module keeps calling ctx.db; the router sends each
@@ -102,8 +104,11 @@ export interface RouterOptions {
 export function relayAfterCommit(dbs: Dbs) {
   const deliver = async (q: Q, n: NotifyEvent) => (await import('./modules/notify.ts')).notify(q, n);
   return async (domain: Domain) => {
+    // said to core first, so the heartbeat knows where to look if this instance ends before the delivery does
+    const told = domain !== 'core' && await jobsInstalled(dbs.core).then((y) => y && markDue(dbs.core, outboxJob(domain)).then(() => true)).catch(() => false);
     try {
       const r = await drain(dbs, domain, deliver);
+      if (told && !r.failed) await settleDue(dbs.core, outboxJob(domain), new Date(Date.now() + OUTBOX_LOOK_MINUTES * 60_000)).catch(() => undefined);
       if (r.errors.length) console.error({ outbox: domain, failed: r.failed, errors: r.errors.slice(0, 3) });
     } catch (e) { console.error({ outbox: domain, error: (e as Error).message }); }
   };
@@ -112,8 +117,14 @@ export function relayAfterCommit(dbs: Dbs) {
 export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {}): Db {
   if (!split) return dbs.core;
   const afterCommit = opts.afterCommit ?? relayAfterCommit(dbs);
-  let identity: Promise<void> | null = opts.checkIdentity === false ? Promise.resolve() : null;
-  const ready = () => (identity ??= checkIdentity(dbs, { leastPrivilege: opts.leastPrivilege }).catch((e) => { identity = null; throw e; }));
+  if (opts.checkIdentity !== false) checkOnUse(dbs, { leastPrivilege: opts.leastPrivilege });
+  /** after a commit that changed something: the crm jobs look again at the next beat; Value Aqar hears of a new change */
+  const changed = async (d: Domain) => {
+    try {
+      if (d === 'crm' && currentJob() !== 'crm' && await jobsInstalled(dbs.core)) await markDue(dbs.core, 'crm');
+      if (d === 'realestate') await valueAqarChanged(dbs.realestate);
+    } catch (e) { console.error({ changed: d, error: (e as Error).message }); }   // the safety look finds it
+  };
   /** a statement that leaves an event in the outbox of its database: a replicated row written, or notify() */
   const emits = (t: string, r: Routed) => r.writesReplica || WRITES_OUTBOX.test(t);
   const pick = (sql: string, current?: Domain): Domain => {
@@ -128,22 +139,24 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
     if (!current && at && !PER_DB_REF.test(sql)) return at;
     return current ?? 'core';
   };
+  const on = (d: Domain): Q => ({ query: async (t: string, v?: unknown[]) => { await ready(dbs, d); return dbs.of(d).query(t, v); } }) as Q;
   const router: Db = markSplit({
     query: async (t: string, v?: unknown[]) => {
-      await ready();
-      const d = pick(t); const out = await dbs.of(d).query(t, v);
+      const d = pick(t); await ready(dbs, d);
+      const out = await dbs.of(d).query(t, v);
       if (emits(t, route(t))) await afterCommit(d);
+      if (WRITE.test(t)) await changed(d);
       return out;
     },
     async tx(fn) {
-      await ready();
       // the transaction starts on core and moves to the first domain it needs, as long as it has only READ so far
       let domain: Domain | null = null; let wrote = false; let locked = false; let emitted = false;
       let open: { d: Domain; q: Q; done: (ok: boolean) => Promise<void> } | null = null;
       const begin = async (d: Domain) => {
-        let release!: (ok: boolean) => void; let ready!: (q: Q) => void;
-        const qReady = new Promise<Q>((res) => { ready = res; });
-        const finished = dbs.of(d).tx((q) => { ready(q); return new Promise<void>((res, rej) => { release = (ok) => (ok ? res() : rej(new Error('rollback'))); }); });
+        await ready(dbs, d);
+        let release!: (ok: boolean) => void; let opened!: (q: Q) => void;
+        const qReady = new Promise<Q>((res) => { opened = res; });
+        const finished = dbs.of(d).tx((q) => { opened(q); return new Promise<void>((res, rej) => { release = (ok) => (ok ? res() : rej(new Error('rollback'))); }); });
         const q = await qReady;
         open = { d, q, done: async (ok) => { release(ok); await finished.catch((e) => { if (ok) throw e; }); } };
       };
@@ -168,12 +181,13 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
           if (emits(t, r)) emitted = true;
           return open!.q.query(t, v);
         },
-      } as Q, { domain: () => domain, side: (): Q => router, on: (d: Domain): Q => dbs.of(d), pin: (d: Domain) => place(d, `pin ${d}`) });
+      } as Q, { domain: () => domain, side: (): Q => router, on, pin: (d: Domain) => place(d, `pin ${d}`) });
       let committed: Domain | null = null;
       try {
         const out = await fn(q);
         if (open) { const o = open as { d: Domain; done: (ok: boolean) => Promise<void> }; await o.done(true); committed = o.d; }
         if (emitted && committed) await afterCommit(committed);
+        if (wrote && committed) await changed(committed);
         return out;
       } catch (e) {
         if (open && !committed) await (open as { done: (ok: boolean) => Promise<void> }).done(false).catch(() => {});
@@ -181,6 +195,6 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
       }
     },
     end: () => dbs.end(),
-  } as Db, { domain: () => null, side: (): Q => router, on: (d: Domain): Q => dbs.of(d), pin: async () => {} });
+  } as Db, { domain: () => null, side: (): Q => router, on, pin: async () => {} });
   return router;
 }

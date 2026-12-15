@@ -1,12 +1,12 @@
 name: File storage health (orphan / unfinished uploads alert)
-# Asks the API's read-only /admin/files/health (counts only — never a key, a name or a file) every hour in working hours.
+# Asks the API's read-only /admin/files/health (counts only — never a key, a name or a file) once a working day.
 # The run FAILS — and GitHub e-mails the repository owner — while the API reports `alert: true`: a storage write that did
 # not finish (orphan, or a pending upload past its window) or a stored file never linked to its record for over an hour.
 # Before migration 091 is installed the API answers installed:false and this passes. Uses the API host's BACKUP_TOKEN
 # (repository secret BACKUP_TOKEN, the same value as on Vercel); without it the run FAILS (never a silent pass).
 on:
   schedule:
-    - cron: '17 6-17 * * 0-4,6'   # UTC (Cairo = UTC+2), working hours, Saturday–Thursday
+    - cron: '17 10 * * 0-4,6'   # 12:17 Cairo, Saturday–Thursday — once a day: it reads all four databases
   workflow_dispatch:
 permissions: {}
 concurrency: { group: files-health, cancel-in-progress: true }

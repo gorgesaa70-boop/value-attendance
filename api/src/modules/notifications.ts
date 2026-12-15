@@ -26,7 +26,7 @@ export const notificationsModule: Module = (r, { db, clock }) => {
     const rows = await db.query(`SELECT id, type, title, body, entity, entity_id, read_at, created_at FROM notifications
       WHERE recipient_id = $1 ${unreadOnly ? 'AND read_at IS NULL' : ''} ORDER BY created_at DESC LIMIT 100`, [a.id]);
     const unread = await db.query(`SELECT count(*)::int AS n FROM notifications WHERE recipient_id = $1 AND read_at IS NULL`, [a.id]);
-    return ok({ notifications: rows.rows, unread: unread.rows[0].n, bell: bellFor(a.id, clock()) });
+    return ok({ notifications: rows.rows, unread: unread.rows[0].n, bell: bellFor(a.id, clock(), req.query.get('bell') === '3' ? 3 : 1) });
   });
   r.post('/notifications/:id/read', async (req) => {
     const a = await authenticate(db, req);

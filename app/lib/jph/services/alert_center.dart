@@ -248,6 +248,8 @@ class AlertCenter with WidgetsBindingObserver {
   int _ticks = 0;
   /// quiet hours: asks the bell, not the database, until something comes
   static final bell = Bell();
+  /// the unread list changed: a card that waits for something reads it again (instead of asking every few seconds)
+  static final news = ValueNotifier<String>('');
   bool _wifiBusy = false;
 
   /// The phone joined the office Wi-Fi while the employee is out on a permission / visit: «تم العودة» by itself, and
@@ -376,9 +378,10 @@ class AlertCenter with WidgetsBindingObserver {
       await Push.sync(JphBridge.api);
       if (JphBridge.myId != _who) bell.forget();
       if (tick && !await bell.shouldAsk()) return;
-      final r = await JphBridge.api.get('/notifications', {'unread': '1'});
+      final r = await JphBridge.api.get('/notifications', {'unread': '1', 'bell': '3'}); // 3: this app may watch the bell for 3 hours
       bell.learn(r['_offline'] == true ? null : r['bell']); // (a remembered answer's bell is an old one)
       final list = ((r['notifications'] as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+      news.value = '${list.length}|${list.isEmpty ? '' : list.first['id']}';
       // only what came after the app started (not the unread history): see [freshOf]
       if (JphBridge.myId != _who) {
         _who = JphBridge.myId;
