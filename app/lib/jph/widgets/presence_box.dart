@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart' hide Text;
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
+import '../services/alert_center.dart';
 import '../services/api_service.dart';
 import '../pages/leads/leads_api.dart' show lget, lm, ll;
 import 'call_employee_sheet.dart';
@@ -34,7 +35,7 @@ class _PresenceBoxState extends State<PresenceBox> {
     super.initState();
     _load();
     // 2026-12-07: where people are changes while the dashboard stays open — read again every minute
-    _tick = Timer.periodic(const Duration(minutes: 1), (_) { if (mounted) _load(); });
+    _tick = Timer.periodic(const Duration(minutes: 1), (_) { if (mounted && !AlertCenter.bell.asleep()) _load(); });
   }
 
   @override

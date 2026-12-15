@@ -4,6 +4,7 @@ import { notFound } from '../http/errors.ts';
 import { isUuid } from '../http/validate.ts';
 import { authenticate } from '../auth/context.ts';
 import { syncPartnerNotifications } from './partners.ts';
+import { bellFor } from '../lib/bell.ts';
 
 /** 105 — a company's media buyer never sees its money (payments waiting for its code, payments received) */
 const noMoney = (role: string | undefined) => (role === 'media_buyer' ? `AND entity IS DISTINCT FROM 'cash_expense' AND type NOT IN ('payment_otp', 'payment_received')` : '');
@@ -25,7 +26,7 @@ export const notificationsModule: Module = (r, { db, clock }) => {
     const rows = await db.query(`SELECT id, type, title, body, entity, entity_id, read_at, created_at FROM notifications
       WHERE recipient_id = $1 ${unreadOnly ? 'AND read_at IS NULL' : ''} ORDER BY created_at DESC LIMIT 100`, [a.id]);
     const unread = await db.query(`SELECT count(*)::int AS n FROM notifications WHERE recipient_id = $1 AND read_at IS NULL`, [a.id]);
-    return ok({ notifications: rows.rows, unread: unread.rows[0].n });
+    return ok({ notifications: rows.rows, unread: unread.rows[0].n, bell: bellFor(a.id, clock()) });
   });
   r.post('/notifications/:id/read', async (req) => {
     const a = await authenticate(db, req);

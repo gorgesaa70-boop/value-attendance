@@ -12,6 +12,7 @@ import '../widgets/outing_dialogs.dart';
 import '../widgets/notification_targets.dart';
 import '../pages/attendance/attendance_report_page.dart';
 import '../../core/web_push.dart';
+import '../../core/bell.dart';
 import 'api_service.dart';
 import '../../core/api.dart';
 import 'jph_bridge.dart';
@@ -245,13 +246,15 @@ class AlertCenter with WidgetsBindingObserver {
     return best;
   }
   int _ticks = 0;
+  /// quiet hours: asks the bell, not the database, until something comes
+  static final bell = Bell();
   bool _wifiBusy = false;
 
   /// The phone joined the office Wi-Fi while the employee is out on a permission / visit: «تم العودة» by itself, and
   /// the check-in if he hasn't checked in today (the server checks the Wi-Fi and the location like a check-in). While
   /// the app is open; with it closed, the shift's background follow-up returns him once he is checked in.
   Future<void> wifiReturn() async {
-    if (_wifiBusy || !_foreground || !JphBridge.session.signedIn) return;
+    if (_wifiBusy || !_foreground || bell.asleep() || !JphBridge.session.signedIn) return;
     _wifiBusy = true;
     try {
       final r = await ApiService.post({'action': 'outing_wifi_return'});
@@ -302,7 +305,7 @@ class AlertCenter with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _restoreSeen();
     _timer = Timer.periodic(const Duration(seconds: 20), (_) {
-      poll();
+      poll(tick: true);
       if (++_ticks % 3 == 0) wifiReturn(); // every minute: back on the office Wi-Fi during a permission / visit
     });
     Push.onMessage = poll; // a phone push while the app is open → ring + dialog now
@@ -363,13 +366,18 @@ class AlertCenter with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> poll() async {
+  /// [tick]: the 20-second timer — in the quiet hours it goes to the server only when the bell rang
+  Future<void> poll({bool tick = false}) async {
     if (_busy || !JphBridge.session.signedIn) return;
     _busy = true;
+    if (!tick) bell.wake(); // opened, or a push came: the open screens look too
     try {
       await _flushOffline();
       await Push.sync(JphBridge.api);
+      if (JphBridge.myId != _who) bell.forget();
+      if (tick && !await bell.shouldAsk()) return;
       final r = await JphBridge.api.get('/notifications', {'unread': '1'});
+      bell.learn(r['_offline'] == true ? null : r['bell']); // (a remembered answer's bell is an old one)
       final list = ((r['notifications'] as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       // only what came after the app started (not the unread history): see [freshOf]
       if (JphBridge.myId != _who) {

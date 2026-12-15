@@ -1585,7 +1585,7 @@ class _PendingSalesMoneyCardState extends State<PendingSalesMoneyCard> {
     super.initState();
     if (!_can) return;
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 45), (_) => _load());
+    _timer = Timer.periodic(const Duration(seconds: 45), (_) { if (!AlertCenter.bell.asleep()) _load(); });
   }
 
   @override
