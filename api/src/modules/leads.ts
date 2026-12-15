@@ -363,6 +363,19 @@ export const leadsModule: Module = (r, { db, clock }) => {
     if (rating && ['hot', 'warm', 'cold'].includes(rating)) add((i) => `l.rating = $${i}`, rating);
     if (qs.get('noAnswer') === '1') base.push(`l.no_answer_count > 0`);
     if (qs.get('noAction') === '1') base.push(`l.last_action_at IS NULL`);
+    // the numbers strip of «لوحة السيلز» opens its own leads (2026-12-14): today = Cairo's day of the request
+    const day = (x: string, i: number) => `(${x} AT TIME ZONE 'Africa/Cairo')::date = ($${i}::timestamptz AT TIME ZONE 'Africa/Cairo')::date`;
+    const ACTIVITY: Record<string, (i: number) => string> = {
+      calls: (i) => `EXISTS (SELECT 1 FROM lead_logs g WHERE g.lead_id = l.id AND g.kind = 'call' AND ${day('g.created_at', i)})`,
+      whatsapp: (i) => `EXISTS (SELECT 1 FROM lead_logs g WHERE g.lead_id = l.id AND g.kind = 'whatsapp' AND ${day('g.created_at', i)})`,
+      created: (i) => day('l.created_at', i),
+      answered: (i) => `EXISTS (SELECT 1 FROM lead_actions x WHERE x.lead_id = l.id AND x.answered AND NOT x.auto AND ${day('x.created_at', i)})`,
+      noAnswer: (i) => `EXISTS (SELECT 1 FROM lead_actions x WHERE x.lead_id = l.id AND x.answered = false AND NOT x.auto AND ${day('x.created_at', i)})`,
+      responded: (i) => `l.assigned_at >= $${i}::timestamptz - interval '7 days'
+        AND EXISTS (SELECT 1 FROM lead_actions x WHERE x.lead_id = l.id AND NOT x.auto AND x.created_at >= l.assigned_at)`,
+    };
+    const activity = qs.get('activity') ?? '';
+    if (ACTIVITY[activity]) add(ACTIVITY[activity], now);
     const search = (qs.get('q') ?? '').trim();
     if (search) {
       const digits = phoneNorm(search);

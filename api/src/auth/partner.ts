@@ -22,12 +22,13 @@ export interface Partner {
   role: PartnerRole;
 }
 
-export type PartnerRole = 'owner' | 'manager' | 'media_buyer';
+/** 129 (owner 2026-12-14): moderator = مودريتور — a media buyer's reach (campaigns, Meta, leads), never money or the team */
+export type PartnerRole = 'owner' | 'manager' | 'media_buyer' | 'moderator';
 
 /** the money side (percentage, monthly fee, contract, payments and their codes, money notifications): never a media buyer */
-export const canFinance = (p: { role: PartnerRole }) => p.role !== 'media_buyer';
+export const canFinance = (p: { role: PartnerRole }) => p.role === 'owner' || p.role === 'manager';
 /** the company's team accounts: its own sign-in and its managers */
-export const canManageTeam = (p: { role: PartnerRole }) => p.role !== 'media_buyer';
+export const canManageTeam = (p: { role: PartnerRole }) => p.role === 'owner' || p.role === 'manager';
 /** the company's own sign-in (its e-mail / mobile, password): only that sign-in changes it */
 export const isCompanyLogin = (p: { userId: string | null }) => p.userId === null;
 

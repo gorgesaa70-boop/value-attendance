@@ -70,6 +70,31 @@ class PaymentVoucher {
     };
   }
 
+  /// 2026-12-14 (owner): «إيصال استلام نقدية» of a collection (التحصيلات) — like an expense's «إيصال صرف», signed by
+  /// whoever paid and whoever received the money. Its own template type (a customized expense voucher never prints it).
+  static Map<String, dynamic> receipt(Map<String, dynamic> r) {
+    final amount = r['amount'] is num ? r['amount'] as num : num.tryParse('${r['amount']}') ?? 0;
+    final purpose = '${r['purpose'] ?? ''}'.trim();
+    final kind = '${r['kindAr'] ?? ''}'.trim();
+    const methods = {'cash': 'نقداً', 'bank_transfer': 'تحويل بنكي', 'cheque': 'شيك', 'card': 'كارت', 'wallet': 'محفظة'};
+    final method = methods['${r['paymentMethod'] ?? 'cash'}'] ?? 'نقداً';
+    return {
+      'voucherTitle': 'إيصال استلام نقدية', 'refNo': r['receiptNo'] ?? r['refNo'], 'occurredAt': r['occurredAt'], 'amount': amount.abs(),
+      'rows': [
+        ['استلمنا من السيد / ة', '${r['payerName'] ?? ''}'],
+        if ('${r['payerPhone'] ?? ''}'.trim().isNotEmpty) ['موبايل', '${r['payerPhone']}'],
+        ['__amount', ''],
+        ['وذلك عن', [kind, purpose].where((x) => x.isNotEmpty).join(' — ')],
+        ['طريقة الدفع', method],
+        if (r['actualRecipientName'] != null) ['استلمها', '${r['actualRecipientName']}'],
+      ],
+      'signers': ['الدافع', 'المستلم', 'المحاسب'],
+      'fileName': 'إيصال استلام ${r['receiptNo'] ?? ''} - ${r['payerName'] ?? ''}',
+      'docType': 'voucher_receipt', 'docSource': 'receipt:${r['id'] ?? r['receiptNo'] ?? ''}',
+      'docValues': {'payer_name': '${r['payerName'] ?? ''}', 'purpose': [kind, purpose].where((x) => x.isNotEmpty).join(' — '), 'payment_method': method},
+    };
+  }
+
   /// 2026-12-03 (owner): a marketing company's monthly fee («راتب ثابت») — printed BEFORE paying it, signed on handing over
   static Map<String, dynamic> company(Map<String, dynamic> c, String month) {
     final fixed = c['kind'] != 'commission';

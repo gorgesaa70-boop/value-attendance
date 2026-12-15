@@ -187,7 +187,8 @@ class _LeadsDashboardPageState extends State<LeadsDashboardPage> {
                           await openLead(context, id);
                           _load();
                         },
-                        openTasks: () => _open(const TasksPage()));
+                        openTasks: () => _open(const TasksPage()),
+                        openList: (activity, title) => _open(LeadsListPage(activity: activity, activityTitle: title)));
                     return <Widget>[
                       const SizedBox(height: 14),
                       cards.kpis(),

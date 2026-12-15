@@ -1657,6 +1657,17 @@ class _ReceiptsTabState extends State<_ReceiptsTab> {
               ]),
               if (x['status'] == 'reversed')
                 Padding(padding: const EdgeInsets.only(top: 6), child: JphUi.chip('اتعكس: ${x['reverseReason'] ?? ''}', Ar.grey)),
+              // 2026-12-14: each collection prints its «إيصال استلام» (as an expense prints its «إيصال صرف»)
+              if (x['status'] == 'posted' && ApiService.can('cash.receipt_print'))
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => PaymentVoucherPage(expense: PaymentVoucher.receipt(x.cast<String, dynamic>())))),
+                    icon: const Icon(Icons.print_rounded, size: 18),
+                    label: const Text('طباعة إيصال استلام'),
+                  ),
+                ),
               if (widget.can['reverse'] == true && x['status'] == 'posted')
                 Align(
                   alignment: AlignmentDirectional.centerEnd,

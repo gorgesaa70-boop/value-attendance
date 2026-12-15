@@ -34,6 +34,8 @@ const STATUS_AR: Record<string, string> = {
 const fmt = (v: number) => `${v.toLocaleString('en-US', { maximumFractionDigits: 2 })} جنيه`;
 
 const canManage = (a: Actor) => canOffice(a);                       // المالك / المدير العام
+/** شركات التسويق: the office, or whoever holds marketing.companies (129 — the administrative officer) */
+const canManageCompanies = (a: Actor) => canManage(a) || has(a, 'marketing.companies');
 const canReserve = (a: Actor) => has(a, 'exclusive.reserve') || canManage(a);
 const canSeeAll = (a: Actor) => canManage(a) || canHrOperate(a);
 /** the projects' money (owner's trust and dues, office / staff / marketing commission, statement) — on its own permission */
@@ -1912,8 +1914,8 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
 
   r.get('/marketing-companies', async (req) => {
     const a = await authenticate(db, req);
-    if (!canReserve(a) && !canSeeAll(a)) throw forbidden();
-    const rows = await db.query(`SELECT * FROM marketing_companies ${canManage(a) ? '' : `WHERE status = 'active'`} ORDER BY status, name`);
+    if (!canReserve(a) && !canSeeAll(a) && !canManageCompanies(a)) throw forbidden();
+    const rows = await db.query(`SELECT * FROM marketing_companies ${canManageCompanies(a) ? '' : `WHERE status = 'active'`} ORDER BY status, name`);
     let totals: Record<string, any> = {};
     if (canFinance(a)) {
       const t = await db.query(`
@@ -1926,12 +1928,12 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       totals = Object.fromEntries(t.rows.map((x) => [x.id, { earned: r2(n(x.earned)), paid: r2(n(x.paid)), units: x.units,
         due: r2(Math.max(n(x.earned) - n(x.paid), 0)) }]));
     }
-    return ok({ companies: rows.rows.map((m) => ({ ...shapeMk(m), totals: totals[m.id] })), canManage: canManage(a) });
+    return ok({ companies: rows.rows.map((m) => ({ ...shapeMk(m), totals: totals[m.id] })), canManage: canManageCompanies(a) });
   });
 
   r.post('/marketing-companies', async (req) => {
     const a = await authenticate(db, req);
-    if (!canManage(a)) throw forbidden();
+    if (!canManageCompanies(a)) throw forbidden();
     const b = obj(req.body);
     const name = str(b, 'name', { min: 2, max: 120 })!.trim();
     const kind = oneOf(b, 'kind', ['fixed', 'commission'] as const)!;
@@ -1948,7 +1950,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
 
   r.patch('/marketing-companies/:id', async (req) => {
     const a = await authenticate(db, req);
-    if (!canManage(a)) throw forbidden();
+    if (!canManageCompanies(a)) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const m = await db.tx(async (q) => {

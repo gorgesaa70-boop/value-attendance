@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart' hide Text;
 
 import '../pages/leads/leads_api.dart';
+import 'employee_devices.dart';
 import 'glass_ui.dart';
 import 'jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
@@ -15,7 +16,12 @@ class CompanyTeamBox extends StatefulWidget {
   final bool isDark;
   const CompanyTeamBox({super.key, required this.basePath, required this.isDark});
 
-  static const roles = {'manager': 'مدير عام', 'media_buyer': 'ميديا باير'};
+  static const roles = {'manager': 'مدير عام', 'media_buyer': 'ميديا باير', 'moderator': 'مودريتور'};
+  static const roleHelp = {
+    'manager': 'الحملات والليدز والمدفوعات وأكواد الصرف وحسابات الفريق — من غير مربع المحاسبة والمستندات (لحساب الشركة نفسه بس)',
+    'media_buyer': 'الحملات والليدز وأرقامهم وإضافة ليد / حملة — من غير النسبة والمبلغ الشهري والعقد والمدفوعات وأكوادها',
+    'moderator': 'متابعة الليدز والردود على الحملات وأرقام العملاء — من غير المدفوعات وحسابات الفريق',
+  };
 
   @override
   State<CompanyTeamBox> createState() => _CompanyTeamBoxState();
@@ -64,21 +70,14 @@ class _CompanyTeamBoxState extends State<CompanyTeamBox> {
     final saved = await leadForm(context, isDark, u == null ? 'حساب جديد للشركة' : 'تعديل حساب ${u['name']}', (set) => [
       JphUi.input(isDark: isDark, label: 'الاسم', controller: name, icon: Icons.person_rounded, big: false),
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('نوع الحساب', style: TextStyle(fontWeight: FontWeight.w700, color: JphUi.sub(isDark))),
-        const SizedBox(height: 6),
-        Wrap(spacing: 8, children: [
-          for (final e in CompanyTeamBox.roles.entries)
-            ChoiceChip(
-              label: Text(e.value),
-              selected: role == e.key,
-              onSelected: self ? null : (_) => set(() => role = e.key),
-            ),
-        ]),
+        DropdownButtonFormField<String>(
+          value: CompanyTeamBox.roles.containsKey(role) ? role : null,
+          decoration: InputDecoration(labelText: 'نوع الحساب', prefixIcon: const Icon(Icons.badge_rounded), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
+          items: [for (final e in CompanyTeamBox.roles.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+          onChanged: self ? null : (v) => set(() => role = v ?? role),
+        ),
         const SizedBox(height: 4),
-        Text(role == 'media_buyer'
-            ? 'الحملات والليدز وأرقامهم وإضافة ليد / حملة — من غير النسبة والمبلغ الشهري والعقد والمدفوعات وأكوادها'
-            : 'الحملات والليدز والمدفوعات وأكواد الصرف وحسابات الفريق — من غير مربع المحاسبة والمستندات (لحساب الشركة نفسه بس)',
-            style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+        Text(CompanyTeamBox.roleHelp[role] ?? '', style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
       ]),
       JphUi.input(isDark: isDark, label: 'الإيميل (للدخول)', controller: email, icon: Icons.email_rounded, big: false),
       JphUi.input(isDark: isDark, label: 'الموبايل (للدخول)', controller: phone, icon: Icons.phone_rounded, big: false),
@@ -91,6 +90,8 @@ class _CompanyTeamBoxState extends State<CompanyTeamBox> {
           onChanged: (v) => set(() => active = v),
           title: Text(active ? 'الحساب شغال' : 'الحساب موقوف', style: TextStyle(color: JphUi.text(isDark), fontWeight: FontWeight.w700)),
         ),
+      if (u != null && widget.basePath.startsWith('/marketing-companies/'))
+        EmployeeDevicesBox(employeeId: '${u['id']}', isDark: isDark, basePath: '${widget.basePath}/${u['id']}', onChanged: _load),
       if (u != null && u['deviceLabel'] != null)
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
@@ -159,7 +160,8 @@ class _CompanyTeamBoxState extends State<CompanyTeamBox> {
                 if ((u['email'] ?? '').toString().isNotEmpty) '${u['email']}',
                 if ((u['phone'] ?? '').toString().isNotEmpty) '${u['phone']}',
                 if (u['active'] == false) 'موقوف',
-              ].join(' • '), style: TextStyle(color: sub, fontSize: 12.5)),
+                if (u['pendingDevice'] != null) '📱 جهاز جديد مستني موافقة',
+              ].join(' • '), style: TextStyle(color: u['pendingDevice'] != null ? Ar.amber : sub, fontSize: 12.5)),
               trailing: const Icon(Icons.edit_outlined, size: 18),
             ),
       ]),

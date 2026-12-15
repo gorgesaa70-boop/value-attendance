@@ -84,7 +84,80 @@ export async function partnerNewDevice(q: Q, companyId: string, deviceId: string
   throw new AppError('forbidden', 'This device is waiting for the administration to approve it', { reason: 'device_pending' });
 }
 
+/**
+ * 129 — a team account signing in from a device it does not have yet: kept on its row first, the company's approvers told
+ * once per device, the sign-in waits («device_pending»); approving ADDS the device (its others stay). Refused = refused.
+ */
+export async function teamNewDevice(q: Q, userId: string, companyId: string, deviceId: string, label: string | null): Promise<never> {
+  const u = await one(q, `SELECT u.name, u.pending_device_id, u.rejected_device_ids, c.name AS company FROM marketing_company_users u
+                            JOIN marketing_companies c ON c.id = u.company_id WHERE u.id = $1`, [userId]);
+  if ((u?.rejected_device_ids ?? []).includes(deviceId)) {
+    throw new AppError('forbidden', 'The request to use this device was refused. Ask the administration', { reason: 'device_rejected' });
+  }
+  if (u?.pending_device_id !== deviceId) {
+    const up = await one(q, `UPDATE marketing_company_users SET pending_device_id = $2, pending_device_label = $3, pending_device_at = now()
+                              WHERE id = $1 AND pending_device_id IS DISTINCT FROM $2 RETURNING id`, [userId, deviceId, label]);
+    if (up) {
+      await audit(q, null, 'partner.team_device_requested', 'marketing_company', companyId, undefined, { user: userId, label });
+      const ref = deviceRef(deviceId);
+      for (const to of await partnerDeviceApprovers(q, companyId)) {
+        try {
+          await notify(q, { to, type: 'partner_device_request', title: `${u?.name ?? ''} (شركة ${u?.company ?? ''}) عايز يدخل من جهاز جديد 📱`,
+            body: `${label ?? 'جهاز'} — محتاج موافقتك (الموافقة بتضيفه لأجهزته)`, entity: 'marketing_company',
+            entityId: companyId, dedupeKey: `team_device:${userId}:${ref}:${to}` });
+        } catch { /* the request is saved and listed on the company's team accounts even if one notice fails */ }
+      }
+    }
+  }
+  throw new AppError('forbidden', 'This device is waiting for the administration to approve it', { reason: 'device_pending' });
+}
+
 export const devicesModule: Module = (r, { db }) => {
+  /** 129: a team account's devices (its first, the ones approved later, a pending request) — the employee phones' shape */
+  r.get('/marketing-companies/:id/users/:uid/devices', async (req) => {
+    const a = await authenticate(db, req);
+    const { id, uid } = req.params;
+    if (!isUuid(id) || !isUuid(uid)) throw notFound();
+    const approver = await canApprovePartner(db, a, id);
+    if (!approver && !(has(a, 'leads.config') || has(a, 'cash.office') || has(a, 'marketing.companies'))) throw notFound();
+    const u = await one(db, `SELECT device_id, device_label, to_jsonb(u) -> 'device_ids' AS device_ids, to_jsonb(u) ->> 'pending_device_id' AS pending_device_id,
+                               to_jsonb(u) ->> 'pending_device_label' AS pending_device_label, to_jsonb(u) ->> 'pending_device_at' AS pending_device_at
+                               FROM marketing_company_users u WHERE id = $1 AND company_id = $2`, [uid, id]);
+    if (!u) throw notFound();
+    const devices = [
+      ...(u.pending_device_id ? [{ id: deviceRef(u.pending_device_id), label: u.pending_device_label ?? 'جهاز', status: 'pending', requestedAt: u.pending_device_at, decidedAt: null, decidedBy: null, lastLoginAt: null }] : []),
+      ...(u.device_id ? [{ id: deviceRef(u.device_id), label: u.device_label ?? 'جهاز', status: 'approved', requestedAt: null, decidedAt: null, decidedBy: null, lastLoginAt: null }] : []),
+      ...((Array.isArray(u.device_ids) ? u.device_ids : []) as string[]).map((d) => ({ id: deviceRef(d), label: 'جهاز إضافي', status: 'approved', requestedAt: null, decidedAt: null, decidedBy: null, lastLoginAt: null })),
+    ];
+    return ok({ devices, canApprove: approver });
+  });
+
+  async function decideTeam(req: any, to: 'approved' | 'rejected') {
+    const a = await authenticate(db, req);
+    const { id, uid, did } = req.params;
+    if (!isUuid(id) || !isUuid(uid) || !/^[0-9a-f]{24}$/.test(String(did))) throw notFound();
+    if (!await canApprovePartner(db, a, id)) throw forbidden('Only the general manager or the administrative officer can approve a device');
+    await db.tx(async (q) => {
+      await pinTo(q, 'crm');
+      const u = await one(q, `SELECT id, name, pending_device_id, pending_device_label FROM marketing_company_users WHERE id = $1 AND company_id = $2 FOR UPDATE`, [uid, id]);
+      if (!u) throw notFound();
+      if (!u.pending_device_id || deviceRef(u.pending_device_id) !== did) throw conflict('This request is no longer pending');
+      if (to === 'approved') {
+        await q.query(`UPDATE marketing_company_users SET device_ids = array_append(array_remove(device_ids, pending_device_id), pending_device_id),
+                         rejected_device_ids = array_remove(rejected_device_ids, pending_device_id),
+                         pending_device_id = NULL, pending_device_label = NULL, pending_device_at = NULL WHERE id = $1`, [uid]);
+      } else {
+        await q.query(`UPDATE marketing_company_users SET rejected_device_ids = array_append(array_remove(rejected_device_ids, pending_device_id), pending_device_id),
+                         pending_device_id = NULL, pending_device_label = NULL, pending_device_at = NULL WHERE id = $1`, [uid]);
+      }
+      await audit(q, a.id, to === 'approved' ? 'marketing_company.team_device_approved' : 'marketing_company.team_device_rejected', 'marketing_company', id,
+        undefined, { user: uid, label: u.pending_device_label });
+    });
+    return ok({ device: { id: did, status: to } });
+  }
+  r.post('/marketing-companies/:id/users/:uid/devices/:did/approve', (req) => decideTeam(req, 'approved'));
+  r.post('/marketing-companies/:id/users/:uid/devices/:did/reject', (req) => decideTeam(req, 'rejected'));
+
   /** A marketing company's devices: the linked one and a pending request (the same shape as an employee's phones). */
   r.get('/marketing-companies/:id/devices', async (req) => {
     const a = await authenticate(db, req);

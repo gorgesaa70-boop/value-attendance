@@ -50,7 +50,7 @@ jobs:
       # the Meta suites (multi-agency 122–124) on the 4-database split: four databases prepared with the real layouts and
       # filled by «copy», the API and the tests' own connection behind the split router (SPLIT_ENABLED on)
       - name: Meta + Value Aqar under split (TEST_SPLIT=1)
-        run: node --import tsx --test --test-concurrency=2 test/meta*.test.ts test/split-meta.test.ts test/integrations.test.ts test/valueaqar-auto-import.test.ts test/campaign-report.test.ts
+        run: node --import tsx --test --test-concurrency=2 test/meta*.test.ts test/split-meta.test.ts test/integrations.test.ts test/valueaqar-auto-import.test.ts test/app-batch-2026-12-14.test.ts test/campaign-report.test.ts
         env: { TEST_PG_URL: 'postgres://postgres:ci@localhost:5432/postgres', TEST_SPLIT: '1' }
   # استمارات مشاريع: the web document editor and its print / PDF output in a real browser, served with the production CSP
   editor:
