@@ -450,7 +450,11 @@ Widget pill(String text, Color color, {IconData? icon, bool dot = true}) => Cont
         else if (dot)
           Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
         if (icon != null || dot) const SizedBox(width: 6),
-        Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color.lerp(color, Colors.black, 0.35))),
+        // a long name (a project's full name) wraps inside its pill instead of running out of it (2026-12-14)
+        Flexible(
+          child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color.lerp(color, Colors.black, 0.35))),
+        ),
       ]),
     );
 

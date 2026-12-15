@@ -15,6 +15,8 @@ import { migrate, MIGRATIONS_DIR } from '../src/migrate-core.ts';
 const ADMIN = process.env.TEST_PG_URL ?? 'postgres://postgres:dev@127.0.0.1:5433/postgres';
 const PROPOSED = join(MIGRATIONS_DIR, '..', 'proposed');
 const RELEASE = ['124_file_backfill.sql', '125_r2_only_refs.sql'];
+/** the order up to 125 (migrations of main after it — 129… — are not this test's subject) */
+const upTo125 = (xs: string[]) => xs.filter((f) => f < '126');
 
 test('R2-only release set on top of production history: keyed by file name, applied once, Meta 122–124 untouched', async () => {
   const admin = createDb(ADMIN, 1);
@@ -26,7 +28,7 @@ test('R2-only release set on top of production history: keyed by file name, appl
   try {
     // production today: every file of db/migrations (…121, Meta 122–124)
     const prod = await migrate(db);
-    assert.deepEqual(prod.slice(-3), ['122_multi_agency_meta.sql', '123_meta_agency_ownership.sql', '124_meta_read_sync_scope.sql']);
+    assert.deepEqual(upTo125(prod).slice(-3), ['122_multi_agency_meta.sql', '123_meta_agency_ownership.sql', '124_meta_read_sync_scope.sql']);
     const key = (await db.query(`SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
                                   WHERE i.indrelid = 'schema_migrations'::regclass AND i.indisprimary`)).rows.map((r) => r.attname);
     assert.deepEqual(key, ['name']);   // the identity is the full file name
@@ -61,7 +63,7 @@ test('a fresh database applies the promoted set in name order (124_file_backfill
     cpSync(MIGRATIONS_DIR, dir, { recursive: true });
     for (const f of RELEASE) cpSync(join(PROPOSED, f), join(dir, f));
     const all = await migrate(db, dir);
-    assert.deepEqual(all.slice(-5), ['122_multi_agency_meta.sql', '123_meta_agency_ownership.sql', '124_file_backfill.sql', '124_meta_read_sync_scope.sql', '125_r2_only_refs.sql']);
+    assert.deepEqual(upTo125(all).slice(-5), ['122_multi_agency_meta.sql', '123_meta_agency_ownership.sql', '124_file_backfill.sql', '124_meta_read_sync_scope.sql', '125_r2_only_refs.sql']);
   } finally {
     await db.end(); rmSync(dir, { recursive: true, force: true });
     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await admin.end();

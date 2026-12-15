@@ -1,6 +1,6 @@
 import { createHash, randomInt } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
-import { one, type Q } from '../db.ts';
+import { hasColumn, one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { imageAttachment, isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
 import { storeAttachment } from '../lib/files.ts';
@@ -30,8 +30,7 @@ const hashOf = (company: string, id: string, code: string) => createHash('sha256
 let installedOk = false;
 export async function companyOtpInstalled(q: Q) {
   if (installedOk) return true;
-  const r = await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'marketing_companies' AND column_name = 'payment_day'`);
-  return (installedOk = !!r);
+  return (installedOk = await hasColumn(q, 'marketing_companies', 'payment_day'));
 }
 /** for the throwaway test databases (one per test file) */
 export function forgetCompanyOtp() { installedOk = false; }

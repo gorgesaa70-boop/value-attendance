@@ -17,8 +17,10 @@ test -d "$APP" || { echo "web app folder missing: $APP (deploy the web first)"; 
 
 # fingerprint of everything this deploy must NOT touch: the whole public_html except valunivo/windows/ — and except
 # WordPress's own page caches (wp-content/cache, wp-content/litespeed), which WordPress rewrites by itself at any moment:
-# a cache file written or deleted during the deploy is not a change by the deploy (owner, 2026-12-11; it failed 3 deploys)
-outside() { (cd "$ROOT" && find . \( -path ./valunivo/windows -o -path ./wp-content/cache -o -path ./wp-content/litespeed \) -prune -o -type f -print0 \
+# a cache file written or deleted during the deploy is not a change by the deploy (owner, 2026-12-11; it failed 3 deploys).
+# Same for two more files plugins write by themselves: Hostinger's uploads/hostinger/llms.txt and WooCommerce's daily
+# uploads/wc-logs/*.log (owner, 2026-12-15; 1.0.74). Only these: anything else in uploads still fails the deploy.
+outside() { (cd "$ROOT" && find . \( -path ./valunivo/windows -o -path ./wp-content/cache -o -path ./wp-content/litespeed -o -path ./wp-content/uploads/hostinger/llms.txt -o -path './wp-content/uploads/wc-logs/*.log' \) -prune -o -type f -print0 \
   | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1); }
 BEFORE=$(outside)
 

@@ -37,7 +37,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
   // the company's file is kept by whoever manages the marketing companies (المالك / المدير العام — cash.office) or the leads settings
   const admin = async (req: Req) => {
     const a = await authenticate(db, req);
-    if (!has(a, 'leads.config') && !canOffice(a)) throw forbidden('شركات التسويق للمالك / المدير العام / إعدادات الليدز');
+    if (!has(a, 'leads.config') && !canOffice(a) && !has(a, 'marketing.companies')) throw forbidden('شركات التسويق للمالك / المدير العام / المسؤول الإداري / إعدادات الليدز');
     return a;
   };
 
@@ -797,10 +797,11 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
   // (campaigns, Meta, leads and their phones, adding a lead / a campaign — never the agreement: %, fee, contract,
   // payments and their codes, money notifications). Kept by the office (/marketing-companies/:id/users) and by the
   // company's own sign-in / managers (/partner/team).
-  const ROLES = ['manager', 'media_buyer'] as const;
+  const ROLES = ['manager', 'media_buyer', 'moderator'] as const;   // moderator: 129
   const userShape = (u: any) => ({
     id: u.id, name: u.name, role: u.role, email: u.login_email, phone: u.login_phone, active: u.active,
     mustChangePassword: u.must_change_password, deviceLabel: u.device_id ? (u.device_label ?? 'جهاز') : null,
+    devices: (u.device_id ? 1 : 0) + (Array.isArray(u.device_ids) ? u.device_ids.length : 0), pendingDevice: u.pending_device_id ? (u.pending_device_label ?? 'جهاز') : null,
     createdAt: iso(u.created_at), lastSeenAt: iso(u.last_seen_at),
   });
   const needTeam = async () => {
@@ -819,7 +820,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       out.name = name;
     }
     if (creating || b.role !== undefined) {
-      if (!ROLES.includes(b.role as any)) throw invalid('اختار نوع الحساب: مدير عام أو ميديا باير', { field: 'role' });
+      if (!ROLES.includes(b.role as any)) throw invalid('اختار نوع الحساب: مدير عام أو ميديا باير أو مودريتور', { field: 'role' });
       out.role = String(b.role);
     }
     if (creating || b.email !== undefined) {
@@ -887,6 +888,10 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
                device_id = CASE WHEN $10 THEN NULL ELSE device_id END, device_label = CASE WHEN $10 THEN NULL ELSE device_label END
          WHERE id = $1 RETURNING *`,
         [uid, f.name ?? null, f.role ?? null, email, phone, f.phone !== undefined, f.norm ?? null, f.hash ?? null, f.active ?? null, f.resetDevice === true]);
+      if (f.resetDevice && Array.isArray(row.device_ids)) {
+        await q.query(`UPDATE marketing_company_users SET device_ids = '{}', pending_device_id = NULL, pending_device_label = NULL, pending_device_at = NULL
+                         WHERE id = $1`, [uid]);
+      }
       // a new password, a new role, turned off or its phone freed: that account signs in again (everywhere)
       if (f.hash || f.active === false || f.resetDevice || (f.role && f.role !== before.role)) {
         await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [uid]);

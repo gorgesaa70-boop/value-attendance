@@ -1,6 +1,6 @@
 import { createHash, randomInt } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
-import { one, type Db, type Q } from '../db.ts';
+import { hasColumn, one, type Db, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, can, type Actor } from '../auth/context.ts';
@@ -228,8 +228,7 @@ async function canReceive(q: Q, a: Actor) {
 
 // ------------------------------------------------------------------ 090: the commission handed over against the recipient's code
 export async function handoverInstalled(q: Q) {
-  return !!(await one(q, `SELECT 1 FROM information_schema.columns
-                           WHERE table_schema = 'public' AND table_name = 'brokerage_deals' AND column_name = 'handover_to'`));
+  return hasColumn(q, 'brokerage_deals', 'handover_to');
 }
 async function needHandover(q: Q) {
   if (!(await handoverInstalled(q))) {
@@ -308,7 +307,7 @@ export async function addListingPhoto(db: Db, listingId: string,
 
 /** 089: brokerage_deals.lead_id exists */
 async function dealLeadInstalled(q: Q) {
-  return !!(await one(q, `SELECT 1 AS ok FROM information_schema.columns WHERE table_name = 'brokerage_deals' AND column_name = 'lead_id'`))?.ok;
+  return hasColumn(q, 'brokerage_deals', 'lead_id');
 }
 /**
  * A sale / rental made from a lead: the lead follows its deal like a project unit's reservation — sold → «حجز» (waiting for

@@ -7,6 +7,7 @@ import { photoScope, selfieScope } from '../auth/media-scope.ts';
 import { daysBetween, local } from '../lib/time.ts';
 import { generalManagerOf, gmRecipients, holdersOf, notify, suppressedFor } from './notify.ts';
 import { pushTo } from '../lib/fcm.ts';
+import { ring } from '../lib/bell.ts';
 import { randomUUID } from 'node:crypto';
 import { signedMediaPath, verifyMedia } from '../lib/media.ts';
 import { readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
@@ -277,7 +278,7 @@ export const legacyModule: Module = (r, { db, clock }) => {
     await Promise.all([0, 1, 2, 3].map(async () => {
       while (next < created.length) {
         const n = created[next++];
-        await pushTo(db, n.to, { id: n.id, type: 'message', title, body }).catch(() => {});
+        await Promise.all([pushTo(db, n.to, { id: n.id, type: 'message', title, body }).catch(() => {}), ring(n.to)]);
       }
     }));
     return ok({ sent: created.length }, 201);

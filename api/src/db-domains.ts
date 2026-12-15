@@ -38,7 +38,7 @@ const LIST: Record<Domain, string> = {
     kpi_templates kpi_template_items kpi_periods kpi_period_events kpi_m100_owned_definitions
     wallet_transactions wallet_transaction_events wallet_repayments wallet_shared_expenses
     wallet_shared_expense_participants wallet_attachments
-    app_doc_templates app_doc_template_versions app_doc_issues app_doc_images`,
+    app_doc_templates app_doc_template_versions app_doc_issues app_doc_images job_runs`,
   finance: `advance_deductions advance_requests cash_adjustments cash_attachments cash_bank_moves cash_expenses cash_receipts
     cash_transfers commission_entitlements commission_requests company_assets company_owner_shares company_owners
     custody_assets custody_items employee_salaries expense_categories expense_group_categories expense_groups

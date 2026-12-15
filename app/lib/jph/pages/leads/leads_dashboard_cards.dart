@@ -14,7 +14,9 @@ class DashboardCards {
   final Map<String, dynamic> d;
   final void Function(String id) openLead;
   final VoidCallback openTasks;
-  DashboardCards(this.context, this.isDark, this.d, {required this.openLead, required this.openTasks});
+  /// a number of the strip opens its own leads (activity: calls / whatsapp / created / answered / noAnswer / responded)
+  final void Function(String activity, String title)? openList;
+  DashboardCards(this.context, this.isDark, this.d, {required this.openLead, required this.openTasks, this.openList});
 
   Map<String, dynamic> get _k => lm(d['kpis']);
 
@@ -23,11 +25,11 @@ class DashboardCards {
     final k = _k;
     final avg = k['avgResponseMin'];
     final items = [
-      (tr('مكالمات (Phone Call)'), '${k['callsToday'] ?? 0}', '${tr('الأسبوع')}: ${k['callsWeek'] ?? 0}', Icons.call_rounded, Ar.green),
-      (tr('WhatsApp Contacts'), '${k['whatsappToday'] ?? 0}', '${tr('الأسبوع')}: ${k['whatsappWeek'] ?? 0}', Icons.chat_rounded, const Color(0xFF1FA855)),
-      (tr('اتضاف النهارده'), '${k['createdToday'] ?? 0}', tr('Created today'), Icons.person_add_alt_1_rounded, Ar.info),
-      (tr('ردّوا النهارده'), '${k['answeredToday'] ?? 0}', '${tr('مردّش')}: ${k['noAnswerToday'] ?? 0}', Icons.phone_callback_rounded, Ar.accent),
-      (tr('متوسط وقت الرد'), avg == null ? '—' : _mins(avg), tr('آخر 7 أيام'), Icons.timer_rounded, Ar.amber),
+      (tr('مكالمات (Phone Call)'), '${k['callsToday'] ?? 0}', '${tr('الأسبوع')}: ${k['callsWeek'] ?? 0}', Icons.call_rounded, Ar.green, 'calls'),
+      (tr('WhatsApp Contacts'), '${k['whatsappToday'] ?? 0}', '${tr('الأسبوع')}: ${k['whatsappWeek'] ?? 0}', Icons.chat_rounded, const Color(0xFF1FA855), 'whatsapp'),
+      (tr('اتضاف النهارده'), '${k['createdToday'] ?? 0}', tr('Created today'), Icons.person_add_alt_1_rounded, Ar.info, 'created'),
+      (tr('ردّوا النهارده'), '${k['answeredToday'] ?? 0}', '${tr('مردّش')}: ${k['noAnswerToday'] ?? 0}', Icons.phone_callback_rounded, Ar.accent, 'answered'),
+      (tr('متوسط وقت الرد'), avg == null ? '—' : _mins(avg), tr('آخر 7 أيام'), Icons.timer_rounded, Ar.amber, 'responded'),
     ];
     return LayoutBuilder(builder: (context, box) {
       final cols = box.maxWidth > 900 ? 5 : (box.maxWidth > 560 ? 3 : 2);
@@ -36,7 +38,10 @@ class DashboardCards {
         for (final x in items)
           SizedBox(
             width: w,
-            child: Container(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: openList == null ? null : () => openList!(x.$6, x.$1),
+              child: Container(
               padding: const EdgeInsets.all(12),
               decoration: JphUi.box(isDark),
               child: Row(children: [
@@ -49,7 +54,9 @@ class DashboardCards {
                     Text(x.$3, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: JphUi.sub(isDark))),
                   ]),
                 ),
+                if (openList != null) Icon(Icons.chevron_left_rounded, size: 18, color: JphUi.sub(isDark)),
               ]),
+            ),
             ),
           ),
       ]);

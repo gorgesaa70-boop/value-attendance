@@ -289,7 +289,10 @@ class _LeadsImportPageState extends State<LeadsImportPage> {
   }
 
   List<Widget> _settingsStep(bool isDark) {
-    final camps = ll(widget.meta['campaigns']).where((c) => _channel == null || c['channelId'] == null || c['channelId'] == _channel).toList();
+    final camps = ll(widget.meta['campaigns']).where((c) {
+      final chs = [for (final x in (c['channelIds'] as List? ?? [if (c['channelId'] != null) c['channelId']])) '$x'];
+      return _channel == null || chs.isEmpty || chs.contains(_channel);
+    }).toList();
     final people = ll(widget.meta['assignees']);
     final hasProjectColumn = _mapping.contains('project');
     final projectItems = [

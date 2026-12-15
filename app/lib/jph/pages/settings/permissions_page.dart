@@ -6,6 +6,7 @@ import '../../theme/app_colors.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/glass_ui_widgets.dart';
 import '../../widgets/glass_ui.dart';
+import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../../widgets/app_search_field.dart';
 
@@ -73,8 +74,28 @@ class _PermissionsPageState extends State<PermissionsPage> with SingleTickerProv
 
   String _moduleName(String k) => '${_modules.firstWhere((m) => m['key'] == k, orElse: () => {'nameAr': k})['nameAr']}';
 
+  static const _sections = [
+    ('المسميات الوظيفية', Icons.badge_rounded),
+    ('الموظفين', Icons.people_alt_rounded),
+    ('مقارنة', Icons.compare_arrows_rounded),
+    ('سجل التغييرات', Icons.history_rounded),
+  ];
+
+  /// owner 2026-12-15: the sections as the bar of «الخزينة» (whole names; it scrolls when they don't fit)
+  Widget _bar(bool isDark) => AnimatedBuilder(
+        animation: _tabs,
+        builder: (context, _) => JphUi.segmented(isDark, [for (final x in _sections) txs(x.$1)], _tabs.index, (i) => _tabs.animateTo(i)),
+      );
+
   @override
   Widget build(BuildContext context) {
+    final isDark = Provider.of<AppController>(context).isDark;
+    final views = TabBarView(controller: _tabs, children: [
+      _RolesTab(state: this),
+      _EmployeesTab(state: this),
+      _CompareTab(state: this),
+      const _AuditTab(),
+    ]);
     return AppBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -84,22 +105,14 @@ class _PermissionsPageState extends State<PermissionsPage> with SingleTickerProv
           title: const Text('الصلاحيات', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
           leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.of(context).pop()),
           actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _load)],
-          bottom: TabBar(controller: _tabs, isScrollable: true, labelColor: AppColors.primary, tabs: [
-            Tab(text: txs('المسميات الوظيفية')),
-            Tab(text: txs('الموظفين')),
-            Tab(text: txs('مقارنة')),
-            Tab(text: txs('سجل التغييرات')),
-          ]),
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error.isNotEmpty
                 ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error, textAlign: TextAlign.center)))
-                : TabBarView(controller: _tabs, children: [
-                    _RolesTab(state: this),
-                    _EmployeesTab(state: this),
-                    _CompareTab(state: this),
-                    const _AuditTab(),
+                : Column(children: [
+                    Padding(padding: const EdgeInsets.fromLTRB(14, 4, 14, 8), child: _bar(isDark)),
+                    Expanded(child: views),
                   ]),
       ),
     );

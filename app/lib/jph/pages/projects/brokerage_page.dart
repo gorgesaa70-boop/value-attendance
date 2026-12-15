@@ -660,7 +660,8 @@ class _BrokeragePageState extends State<BrokeragePage> {
     final none = _tab == 0
         ? 'مفيش عقارات معروضة لل$_title لسه — «إضافة عقار» تعرض أول واحد'
         : _tab == 3 ? 'مفيش عقارات متشالة من العرض' : 'مفيش عقارات ${_resale ? 'اتباعت' : 'اتأجرت'} لسه';
-    return _cards(isDark, shown.length, (i) => _listingCard(isDark, shown[i]), _listings.isEmpty || widget.query.trim().isEmpty ? none : 'مفيش عقار بالبحث ده');
+    return _cards(isDark, shown.length, (i) => widget.grid ? _listingCard(isDark, shown[i]) : _listingRow(isDark, shown[i]),
+        _listings.isEmpty || widget.query.trim().isEmpty ? none : 'مفيش عقار بالبحث ده');
   }
 
   /// the deals as the page's search / sort ask: الأحدث (as the server sends them) · السعر · الاسم
@@ -691,6 +692,53 @@ class _BrokeragePageState extends State<BrokeragePage> {
         decoration: BoxDecoration(color: c.withOpacity(0.16), borderRadius: BorderRadius.circular(99)),
         child: Text(t, style: TextStyle(fontSize: 11.5, color: c, fontWeight: FontWeight.w700)),
       );
+
+  /// ☰ — one listing on one line: its photo, title, address, area and price, its status
+  Widget _listingRow(bool isDark, Map<String, dynamic> l) {
+    final photos = ((l['photos'] as List?) ?? const []).map((e) => '$e').toList();
+    final (label, color) = l['externalStateAr'] != null && l['status'] == 'available' ? ('${l['externalStateAr']}', Colors.orange) : _listingStatus(l['status'] as String?, _resale);
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => _openListing(isDark, l),
+      child: Container(
+        clipBehavior: Clip.antiAlias,
+        padding: const EdgeInsets.all(8),
+        decoration: Glass.tile(isDark, r: 16),
+        child: Row(children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: SizedBox(
+              width: 92,
+              height: 70,
+              child: photos.isEmpty
+                  ? Container(color: Glass.blue.withOpacity(0.08), child: Icon(_resale ? Icons.home_work_rounded : Icons.key_rounded, size: 30, color: Glass.blue.withOpacity(0.55)))
+                  : _ListingPhoto(listing: '${l['id']}', id: photos.first),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${l['title']}', maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: Glass.ink(isDark))),
+              const SizedBox(height: 3),
+              Text('${l['address']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Glass.muted(isDark))),
+              const SizedBox(height: 4),
+              Row(children: [
+                Text('${_fmt(_n(l['area']))} م²', style: TextStyle(fontSize: 12.5, color: Glass.ink(isDark))),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(_resale ? _egp(l['price']) : '${_egp(l['price'])} / شهر', maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: JphUi.primary(isDark))),
+                ),
+              ]),
+            ]),
+          ),
+          const SizedBox(width: 6),
+          _pill(label, color),
+        ]),
+      ),
+    );
+  }
 
   Widget _listingCard(bool isDark, Map<String, dynamic> l) {
     final photos = ((l['photos'] as List?) ?? const []).map((e) => '$e').toList();

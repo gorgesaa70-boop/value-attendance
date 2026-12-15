@@ -19,7 +19,9 @@ import '../../widgets/app_search_field.dart';
 class LeadsListPage extends StatefulWidget {
   final String tab;
   final String? stage, rating;
-  const LeadsListPage({super.key, this.tab = 'all', this.stage, this.rating});
+  /// one number of the dashboard's strip (calls / whatsapp / created / answered / noAnswer / responded) and its label
+  final String? activity, activityTitle;
+  const LeadsListPage({super.key, this.tab = 'all', this.stage, this.rating, this.activity, this.activityTitle});
 
   @override
   State<LeadsListPage> createState() => _LeadsListPageState();
@@ -28,8 +30,9 @@ class LeadsListPage extends StatefulWidget {
 class _LeadsListPageState extends State<LeadsListPage> {
   late String _tab = widget.tab;
   late String? _stage = widget.stage;
-  String? _project, _channel, _person;
+  String? _project, _channel, _campaign, _person;
   late String? _rating = widget.rating;
+  late String? _activity = widget.activity;
   final _q = TextEditingController();
   Timer? _debounce;
   bool _loading = true;
@@ -59,7 +62,7 @@ class _LeadsListPageState extends State<LeadsListPage> {
     final seq = ++_seq;
     setState(() => _loading = true);
     final r = await lget('/leads', {
-      'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'assignedTo': _person, 'rating': _rating,
+      'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'campaignId': _campaign, 'assignedTo': _person, 'rating': _rating, 'activity': _activity,
       'q': _q.text.trim(), 'page': '$_page', 'size': '30',
     });
     if (!mounted || seq != _seq) return; // a late answer for an older filter
@@ -216,11 +219,21 @@ class _LeadsListPageState extends State<LeadsListPage> {
                       }, count: (_stages[s.key] as num?)?.toInt() ?? 0, dot: stageColor(s.key)),
                   ]),
                 ),
-                if (_project != null || _channel != null || _person != null || _rating != null)
+                if (_activity != null || _project != null || _channel != null || _campaign != null || _person != null || _rating != null)
                   Wrap(spacing: 6, children: [
                     if (_project != null)
                       InputChip(label: Text(_name('projects', _project)), onDeleted: () {
                         _project = null;
+                        _load();
+                      }),
+                    if (_activity != null)
+                      InputChip(label: Text(widget.activityTitle ?? _activity!), onDeleted: () {
+                        _activity = null;
+                        _load();
+                      }),
+                    if (_campaign != null)
+                      InputChip(label: Text(_name('campaigns', _campaign)), onDeleted: () {
+                        _campaign = null;
                         _load();
                       }),
                     if (_channel != null)
@@ -413,10 +426,12 @@ class _LeadsListPageState extends State<LeadsListPage> {
   }
 
   Future<void> _filters(bool isDark) async {
-    String? p = _project, ch = _channel, who = _person, rt = _rating;
+    String? p = _project, ch = _channel, cp = _campaign, who = _person, rt = _rating;
     final ok = await leadForm(context, isDark, tr('فلتر'), (set) => [
           refPicker(context, isDark, tr('المشروع'), Icons.apartment_rounded, ll(_meta['projects']), p, (v) => set(() => p = v)),
           refPicker(context, isDark, tr('القناة'), Icons.campaign_rounded, ll(_meta['channels']), ch, (v) => set(() => ch = v)),
+          if (ll(_meta['campaigns']).isNotEmpty)
+            refPicker(context, isDark, tr('الحملة'), Icons.ads_click_rounded, ll(_meta['campaigns']), cp, (v) => set(() => cp = v)),
           if (ll(_meta['assignees']).isNotEmpty)
             refPicker(context, isDark, tr('مندوب المبيعات'), Icons.person_rounded, ll(_meta['assignees']), who, (v) => set(() => who = v)),
           refPicker(context, isDark, tr('تقييم العميل'), Icons.local_fire_department_rounded,
@@ -425,6 +440,7 @@ class _LeadsListPageState extends State<LeadsListPage> {
     if (!ok) return;
     _project = p;
     _channel = ch;
+    _campaign = cp;
     _person = who;
     _rating = rt;
     _load();
@@ -436,7 +452,7 @@ class _LeadsListPageState extends State<LeadsListPage> {
     final rows = <List<Object?>>[];
     for (var page = 1; page <= 25; page++) {
       final r = await lget('/leads', {
-        'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'assignedTo': _person, 'rating': _rating,
+        'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'campaignId': _campaign, 'assignedTo': _person, 'rating': _rating, 'activity': _activity,
         'q': _q.text.trim(), 'page': '$page', 'size': '200',
       });
       final got = ll(r['leads']);
@@ -453,6 +469,6 @@ class _LeadsListPageState extends State<LeadsListPage> {
     await exportTable(context, 'leads', 'ليدز ${DateTime.now().day}-${DateTime.now().month}', [
       tr('رقم'), tr('الاسم'), tr('الموبايل'), tr('أرقام تانية'), tr('المشروع'), tr('القناة'), tr('الحملة'), tr('النوع'), tr('المرحلة'), tr('التقييم'), tr('مندوب المبيعات'), tr('المتابعة الجاية'),
       tr('أحدث تعليق'), tr('سبب الإلغاء'), tr('الميزانية'), tr('اتضاف'),
-    ], rows, filters: {'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'assignedTo': _person, 'rating': _rating});
+    ], rows, filters: {'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'campaignId': _campaign, 'assignedTo': _person, 'rating': _rating});
   }
 }

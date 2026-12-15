@@ -7,8 +7,12 @@ import { hasBackupToken } from '../lib/backup-token.ts';
 import { mailEnabled } from '../lib/mail.ts';
 import { heartbeatReportDue, runDailyLeadsReport } from './leads-daily.ts';
 import { SPLIT_ENABLED } from '../db-split.ts';
-import { drainAll, outboxStatus, verifyReplicas } from '../split/outbox.ts';
+import { drainWaiting, outboxStatus, verifyReplicas } from '../split/outbox.ts';
+import { runDue } from '../split/jobs.ts';
+import { quiet, restingBeat } from '../lib/bell.ts';
+import { runScheduledKpis } from './marketing.ts';
 import { notify } from './notify.ts';
+import { metaHeartbeat } from './meta-heartbeat.ts';
 
 /**
  * Daily backup export, read by a Google Apps Script in the owner's Google Drive.
@@ -45,6 +49,8 @@ export const backupModule: Module = (r, { db, dbs, clock }) => {
   /** Minute heartbeat (no scheduler on the free plan): overdue permissions ring, reminders go out on time. */
   r.post('/backup/sweep', async (req) => {
     guard(req);
+    // in the quiet hours most beats end here, before any database (lib/bell.ts)
+    if (restingBeat(clock())) return ok({ ok: true });
     await sweep(db, clock());
     // the daily leads report's second trigger (from 23:59, once a day) — it never fails the heartbeat
     if (mailEnabled() && heartbeatReportDue(clock())) {
@@ -52,8 +58,19 @@ export const backupModule: Module = (r, { db, dbs, clock }) => {
     }
     // the 4-database split: whatever the after-commit relay could not deliver (a database was briefly unreachable)
     if (SPLIT_ENABLED) {
-      try { await drainAll(dbs, (q, n) => notify(q, n)); } catch { /* the next minute tries again; status shows it */ }
+      try { await drainWaiting(dbs, clock(), (q, n) => notify(q, n)); } catch { /* the next minute tries again; status shows it */ }
     }
+    // Meta (2026-12-15): GitHub runs this repository's schedules hours late or not at all, so the heartbeat is the
+    // scheduler that keeps the Meta passes going; each pass keeps its own claim, so the GitHub knock can still run too.
+    // Under the split a round of passes starts every 30 minutes (the webhook is the real-time path), not at every beat:
+    // the passes follow each other minute by minute, then crm sleeps until the next round.
+    const now = clock();
+    let job: string | null = null;
+    try {
+      await runDue(db, 'meta', now, quiet(now) ? 60 : 30, async () => { job = (await metaHeartbeat(db, now)).job; },
+        async () => (job ? now : null));
+      if (SPLIT_ENABLED && !job) await runDue(db, 'kpi', now, 60, () => runScheduledKpis(db, now));
+    } catch { /* never fails the heartbeat; the next minute tries again */ }
     return ok({ ok: true });
   });
 

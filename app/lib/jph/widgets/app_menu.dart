@@ -153,7 +153,7 @@ class AppMenu {
         MenuEntry('wallet', 'المحفظة الداخلية', Icons.savings_rounded, page: () => const WalletPage()),
         if (projects.isNotEmpty) MenuEntry('g_projects', 'المشاريع', Icons.apartment_rounded, children: projects),
         MenuEntry('leave', 'طلبات الإجازة', Icons.beach_access_rounded, page: () => LeaveSummaryPage(uid: uid, name: name, role: role)),
-        if (ApiService.can('cash.office'))
+        if (ApiService.can('cash.office') || ApiService.can('marketing.companies'))
           MenuEntry('marketing', 'شركات التسويق', Icons.campaign_rounded, page: () => const MarketingCompaniesPage()),
         if (CustodyAssetsPage.visible) MenuEntry('custody', 'العهدة', Icons.inventory_2_rounded, page: () => const CustodyAssetsPage()),
         MenuEntry('g_forms', 'استمارات', Icons.description_rounded, children: formItems()),

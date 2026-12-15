@@ -2,6 +2,7 @@ import type { Q } from '../db.ts';
 import { effectiveSql } from '../auth/permission-admin.ts';
 import { notSettled } from '../auth/context.ts';
 import { pushTo, type PushResult } from '../lib/fcm.ts';
+import { ring } from '../lib/bell.ts';
 import { categoryOf, type Category } from '../lib/notification-categories.ts';
 import { splitMark, enqueueNotify } from '../split/outbox.ts';
 
@@ -50,9 +51,11 @@ export async function notify(q: Q, n: {
     [n.to, n.type, n.title, n.body ?? '', n.entity ?? null, n.entityId ?? null, n.dedupeKey]);
   // new notification → phone push (rings even when the app is closed); a duplicate never re-rings
   if (!r.rows[0]) return null;
-  if (n.push === false) return { fcm: { devices: 0, sent: 0, failed: 0, removed: 0 }, web: { devices: 0, sent: 0, failed: 0, removed: 0 } };
-  return pushTo(q, n.to, { id: r.rows[0].id, type: n.type, title: n.title, body: n.body ?? '', entity: n.entity ?? null, entityId: n.entityId ?? null },
-    n.push ? { sessionIds: n.push.sessionIds } : undefined);
+  const rung = ring(n.to);   // the open apps of the recipient (Windows has no push) look now
+  if (n.push === false) { await rung; return { fcm: { devices: 0, sent: 0, failed: 0, removed: 0 }, web: { devices: 0, sent: 0, failed: 0, removed: 0 } }; }
+  const [pushed] = await Promise.all([pushTo(q, n.to, { id: r.rows[0].id, type: n.type, title: n.title, body: n.body ?? '', entity: n.entity ?? null, entityId: n.entityId ?? null },
+    n.push ? { sessionIds: n.push.sessionIds } : undefined), rung]);
+  return pushed;
 }
 
 /** Active holders of a permission (e.g. every HR approver). */

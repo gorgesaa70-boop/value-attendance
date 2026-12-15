@@ -18,33 +18,47 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 class MetaAgenciesOfficePage extends StatelessWidget {
   const MetaAgenciesOfficePage({super.key});
 
+  static const _sections = [
+    ('صفحات Value', Icons.flag_rounded),
+    ('البورتفوليو', Icons.business_center_rounded),
+    ('الخلافات', Icons.gavel_rounded),
+    ('حملات الشركات', Icons.campaign_rounded),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final isDark = context.watch<AppController>().isDark;
+    final views = TabBarView(children: [
+      _List(isDark: isDark, path: '/integrations/meta/brand-pages', listKey: 'pages', kind: _Kind.pages),
+      _List(isDark: isDark, path: '/integrations/meta/portfolios', listKey: 'portfolios', kind: _Kind.portfolios),
+      _List(isDark: isDark, path: '/integrations/meta/ownership-conflicts', listKey: 'conflicts', kind: _Kind.conflicts),
+      _List(isDark: isDark, path: '/integrations/meta/campaign-report', listKey: 'campaigns', kind: _Kind.campaigns),
+    ]);
     return AppBackground(
       child: Directionality(
         textDirection: TextDirection.rtl,
         child: DefaultTabController(
-          length: 4,
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            appBar: AppBar(
+          length: _sections.length,
+          child: Builder(
+            builder: (context) => Scaffold(
               backgroundColor: Colors.transparent,
-              elevation: 0,
-              title: Text(tr('Meta للشركات'), style: const TextStyle(fontWeight: FontWeight.w900)),
-              bottom: TabBar(isScrollable: true, tabs: [
-                Tab(text: tr('صفحات Value')),
-                Tab(text: tr('البورتفوليو')),
-                Tab(text: tr('الخلافات')),
-                Tab(text: tr('حملات الشركات')),
+              appBar: AppBar(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                title: Text(tr('Meta للشركات'), style: const TextStyle(fontWeight: FontWeight.w900)),
+              ),
+              body: Column(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+                  child: AnimatedBuilder(
+                    animation: DefaultTabController.of(context),
+                    builder: (context, _) => JphUi.segmented(isDark, [for (final x in _sections) tr(x.$1)],
+                        DefaultTabController.of(context).index, (i) => DefaultTabController.of(context).animateTo(i)),
+                  ),
+                ),
+                Expanded(child: views),
               ]),
             ),
-            body: TabBarView(children: [
-              _List(isDark: isDark, path: '/integrations/meta/brand-pages', listKey: 'pages', kind: _Kind.pages),
-              _List(isDark: isDark, path: '/integrations/meta/portfolios', listKey: 'portfolios', kind: _Kind.portfolios),
-              _List(isDark: isDark, path: '/integrations/meta/ownership-conflicts', listKey: 'conflicts', kind: _Kind.conflicts),
-              _List(isDark: isDark, path: '/integrations/meta/campaign-report', listKey: 'campaigns', kind: _Kind.campaigns),
-            ]),
           ),
         ),
       ),

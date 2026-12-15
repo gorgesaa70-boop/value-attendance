@@ -1,5 +1,5 @@
 import { ok, type Module } from '../ctx.ts';
-import { one, type Q } from '../db.ts';
+import { hasTable, one, type Q } from '../db.ts';
 import { forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, monthParam, num, obj, oneOf, reqStr, str, uuid, isUuid } from '../http/validate.ts';
 import { assertCanRead, audit, authenticate, has, isInTeam, isOwnerOrAdminOfficer, readableIds, requireOwnerOrAdminOfficer, requirePerm, type Actor } from '../auth/context.ts';
@@ -337,8 +337,7 @@ export const kpiModule: Module = (r, { db, clock }) => {
   // ---------------------------------------------------------------- role templates (proposed 100) — drafts, never auto-applied
   r.get('/kpi/templates', async (req) => {
     const a = await authenticate(db, req); requirePerm(a, 'kpi.config');
-    const t = await one(db, `SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'kpi_templates'`);
-    if (!t) return ok({ installed: false, templates: [] });
+    if (!(await hasTable(db, 'kpi_templates'))) return ok({ installed: false, templates: [] });
     const rows = await db.query(`
       SELECT t.id, t.role_key, r.name_ar AS role_name, t.name, t.note, t.applied_at, t.applied_set_id,
              json_agg(json_build_object('kpiId', d.id, 'key', d.key, 'nameAr', d.name_ar, 'measurementType', d.measurement_type,
