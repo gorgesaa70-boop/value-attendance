@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:image_picker/image_picker.dart';
@@ -39,9 +38,8 @@ Future<PickedUnitFile?> pickUnitFile(BuildContext context, bool isDark) async {
   PickedUnitFile? f;
   try {
     if (how == 'pdf') {
-      final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['pdf'], withData: true);
-      final x = r?.files.firstOrNull;
-      if (x?.bytes != null) f = PickedUnitFile(x!.name, 'application/pdf', x.bytes!);
+      final x = await pickFileBytes(const ['pdf']);
+      if (x != null) f = PickedUnitFile(x.name, 'application/pdf', x.bytes);
     } else {
       // photos are made smaller on the phone (a page stays readable)
       final x = await ImagePicker().pickImage(

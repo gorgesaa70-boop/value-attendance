@@ -1,10 +1,10 @@
 import 'dart:ui' as ui;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:provider/provider.dart';
 
 import '../../../core/api.dart';
+import '../../../core/save_file.dart';
 import '../../services/app_controller.dart';
 import '../../services/jph_bridge.dart';
 import '../../widgets/app_background.dart';
@@ -70,12 +70,12 @@ class _LeadsImportPageState extends State<LeadsImportPage> {
       });
 
   Future<void> _pick() async {
-    final f = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['xlsx', 'csv', 'txt'], withData: true);
-    final x = f?.files.firstOrNull;
-    if (x?.bytes == null) return;
+    final PickedBytes? x;
     List<List<String>> t;
     try {
-      t = x!.name.toLowerCase().endsWith('.xlsx') ? readXlsx(x.bytes!) : readCsv(x.bytes!);
+      x = await pickFileBytes(const ['xlsx', 'csv', 'txt']);
+      if (x == null) return;
+      t = x.name.toLowerCase().endsWith('.xlsx') ? readXlsx(x.bytes) : readCsv(x.bytes);
     } catch (_) {
       setState(() => _readError = tr('الملف ده مش مقروء — احفظه xlsx أو CSV (UTF-8) وجرّب تاني'));
       return;
@@ -87,7 +87,7 @@ class _LeadsImportPageState extends State<LeadsImportPage> {
     final width = t.fold<int>(0, (w, r) => r.length > w ? r.length : w);
     final headers = t.isEmpty ? <String>[] : [...t.first, for (var i = t.first.length; i < width; i++) ''];
     _changed(() {
-      _file = x.name;
+      _file = x!.name;
       _table = t;
       _mapping = guessMapping(headers);
       _projectMap.clear();

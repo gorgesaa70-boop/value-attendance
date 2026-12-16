@@ -82,7 +82,7 @@ class CameraService {
 
       // الحصول على الموقع
       // high accuracy + the real accuracy sent with it: check-in is tied to the office location
-      final position = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high)
+      final position = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
           .timeout(const Duration(seconds: 15), onTimeout: () async =>
               (await Geolocator.getLastKnownPosition()) ?? (throw Exception('مش قادر أحدد مكانك — شغّل اللوكيشن وجرب تاني')));
 
@@ -107,7 +107,7 @@ class CameraService {
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) return '';
-      final position = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high)
+      final position = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
           .timeout(const Duration(seconds: 15));
       return '${position.latitude},${position.longitude},${position.accuracy}';
     } catch (_) {

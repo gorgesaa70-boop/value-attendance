@@ -32,7 +32,8 @@ class LocalDeviceAuthenticator implements DeviceAuthenticator {
       // biometricOnly: false → the system prompt also offers the device PIN / pattern / password
       return await _auth.authenticate(
         localizedReason: reason,
-        options: const AuthenticationOptions(biometricOnly: false, stickyAuth: true, useErrorDialogs: true),
+        biometricOnly: false,
+        persistAcrossBackgrounding: true,
       );
     } catch (_) {
       return false;

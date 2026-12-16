@@ -15,7 +15,7 @@ concurrency:
   group: candidate-build-${{ github.ref }}
   cancel-in-progress: true
 env:
-  FLUTTER_VERSION: '3.38.10'
+  FLUTTER_VERSION: '3.50.3'
   # public endpoints (not secrets): the live API and its Cloudflare mirror
   API_BASE_URL: https://valunivo.vercel.app
   API_MIRROR_URLS: https://value-attendance-api.valunivo.workers.dev
@@ -32,7 +32,7 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
       - run: flutter pub get --enforce-lockfile
       - name: Analyze (errors fail)
@@ -40,7 +40,7 @@ jobs:
       - name: Unit / widget tests
         run: flutter test
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
-        with: { distribution: temurin, java-version: '17' }
+        with: { distribution: temurin, java-version: '21' }
       - name: Android candidate APK (throwaway key — NOT a production signature)
         run: |
           flutter create --platforms=android,web --org com.jph.valueattendance --project-name jph_real_estate_hr .
@@ -75,7 +75,7 @@ jobs:
     defaults: { run: { working-directory: app, shell: bash } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
       - run: flutter config --enable-windows-desktop && flutter pub get --enforce-lockfile
       - name: Build Windows (Release, unsigned, automatic updates off — no update key is passed)
