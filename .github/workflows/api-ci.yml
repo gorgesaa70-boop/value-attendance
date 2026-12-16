@@ -13,7 +13,8 @@ jobs:
     strategy: { fail-fast: false, matrix: { pg: ['16', '17', '18'] } }
     services:
       postgres:
-        image: postgres:${{ matrix.pg }}
+        # the official image, from Amazon's public mirror: Docker Hub refuses shared runners at times (429)
+        image: public.ecr.aws/docker/library/postgres:${{ matrix.pg }}
         env: { POSTGRES_PASSWORD: ci }
         ports: ['5432:5432']
         options: >-
