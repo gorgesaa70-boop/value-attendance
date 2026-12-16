@@ -34,7 +34,7 @@ before(async () => {
     if (id === AD) return reply({ id, campaign_id: META_CAMPAIGN, adset_id: '8000000000001' });
     return reply({ error: { message: 'Unsupported get request', code: 100 } }, 400);
   }) as typeof fetch;
-  project = (await h.db.query(`INSERT INTO commission_projects (name) VALUES ('مشروع الحملة') RETURNING id`)).rows[0].id;
+  project = (await h.db.query(`INSERT INTO commission_projects (name, sales_pct, manager_pct, company_pct, total_pct, created_by) VALUES ('مشروع الحملة', 1, 1, 1, 3, $1) RETURNING id`, [c.ids.owner])).rows[0].id;
   campaign = (await h.db.query(`INSERT INTO lead_campaigns (name, meta_campaign_ids, project_id) VALUES ('حملة واتساب', ARRAY[$1], $2) RETURNING id`, [META_CAMPAIGN, project])).rows[0].id;
   const r = await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers',
     { companyName: 'فاليو جروب', phoneNumberId: A, wabaId: WABA, accessToken: 'token-a', mode: 'one', assignees: [c.ids.e1] });
@@ -174,19 +174,20 @@ test('status updates never make a lead; the welcome goes out once', async () => 
 test('the welcome is in the name of the lead\'s salesman, also for a client we already had', async () => {
   const text = 'أهلاً بحضرتك 👋\nمعاك {السيلز} من فريق {الشركة}';
   assert.equal((await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers', { id: numberA, welcomeOn: true, welcomeText: text })).status, 200);
-  const name = (await rows(`SELECT full_name FROM employees WHERE id = $1`, [c.ids.e1]))[0].full_name;
+  // two names that differ (the cast's salesmen share their first word)
+  await h.db.query(`UPDATE employees SET full_name = 'اميرة محمد' WHERE id = $1`, [c.ids.e1]);
+  await h.db.query(`UPDATE employees SET full_name = 'عبد الرحمن علي' WHERE id = $1`, [c.ids.e2]);
   await post(delivery(A, [msg('201000000021')]));
-  assert.equal(sent.at(-1).text.body, `أهلاً بحضرتك 👋\nمعاك ${firstName(name)} من فريق فاليو جروب`);
+  assert.equal(sent.at(-1).text.body, `أهلاً بحضرتك 👋\nمعاك اميرة من فريق فاليو جروب`);
   // in the app since before, with another salesman: his own name
-  const made = await h.call(c.t.owner, 'POST', '/leads', { fullName: 'عميل قديم', phone: '01000000022', assignedTo: c.ids.e2 });
+  const made = await h.call(c.t.owner, 'POST', '/leads', { fullName: 'عميل قديم', phone: '01000000022', projectId: project, assignees: [c.ids.e2] });
   assert.ok(made.status < 300, JSON.stringify(made.body));
   const [old] = await leadOf('01000000022');
-  await h.db.query(`UPDATE leads SET assigned_to = $2 WHERE id = $1`, [old.id, c.ids.e2]);
+  assert.equal(old.assigned_to, c.ids.e2);
   const before = sent.length;
   await post(delivery(A, [msg('201000000022')])); await post(delivery(A, [msg('201000000022')]));
   assert.equal(sent.length, before + 1);
-  const other = (await rows(`SELECT full_name FROM employees WHERE id = $1`, [c.ids.e2]))[0].full_name;
-  assert.ok(sent.at(-1).text.body.includes(`معاك ${firstName(other)} من`));
+  assert.ok(sent.at(-1).text.body.includes('معاك عبد الرحمن من'));
 });
 
 test('the salesman answers from the lead for 24 hours from the client\'s last message, then it is locked; a new message opens it', async () => {
