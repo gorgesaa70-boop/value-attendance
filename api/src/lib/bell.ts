@@ -11,11 +11,12 @@ import type { Q } from '../db.ts';
  */
 const url = () => (process.env.NOTIFY_BELL_URL ?? '').trim().replace(/\/+$/, '');
 
-/** outside the staff's day in Cairo: 19:30–09:30, and all of Friday (the weekly holiday). The shift is 10:00–18:00, with
- *  its reminders until 18:30 */
+/** outside the staff's day in Cairo: 20:45–11:30, and all of Friday (the weekly holiday). Everybody's own shift is
+ *  12:00–20:00 (employees.work_start / work_end, not the 10:00–18:00 default schedule), with its reminders until 20:30.
+ *  ponytail: fixed hours, because a resting beat must not read the database — change them here when the shift changes. */
 export function quiet(now: Date): boolean {
   const l = local(now);
-  return l.isoDow === 5 || l.minutes >= 19 * 60 + 30 || l.minutes < 9 * 60 + 30;
+  return l.isoDow === 5 || l.minutes >= 20 * 60 + 45 || l.minutes < 11 * 60 + 30;
 }
 
 /** the minute heartbeat in the quiet hours: one beat in fifteen reaches the database (only where the bell is on) */
