@@ -3,7 +3,7 @@ import type { Dbs } from './db-split.ts';
 import { TABLE_DOMAIN, type Domain } from './db-domains.ts';
 import { markSplit, WRITES_OUTBOX, drain, checkOnUse, outboxJob, OUTBOX_LOOK_MINUTES, type NotifyEvent } from './split/outbox.ts';
 import { currentJob, jobsInstalled, markDue, settleDue } from './split/jobs.ts';
-import { valueAqarChanged } from './lib/bell.ts';
+import { ringBeat, ringPartners, valueAqarChanged } from './lib/bell.ts';
 
 /**
  * Statement router for the 4 databases (plan phase 1). Every module keeps calling ctx.db; the router sends each
@@ -111,6 +111,7 @@ export function relayAfterCommit(dbs: Dbs) {
     try {
       const r = await drain(dbs, domain, deliver);
       if (told && !r.failed) await settleDue(dbs.core, outboxJob(domain), new Date(Date.now() + OUTBOX_LOOK_MINUTES * 60_000)).catch(() => undefined);
+      if (r.failed) await ringBeat();   // still due: the heartbeat tries again at its next beat
       if (r.errors.length) console.error({ outbox: domain, failed: r.failed, errors: r.errors.slice(0, 3) });
     } catch (e) { console.error({ outbox: domain, error: (e as Error).message }); }
   };
@@ -124,7 +125,8 @@ export function createRouterDb(dbs: Dbs, split: boolean, opts: RouterOptions = {
    *  the leads, their stages, the tasks — a marketing company's own bookkeeping is not one); Value Aqar hears of a new change */
   const changed = async (d: Domain, deadlines: boolean) => {
     try {
-      if (d === 'crm' && deadlines && currentJob() !== 'crm' && await jobsInstalled(dbs.core)) await markDue(dbs.core, 'crm');
+      if (d === 'crm' && deadlines && currentJob() !== 'crm' && await jobsInstalled(dbs.core)
+        && await markDue(dbs.core, 'crm')) await Promise.all([ringBeat(), ringPartners()]);
       if (d === 'realestate') await valueAqarChanged(dbs.realestate);
     } catch (e) { console.error({ changed: d, error: (e as Error).message }); }   // the safety look finds it
   };

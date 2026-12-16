@@ -1,7 +1,7 @@
 import { ok, type Module } from '../ctx.ts';
 import { AppError, notFound } from '../http/errors.ts';
 import type { Req } from '../http/router.ts';
-import { sweep } from './tracking.ts';
+import { nextSweepDue, sweep } from './tracking.ts';
 import { backupKeyConfigured, seal } from '../lib/secretbox.ts';
 import { hasBackupToken } from '../lib/backup-token.ts';
 import { mailEnabled } from '../lib/mail.ts';
@@ -9,7 +9,7 @@ import { heartbeatReportDue, runDailyLeadsReport } from './leads-daily.ts';
 import { SPLIT_ENABLED } from '../db-split.ts';
 import { drainWaiting, outboxStatus, verifyReplicas } from '../split/outbox.ts';
 import { runDue } from '../split/jobs.ts';
-import { quiet, restingBeat } from '../lib/bell.ts';
+import { beatLooked, beatRests, quiet } from '../lib/bell.ts';
 import { runScheduledKpis } from './marketing.ts';
 import { notify } from './notify.ts';
 import { metaHeartbeat } from './meta-heartbeat.ts';
@@ -49,8 +49,9 @@ export const backupModule: Module = (r, { db, dbs, clock }) => {
   /** Minute heartbeat (no scheduler on the free plan): overdue permissions ring, reminders go out on time. */
   r.post('/backup/sweep', async (req) => {
     guard(req);
-    // in the quiet hours most beats end here, before any database (lib/bell.ts)
-    if (restingBeat(clock())) return ok({ ok: true });
+    // most beats end here, before any database: nothing is due and nothing rang (lib/bell.ts)
+    const seen = await beatRests(clock());
+    if (seen.rests) return ok({ ok: true });
     await sweep(db, clock());
     // the daily leads report's second trigger (from 23:59, once a day) — it never fails the heartbeat
     if (mailEnabled() && heartbeatReportDue(clock())) {
@@ -71,6 +72,7 @@ export const backupModule: Module = (r, { db, dbs, clock }) => {
         async () => (job ? now : null));
       if (SPLIT_ENABLED && !job) await runDue(db, 'kpi', now, 60, () => runScheduledKpis(db, now));
     } catch { /* never fails the heartbeat; the next minute tries again */ }
+    beatLooked(now, seen, await nextSweepDue(db, now).catch(() => null));
     return ok({ ok: true });
   });
 
