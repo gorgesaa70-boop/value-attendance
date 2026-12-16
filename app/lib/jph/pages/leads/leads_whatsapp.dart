@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart';
 
 import '../../../core/api.dart' show kApiBaseUrl;
 import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
+import '../../services/uuid_v4.dart';
 import 'leads_api.dart';
 import 'leads_routing.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
@@ -11,6 +14,134 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 /// WhatsApp Business (the Cloud API): where a lead came from, its conversations' files, and the settings' numbers.
 
 const whatsAppGreen = Color(0xFF1FA855);
+
+/// what a new number starts with; the server fills {السيلز} with the name of the salesman who got the lead (for the client: never translated)
+const defaultWelcome = 'أهلاً بحضرتك 👋\n'
+    'معاك {السيلز} من فريق {الشركة}\n'
+    'أحد مستشاري المبيعات، هتواصل معاك قريباً جداً عشان أبعتلك كل التفاصيل (الأسعار، المساحات، وأنظمة السداد) وهجاوب على أي استفسار عندك 🤝';
+
+/// Meta's free answers a month for each number (those to an ad's client inside its window are free on top)
+const freeRepliesMonth = 1000;
+
+/// the lead's «واتساب» tab: the answer box, open for 24 hours from the client's last message, then locked
+class WhatsAppReplyBox extends StatefulWidget {
+  final bool isDark;
+  final Object? leadId;
+  final List<Map<String, dynamic>> replies; // GET /leads/:id/whatsapp → replies (one per business number, the latest first)
+  final Future<void> Function() onSent;
+  const WhatsAppReplyBox({super.key, required this.isDark, required this.leadId, required this.replies, required this.onSent});
+
+  @override
+  State<WhatsAppReplyBox> createState() => _WhatsAppReplyBoxState();
+}
+
+class _WhatsAppReplyBoxState extends State<WhatsAppReplyBox> {
+  final _text = TextEditingController();
+  Timer? _tick;
+  String? _conversation;
+  String _id = uuidV4();
+  String _idFor = ''; // the text the id was made for: the same press tried again is the same message
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // only the time left on the screen (nothing is asked from the server)
+    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    _text.dispose();
+    super.dispose();
+  }
+
+  Map<String, dynamic> get _now => widget.replies.firstWhere((x) => '${x['conversationId']}' == _conversation, orElse: () => widget.replies.first);
+
+  Duration _left(Map<String, dynamic> x) => DateTime.tryParse('${x['openUntil'] ?? ''}')?.difference(DateTime.now()) ?? Duration.zero;
+
+  Future<void> _send(Map<String, dynamic> x) async {
+    final t = _text.text.trim();
+    if (t.isEmpty || _busy) return;
+    final key = '${x['conversationId']}|$t';
+    if (_idFor != key) {
+      _id = uuidV4();
+      _idFor = key;
+    }
+    setState(() => _busy = true);
+    final r = await lpost('/leads/${widget.leadId}/whatsapp/send', {'id': _id, 'conversationId': x['conversationId'], 'body': t}, ok: tr('اتبعتت ✅'));
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (r['success'] == true) {
+      _text.clear();
+      _idFor = '';
+    }
+    JphUi.toast(context, r);
+    await widget.onSent();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = widget.isDark;
+    if (widget.replies.isEmpty) return const SizedBox();
+    final x = _now, left = _left(x);
+    final open = x['open'] == true && left > Duration.zero;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (widget.replies.length > 1)
+        Wrap(spacing: 8, children: [
+          for (final c in widget.replies)
+            ChoiceChip(
+              label: Text('${c['company']}'),
+              selected: identical(c, x),
+              onSelected: (_) => setState(() => _conversation = '${c['conversationId']}'),
+            ),
+        ]),
+      if (open) ...[
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Expanded(
+            child: TextField(
+              key: const ValueKey('wa-reply'),
+              controller: _text,
+              minLines: 1,
+              maxLines: 6,
+              maxLength: 4000,
+              decoration: JphUi.field(isDark, tr('اكتب ردك للعميل'), counterText: '', prefixIcon: const Icon(Icons.chat_rounded, color: whatsAppGreen, size: 22)),
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: JphUi.text(isDark)),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('wa-reply-send'),
+            tooltip: tr('إرسال'),
+            icon: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send_rounded, color: whatsAppGreen),
+            onPressed: _busy ? null : () => _send(x),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        Text('${tr('الرد مفتوح لمدة')} ${left.inHours}:${two(left.inMinutes % 60)}',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: left.inHours < 2 ? Ar.amber : JphUi.sub(isDark))),
+      ] else
+        Container(
+          key: const ValueKey('wa-reply-locked'),
+          padding: const EdgeInsets.all(12),
+          decoration: JphUi.box(isDark),
+          child: Row(children: [
+            Icon(Icons.lock_clock_rounded, color: JphUi.sub(isDark)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                  const ['number_off', 'no_token'].contains(x['reason'])
+                      ? tr('رقم الشركة ده موقوف أو لسه ما اتربطش')
+                      : tr('الرد اتقفل: عدّى 24 ساعة على آخر رسالة من العميل. هيفتح تاني لوحده لما يبعت.'),
+                  style: TextStyle(fontWeight: FontWeight.w700, color: JphUi.sub(isDark))),
+            ),
+          ]),
+        ),
+    ]);
+  }
+}
 
 /// the list's «المصدر» filter (GET /leads?source=)
 Map<String, String> get leadSources => {
@@ -168,7 +299,8 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
     final company = c('companyName'), phoneId = c('phoneNumberId'), waba = c('wabaId'), welcome = c('welcomeText');
     final token = TextEditingController();
     String? project = n?['projectId']?.toString(), channel = n?['channelId']?.toString();
-    var welcomeOn = n?['welcomeOn'] == true;
+    var welcomeOn = n == null || n['welcomeOn'] == true;
+    if (welcome.text.trim().isEmpty) welcome.text = defaultWelcome;
     final ok = await leadForm(context, isDark, n == null ? tr('رقم واتساب جديد') : '${n['companyName']}', (set) => [
           JphUi.input(isDark: isDark, label: tr('اسم الشركة'), controller: company, icon: Icons.business_rounded, big: false),
           if (n == null) JphUi.input(isDark: isDark, label: 'Phone Number ID', controller: phoneId, icon: Icons.tag_rounded, big: false),
@@ -182,9 +314,19 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
             value: welcomeOn,
             onChanged: (v) => set(() => welcomeOn = v),
             title: Text(tr('رسالة ترحيب تلقائية'), style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
-            subtitle: Text(tr('مرة واحدة لكل عميل جديد'), style: TextStyle(color: JphUi.sub(isDark))),
+            subtitle: Text(tr('مرة واحدة لكل عميل، أول ما يبعت'), style: TextStyle(color: JphUi.sub(isDark))),
           ),
-          if (welcomeOn) JphUi.input(isDark: isDark, label: tr('نص الترحيب'), controller: welcome, icon: Icons.waving_hand_rounded, big: false),
+          if (welcomeOn) ...[
+            TextField(
+              controller: welcome,
+              minLines: 4,
+              maxLines: 8,
+              maxLength: 1000,
+              decoration: JphUi.field(isDark, tr('نص الترحيب'), multiline: true),
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: JphUi.text(isDark)),
+            ),
+            Text(tr('في الرسالة تقدر تكتب {الاسم} {المشروع} {السيلز} {الشركة} وبيتملوا لوحدهم.'), style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
+          ],
         ], () async {
       final r = await lpost('/integrations/whatsapp/numbers', {
         if (n != null) 'id': n['id'],
@@ -224,6 +366,10 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
           Text([if ('${n['displayPhone'] ?? ''}'.isNotEmpty) '${n['displayPhone']}', 'ID ${n['phoneNumberId']}'].join(' · '), style: TextStyle(color: JphUi.sub(isDark))),
           Text(routeSummary('${n['mode']}', [for (final x in (n['assignees'] as List? ?? const [])) '$x'], widget.people), style: TextStyle(color: JphUi.sub(isDark))),
           Text('${tr('آخر استلام')}: ${n['lastInAt'] == null ? tr('لسه موصلش حاجة') : whenAr(n['lastInAt'])}', style: TextStyle(color: JphUi.sub(isDark))),
+          if (((n['sentThisMonth'] as num?) ?? 0) > 0)
+            Text('${tr('رسايل اتبعتت من البرنامج الشهر ده')}: ${n['sentThisMonth']} / $freeRepliesMonth',
+                style: TextStyle(
+                    fontWeight: FontWeight.w700, color: (n['sentThisMonth'] as num) >= freeRepliesMonth * 0.9 ? Ar.red : JphUi.sub(isDark))),
           if ('${n['lastError'] ?? ''}'.isNotEmpty) Text('${n['lastError']}', style: const TextStyle(color: Ar.red, fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [

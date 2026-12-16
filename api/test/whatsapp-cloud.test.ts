@@ -1,8 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { cast, harness, type Harness } from './helpers.ts';
-import { platformOf, readMessage, runWhatsApp } from '../src/modules/whatsapp.ts';
+import { fillWelcome, firstName, platformOf, readMessage, runWhatsApp } from '../src/modules/whatsapp.ts';
 
 /** WhatsApp Cloud API → leads (132). Meta is replaced by a fake fetch; nothing here reaches the network. */
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
@@ -11,7 +11,7 @@ const A = '111111111111', B = '222222222222', WABA = '333333333333', META_CAMPAI
 const realFetch = globalThis.fetch;
 const files = new Map<string, { mime: string; bytes: Buffer; down?: boolean }>();
 const sent: any[] = [];
-let campaign = '', numberA = '';
+let campaign = '', project = '', numberA = '', refuse = 0;
 
 const reply = (x: unknown, status = 200) => new Response(JSON.stringify(x), { status, headers: { 'content-type': 'application/json' } });
 before(async () => {
@@ -26,6 +26,7 @@ before(async () => {
     }
     if (u.hostname !== 'graph.facebook.com') return realFetch(url, init);
     const id = u.pathname.split('/')[2];
+    if (u.pathname.endsWith('/messages') && refuse) return reply({ error: { message: 'Re-engagement message', code: refuse } }, 400);
     if (u.pathname.endsWith('/messages')) { sent.push(JSON.parse(init.body)); return reply({ messages: [{ id: `wamid.out${sent.length}` }] }); }
     if (u.pathname.endsWith('/phone_numbers')) return reply({ data: [{ id: A, display_phone_number: '+20 10 0000 0001', verified_name: 'Value Group' }] });
     if (u.pathname.endsWith('/subscribed_apps')) return reply({ success: true });
@@ -33,7 +34,8 @@ before(async () => {
     if (id === AD) return reply({ id, campaign_id: META_CAMPAIGN, adset_id: '8000000000001' });
     return reply({ error: { message: 'Unsupported get request', code: 100 } }, 400);
   }) as typeof fetch;
-  campaign = (await h.db.query(`INSERT INTO lead_campaigns (name, meta_campaign_ids) VALUES ('حملة واتساب', ARRAY[$1]) RETURNING id`, [META_CAMPAIGN])).rows[0].id;
+  project = (await h.db.query(`INSERT INTO commission_projects (name) VALUES ('مشروع الحملة') RETURNING id`)).rows[0].id;
+  campaign = (await h.db.query(`INSERT INTO lead_campaigns (name, meta_campaign_ids, project_id) VALUES ('حملة واتساب', ARRAY[$1], $2) RETURNING id`, [META_CAMPAIGN, project])).rows[0].id;
   const r = await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers',
     { companyName: 'فاليو جروب', phoneNumberId: A, wabaId: WABA, accessToken: 'token-a', mode: 'one', assignees: [c.ids.e1] });
   assert.equal(r.status, 201, JSON.stringify(r.body));
@@ -46,6 +48,7 @@ after(async () => {
 });
 
 let n = 0;
+const nextId = () => randomUUID();
 const msg = (from: string, over: Record<string, unknown> = {}) => ({ id: `wamid.in${++n}`, from, timestamp: String(Math.floor(h.now.value.getTime() / 1000)), type: 'text', text: { body: 'السلام عليكم' }, ...over });
 const delivery = (number: string, messages: any[], name = 'عميل جديد', more: object = {}) => ({ object: 'whatsapp_business_account', entry: [{ id: WABA, changes: [{ field: 'messages',
   value: { messaging_product: 'whatsapp', metadata: { phone_number_id: number }, contacts: messages.map((m) => ({ wa_id: m.from, profile: { name } })), messages, ...more } }] }] });
@@ -100,6 +103,9 @@ test('Click-to-WhatsApp: the ad\'s campaign is matched; the first ad stays, a la
   await post(delivery(A, [msg('201000000004', ref('https://www.facebook.com/ads/1'))]));
   const [l] = await leadOf('01000000004');
   assert.deepEqual([l.campaign_id, l.acquisition_source, l.meta_campaign_id, l.meta_ad_id, l.attribution_source], [campaign, 'facebook', META_CAMPAIGN, AD, 'whatsapp_referral']);
+  // the project comes from the campaign; the channel is WhatsApp even though the ad is on Facebook
+  assert.deepEqual([l.project_id, l.project_pending], [project, false]);
+  assert.equal((await rows(`SELECT name FROM lead_channels WHERE id = $1`, [l.channel_id]))[0].name, 'واتساب');
   await post(delivery(A, [msg('201000000004', ref('https://www.instagram.com/p/x', '7000000000099'))]));
   const [again] = await leadOf('01000000004');
   assert.deepEqual([again.campaign_id, again.acquisition_source, again.meta_ad_id], [campaign, 'facebook', AD]);
@@ -163,6 +169,74 @@ test('status updates never make a lead; the welcome goes out once', async () => 
   await status('read'); await status('delivered');
   assert.equal((await rows(`SELECT wa_status FROM lead_whatsapp WHERE external_id = 'wamid.out1'`))[0].wa_status, 'read');
   assert.equal((await rows(`SELECT 1 FROM leads`)).length, leads);
+});
+
+test('the welcome is in the name of the lead\'s salesman, also for a client we already had', async () => {
+  const text = 'أهلاً بحضرتك 👋\nمعاك {السيلز} من فريق {الشركة}';
+  assert.equal((await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers', { id: numberA, welcomeOn: true, welcomeText: text })).status, 200);
+  const name = (await rows(`SELECT full_name FROM employees WHERE id = $1`, [c.ids.e1]))[0].full_name;
+  await post(delivery(A, [msg('201000000021')]));
+  assert.equal(sent.at(-1).text.body, `أهلاً بحضرتك 👋\nمعاك ${firstName(name)} من فريق فاليو جروب`);
+  // in the app since before, with another salesman: his own name
+  const made = await h.call(c.t.owner, 'POST', '/leads', { fullName: 'عميل قديم', phone: '01000000022', assignedTo: c.ids.e2 });
+  assert.ok(made.status < 300, JSON.stringify(made.body));
+  const [old] = await leadOf('01000000022');
+  await h.db.query(`UPDATE leads SET assigned_to = $2 WHERE id = $1`, [old.id, c.ids.e2]);
+  const before = sent.length;
+  await post(delivery(A, [msg('201000000022')])); await post(delivery(A, [msg('201000000022')]));
+  assert.equal(sent.length, before + 1);
+  const other = (await rows(`SELECT full_name FROM employees WHERE id = $1`, [c.ids.e2]))[0].full_name;
+  assert.ok(sent.at(-1).text.body.includes(`معاك ${firstName(other)} من`));
+});
+
+test('the salesman answers from the lead for 24 hours from the client\'s last message, then it is locked; a new message opens it', async () => {
+  await post(delivery(A, [msg('201000000023')]));
+  const [l] = await leadOf('01000000023');
+  const tab = async (t: string) => (await h.call(t, 'GET', `/leads/${l.id}/whatsapp`)).body;
+  const [w] = (await tab(c.t.e1)).replies;
+  assert.equal(w.open, true);
+  assert.equal(new Date(w.openUntil).getTime(), Math.floor(h.now.value.getTime() / 1000) * 1000 + 24 * 3600_000);
+  const send = (t: string, body: string, id = nextId()) => h.call(t, 'POST', `/leads/${l.id}/whatsapp/send`, { id, conversationId: w.conversationId, body });
+  const before = sent.length, id = nextId();
+  assert.equal((await send(c.t.e1, 'الأسعار من ٢ مليون', id)).status, 201);
+  assert.equal((await send(c.t.e1, 'الأسعار من ٢ مليون', id)).body.repeated, true);   // the same press twice
+  assert.equal(sent.length, before + 1);
+  assert.deepEqual([sent.at(-1).to, sent.at(-1).text.body], ['201000000023', 'الأسعار من ٢ مليون']);
+  const last = (await tab(c.t.e1)).messages.at(-1);
+  assert.deepEqual([last.direction, last.body, last.status], ['out', 'الأسعار من ٢ مليون', 'sent']);
+  // another salesman neither sees nor answers it
+  assert.equal((await send(c.t.e2, 'x')).status, 404);
+  assert.equal((await send(c.t.e1, '  ')).status, 400);
+  // Meta refuses: the message stays, marked failed
+  refuse = 131047;
+  const again = nextId();
+  const no = await send(c.t.e1, 'رسالة اترفضت', again); refuse = 0;
+  assert.equal(no.status, 409);
+  assert.equal((await tab(c.t.e1)).messages.at(-1).status, 'failed');
+  // pressed again: the same message, not a second one
+  assert.equal((await send(c.t.e1, 'رسالة اترفضت', again)).status, 201);
+  assert.deepEqual((await tab(c.t.e1)).messages.slice(-2).map((x: any) => [x.body, x.status]), [['الأسعار من ٢ مليون', 'sent'], ['رسالة اترفضت', 'sent']]);
+  const sentMonth = (await h.call(c.t.owner, 'GET', '/integrations/whatsapp')).body.numbers.find((x: any) => x.id === numberA).sentThisMonth;
+  assert.equal(sentMonth, (await rows(`SELECT 1 FROM lead_whatsapp WHERE direction = 'out' AND wa_status <> 'failed'`)).length);
+  const at = h.now.value;
+  try {
+    h.now.value = new Date(at.getTime() + 24 * 3600_000 - 2000);
+    assert.equal((await send(c.t.e1, 'لسه مفتوحة')).status, 201);
+    h.now.value = new Date(at.getTime() + 24 * 3600_000 + 1000);
+    const [shut] = (await tab(c.t.e1)).replies;
+    assert.deepEqual([shut.open, shut.reason], [false, 'window_closed']);
+    const n0 = sent.length;
+    assert.equal((await send(c.t.e1, 'متأخر')).status, 409);
+    assert.equal(sent.length, n0);
+    await post(delivery(A, [msg('201000000023')]));
+    assert.equal((await tab(c.t.e1)).replies[0].open, true);
+  } finally { h.now.value = at; }
+});
+
+test('the welcome\'s blanks (pure)', () => {
+  assert.deepEqual(['اميرة محمد', 'عبد الرحمن علي', ' سارة ', '', null].map(firstName), ['اميرة', 'عبد الرحمن', 'سارة', '', '']);
+  assert.equal(fillWelcome('معاك {السيلز} من {الشركة}', { company: 'Value Group' }), 'معاك مستشار المبيعات من Value Group');
+  assert.equal(fillWelcome('أهلاً {الاسم} 👋\n{المشروع}', { client: 'علي', project: 'العاصمة' }), 'أهلاً علي 👋\nالعاصمة');
 });
 
 test('a client with a username and no number: a lead without a number, filled when Meta sends it', async () => {

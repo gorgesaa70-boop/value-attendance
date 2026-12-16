@@ -4,14 +4,14 @@ import { hasTable, one, type Db, type Q } from '../db.ts';
 import { AppError, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, obj, oneOf, str } from '../http/validate.ts';
 import type { Req } from '../http/router.ts';
-import { audit, authenticate, has } from '../auth/context.ts';
+import { audit, authenticate, has, type Actor } from '../auth/context.ts';
 import { isProductionRuntime, metaAppSecrets, metaSignatureOk } from '../lib/meta-signature.ts';
 import { graphBase, isPermissionError, metaFetch, safeMetaError } from '../lib/meta-oauth.ts';
 import { seal, secretsKeyConfigured, unseal } from '../lib/secretbox.ts';
 import { MAX_BYTES, chatFileAccepted, contentMatches, storeFile } from '../lib/files.ts';
 import { pinTo, splitMark } from '../split/outbox.ts';
 import { jobsInstalled, markDue } from '../split/jobs.ts';
-import { assignable, findDuplicate, phoneNorm, ref, type NewLead } from './leads.ts';
+import { anyLeads, assignable, canSee, canWork, findDuplicate, phoneNorm, ref, type NewLead } from './leads.ts';
 import { deliverLead, ROUTE_MODES, type RouteMode } from './lead_routing.ts';
 import { holdersOf, notify } from './notify.ts';
 
@@ -24,6 +24,7 @@ import { holdersOf, notify } from './notify.ts';
  *  - a client = one lead (the app's rule: one phone number, one lead), one conversation per business number.
  *  - Click-to-WhatsApp: the ad → its Meta campaign → the campaign of ours linked to it (lead_campaigns.meta_campaign_ids).
  *    No match: what Meta sent is kept and the campaign stays empty — none is ever created or guessed.
+ *  - the lead's salesman answers from its «واتساب» tab while Meta's 24 hours from the client's last message are open.
  */
 const MAX_TRIES = 8;
 const CLAIM_MIN = 2;
@@ -131,16 +132,14 @@ async function readAd(db: Db, number: any, r: Record<string, unknown>, lastTry: 
   return x;
 }
 
-const CHANNEL_NAME = { facebook: 'فيسبوك', instagram: 'إنستجرام' } as const;
+/** where he wrote is the channel: «واتساب» (or the one chosen for the number); Facebook / Instagram is acquisition_source */
 async function channelFor(q: Q, number: any, ad: Ad | null): Promise<string | null> {
-  const named = async (name: string) => (await one(q, `SELECT id FROM lead_channels WHERE name = $1 AND active`, [name]))?.id ?? null;
-  const own = ad && ad.platform !== 'meta' ? await named(CHANNEL_NAME[ad.platform]) : null;
-  if (own) return own;
-  return ad?.campaign?.channel_id ?? number.channel_id ?? await named('واتساب');
+  return number.channel_id ?? (await one(q, `SELECT id FROM lead_channels WHERE name = 'واتساب' AND active`))?.id ?? ad?.campaign?.channel_id ?? null;
 }
 
 // ------------------------------------------------------------------ one message → the lead, its conversation, its file
-interface Taken { created: boolean; conversation: string | null; lead: string | null }
+/** first: his first message ever to this business number (a new lead or one we already had) */
+interface Taken { first: boolean; conversation: string | null; lead: string | null }
 
 async function takeMessage(db: Db, number: any, m: WaMessage, ad: Ad | null, now: Date): Promise<Taken> {
   const phone = m.waId ? `+${m.waId}` : '';
@@ -151,14 +150,14 @@ async function takeMessage(db: Db, number: any, m: WaMessage, ad: Ad | null, now
     // the same client one at a time — the same lock as Value Aqar's hook (the same message may arrive both ways)
     await q.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`valueaqar:${phoneNorm(phone) || key}`]);
     const stored = await one(q, `SELECT id, lead_id, conversation_id FROM lead_whatsapp WHERE external_id = $1`, [m.id]);
-    if (stored?.conversation_id) return { created: false, conversation: stored.conversation_id, lead: stored.lead_id };
+    if (stored?.conversation_id) return { first: false, conversation: stored.conversation_id, lead: stored.lead_id };
     let conv = await one(q, `SELECT * FROM whatsapp_conversations WHERE number_id = $1 AND (wa_key = $2 OR ($3::text IS NOT NULL AND wa_user_id = $3))
         ORDER BY (wa_key = $2) DESC LIMIT 1`, [number.id, key, m.userId]);
     let lead = conv ? await one(q, `SELECT * FROM leads WHERE id = $1`, [conv.lead_id])
       : stored ? await one(q, `SELECT * FROM leads WHERE id = $1`, [stored.lead_id])
         : phone ? await findDuplicate(q, [phone]) : null;
     // a reaction alone from someone who never wrote is not a client
-    if (!lead && m.type === 'reaction') return { created: false, conversation: null, lead: null };
+    if (!lead && m.type === 'reaction') return { first: false, conversation: null, lead: null };
     let created = false;
     if (!lead) {
       const c = ad?.campaign ?? null;
@@ -181,6 +180,7 @@ async function takeMessage(db: Db, number: any, m: WaMessage, ad: Ad | null, now
       // he wrote before without a number (a WhatsApp username); now Meta sent it
       await q.query(`UPDATE leads SET phone = $2, phone_norm = $3, updated_at = $4 WHERE id = $1`, [lead.id, phone, phoneNorm(phone), now]);
     }
+    const first = !conv && !stored && m.type !== 'reaction';
     if (!conv) {
       conv = await one(q, `INSERT INTO whatsapp_conversations (number_id, lead_id, wa_key, wa_user_id, profile_name, first_at, last_at) VALUES ($1,$2,$3,$4,$5,$6,$6) RETURNING *`,
         [number.id, lead.id, key, m.userId, m.name, m.at]);
@@ -214,21 +214,43 @@ async function takeMessage(db: Db, number: any, m: WaMessage, ad: Ad | null, now
       }
     }
     await q.query(`UPDATE whatsapp_numbers SET last_in_at = GREATEST(last_in_at, $2) WHERE id = $1`, [number.id, m.at]);
-    return { created, conversation: conv.id as string, lead: lead.id as string };
+    return { first, conversation: conv.id as string, lead: lead.id as string };
   });
 }
 
-/** the welcome message: once per conversation, to a new client, inside Meta's 24-hour window; a failure is only noted */
+/** «اميرة محمد» → «اميرة»; «عبد الرحمن علي» → «عبد الرحمن» */
+export function firstName(full: unknown): string {
+  const w = String(full ?? '').trim().split(/\s+/);
+  return /^(عبد|أبو|ابو|أم|ام)$/.test(w[0]) ? w.slice(0, 2).join(' ') : w[0];
+}
+
+/** the welcome's blanks — the same names as the leads' message templates. Nobody has the lead yet: «مستشار المبيعات» */
+export function fillWelcome(body: string, x: { sales?: string | null; company?: string | null; client?: string | null; project?: string | null }): string {
+  return body.replaceAll('{السيلز}', firstName(x.sales) || 'مستشار المبيعات').replaceAll('{الشركة}', x.company ?? '')
+    .replaceAll('{الاسم}', x.client ?? '').replaceAll('{المشروع}', x.project ?? '').replace(/[^\S\n]{2,}/g, ' ').trim().slice(0, 4000);
+}
+
+/** one text to the client of a conversation; Meta's id of it. wa_key is his number, or his user id when Meta sends no number */
+async function sendText(number: any, token: string, conv: { wa_key: string; wa_user_id?: string | null }, body: string): Promise<string | null> {
+  const to = /^[0-9]+$/.test(conv.wa_key) ? { to: conv.wa_key } : { recipient: conv.wa_user_id ?? conv.wa_key };
+  const g = await metaFetch(`${graphBase()}/${number.phone_number_id}/messages`, { method: 'POST', headers: { ...bearer(token), 'content-type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', ...to, type: 'text', text: { body } }) });
+  return orNull(g?.messages?.[0]?.id, 200);
+}
+
+/** the welcome message: once per conversation, at the client's first message to the number, in the name of the lead's salesman; a failure is only noted */
 async function welcome(db: Db, number: any, t: Taken, m: WaMessage, now: Date): Promise<void> {
   const token = tokenOf(number);
-  const body = String(number.welcome_text ?? '').trim();
-  if (!t.created || !t.conversation || !number.welcome_on || !body || !token || now.getTime() - m.at.getTime() > 23 * 3600_000) return;
+  const template = String(number.welcome_text ?? '').trim();
+  if (!t.first || !t.conversation || !number.welcome_on || !template || !token || now.getTime() - m.at.getTime() > 23 * 3600_000) return;
   if (!await one(db, `UPDATE whatsapp_conversations SET welcomed_at = $2 WHERE id = $1 AND welcomed_at IS NULL RETURNING id`, [t.conversation, now])) return;
   try {
-    const g = await metaFetch(`${graphBase()}/${number.phone_number_id}/messages`, { method: 'POST', headers: { ...bearer(token), 'content-type': 'application/json' },
-      body: JSON.stringify({ messaging_product: 'whatsapp', ...(m.waId ? { to: m.waId } : { recipient: m.userId }), type: 'text', text: { body } }) });
+    const x = await one(db, `SELECT e.full_name AS sales, p.name AS project FROM leads l LEFT JOIN employees e ON e.id = l.assigned_to
+        LEFT JOIN commission_projects p ON p.id = l.project_id WHERE l.id = $1`, [t.lead]);
+    const body = fillWelcome(template, { sales: x?.sales, project: x?.project, company: number.company_name, client: m.name });
+    const id = await sendText(number, token, { wa_key: m.waId || m.userId || '', wa_user_id: m.userId }, body);
     await db.query(`INSERT INTO lead_whatsapp (lead_id, direction, body, by_id, created_at, external_id, sender, conversation_id, msg_type, wa_status)
-        VALUES ($1,'out',$2,NULL,$3,$4,'bot',$5,'text','sent') ON CONFLICT DO NOTHING`, [t.lead, body, now, orNull(g?.messages?.[0]?.id, 200), t.conversation]);
+        VALUES ($1,'out',$2,NULL,$3,$4,'bot',$5,'text','sent') ON CONFLICT DO NOTHING`, [t.lead, body, now, id, t.conversation]);
   } catch (e) {
     await db.query(`UPDATE whatsapp_conversations SET last_error = $2 WHERE id = $1`, [t.conversation, safeMetaError(e).slice(0, 300)]).catch(() => undefined);
   }
@@ -351,6 +373,63 @@ export async function leadWhatsApp(q: Q, leadId: string) {
   };
 }
 
+// ------------------------------------------------------------------ the salesman's answer
+/** Meta takes a free-form answer for 24 hours from the client's last message */
+const WINDOW_MS = 24 * 3600_000;
+const openUntil = (lastIn: unknown) => (lastIn ? new Date(new Date(lastIn as string).getTime() + WINDOW_MS) : null);
+
+/** the lead's conversations with whether an answer can be written now, the latest first */
+export async function replyWindows(q: Q, leadId: string, now: Date) {
+  if (!await whatsappInstalled(q)) return [];
+  const rows = (await q.query(`SELECT c.id, c.last_in_at, n.company_name, n.display_phone, n.active, n.access_token FROM whatsapp_conversations c JOIN whatsapp_numbers n ON n.id = c.number_id
+      WHERE c.lead_id = $1 ORDER BY c.last_in_at DESC NULLS LAST`, [leadId])).rows;
+  return rows.map((x) => {
+    const until = openUntil(x.last_in_at);
+    const why = !x.active ? 'number_off' : !tokenOf(x) ? 'no_token' : !until || until <= now ? 'window_closed' : null;
+    return { conversationId: x.id, company: x.company_name, number: x.display_phone, openUntil: iso(until), open: !why, reason: why };
+  });
+}
+
+const CLOSED = 'عدّى 24 ساعة على آخر رسالة من العميل، فواتساب قفل الرد';
+async function answer(db: Db, a: Actor, leadId: string, b: Record<string, unknown>, now: Date) {
+  const lead = isUuid(leadId) ? await one(db, `SELECT * FROM leads WHERE id = $1`, [leadId]) : null;
+  if (!lead || !await canSee(db, a, lead.id)) throw notFound();
+  if (a.partner || !await canWork(db, a, lead)) throw forbidden('الرد لسيلز العميل ومديره');
+  const body = str(b, 'body', { min: 1, max: 4000 })!.trim();
+  if (!body) throw invalid('اكتب الرسالة', { field: 'body' });
+  // the app's own id of the message: the same press sent twice is one message
+  const key = String(b.id ?? ''), conversation = String(b.conversationId ?? '');
+  if (!isUuid(key) || !isUuid(conversation)) throw invalid('بيانات الرسالة ناقصة');
+  const conv = await whatsappInstalled(db) ? await one(db, `SELECT * FROM whatsapp_conversations WHERE id = $1 AND lead_id = $2`, [conversation, lead.id]) : null;
+  if (!conv) throw notFound();
+  const number = await one(db, `SELECT * FROM whatsapp_numbers WHERE id = $1`, [conv.number_id]);
+  const token = tokenOf(number);
+  if (!number.active || !token) throw new AppError('conflict', 'رقم الشركة ده موقوف أو لسه ما اتربطش', { reason: 'number_off' });
+  const until = openUntil(conv.last_in_at);
+  if (!until || until <= now) throw new AppError('conflict', CLOSED, { reason: 'window_closed' });
+  // kept first, so nothing goes out that the lead does not show
+  const row = await one(db, `INSERT INTO lead_whatsapp (id, lead_id, direction, body, by_id, created_at, conversation_id, msg_type) VALUES ($1,$2,'out',$3,$4,$5,$6,'text')
+      ON CONFLICT (id) DO NOTHING RETURNING id`, [key, lead.id, body, a.id, now, conv.id])
+    // pressed again after it failed: the same message goes out once more
+    ?? await one(db, `UPDATE lead_whatsapp SET wa_status = NULL, extra = NULL, created_at = $5 WHERE id = $1 AND lead_id = $2 AND by_id = $3 AND body = $4 AND conversation_id = $6
+      AND wa_status = 'failed' RETURNING id`, [key, lead.id, a.id, body, now, conv.id]);
+  if (!row) return { ok: true, repeated: true };
+  let id: string | null;
+  try { id = await sendText(number, token, conv, body); } catch (e) {
+    const why = safeMetaError(e).slice(0, 300);
+    await db.query(`UPDATE lead_whatsapp SET wa_status = 'failed', extra = $2 WHERE id = $1`, [row.id, JSON.stringify({ error: why })]);
+    // 131047: Meta's own clock says the 24 hours are over
+    if ((e as any)?.metaCode === 131047) throw new AppError('conflict', CLOSED, { reason: 'window_closed' });
+    throw new AppError('conflict', `الرسالة ما اتبعتتش — Meta: ${why}`, { reason: 'meta_refused' });
+  }
+  await db.tx(async (q) => {
+    await pinTo(q, 'crm');
+    await q.query(`UPDATE lead_whatsapp SET external_id = $2, wa_status = 'sent' WHERE id = $1`, [row.id, id]);
+    await q.query(`INSERT INTO lead_logs (lead_id, kind, by_id, created_at) VALUES ($1,'whatsapp',$2,$3)`, [lead.id, a.id, now]);
+  });
+  return { ok: true };
+}
+
 // ------------------------------------------------------------------ the routes
 export const whatsappModule: Module = (r, { db, clock }) => {
   const verify = async (req: Req) => {
@@ -402,6 +481,12 @@ export const whatsappModule: Module = (r, { db, clock }) => {
   };
   for (const path of ['/public/whatsapp/webhook', '/api/public/whatsapp/webhook']) { r.get(path, verify); r.post(path, receive); }
 
+  r.post('/leads/:id/whatsapp/send', async (req) => {
+    const a = await authenticate(db, req);
+    if (!anyLeads(a)) throw forbidden();
+    return ok(await answer(db, a, req.params.id, obj(req.body), clock()), 201);
+  });
+
   // ------------------------------------------------------------------ the settings (the office's people with «إعدادات الليدز»)
   const admin = async (req: Req) => {
     const a = await authenticate(db, req);
@@ -412,12 +497,15 @@ export const whatsappModule: Module = (r, { db, clock }) => {
   // the token itself is never returned
   const shape = (n: any) => ({ id: n.id, companyName: n.company_name, displayPhone: n.display_phone, phoneNumberId: n.phone_number_id, wabaId: n.waba_id, active: n.active,
     hasToken: !!tokenOf(n), projectId: n.project_id, channelId: n.channel_id, mode: n.assign_mode, assignees: n.assignees ?? [], welcomeOn: n.welcome_on, welcomeText: n.welcome_text,
-    lastInAt: iso(n.last_in_at), lastError: n.last_error || null });
+    ...(n.month_out == null ? {} : { sentThisMonth: n.month_out }), lastInAt: iso(n.last_in_at), lastError: n.last_error || null });
 
   r.get('/integrations/whatsapp', async (req) => {
     await admin(req);
     const [numbers, q, media] = await Promise.all([
-      db.query(`SELECT * FROM whatsapp_numbers ORDER BY created_at`),
+      // month_out: what went out of each number this month (Meta's free answers are 1,000 a month for each number)
+      db.query(`SELECT n.*, (SELECT count(*)::int FROM whatsapp_conversations c JOIN lead_whatsapp w ON w.conversation_id = c.id WHERE c.number_id = n.id AND w.direction = 'out'
+          AND w.wa_status IS DISTINCT FROM 'failed' AND w.created_at >= date_trunc('month', $1::timestamptz AT TIME ZONE 'Africa/Cairo') AT TIME ZONE 'Africa/Cairo') AS month_out
+          FROM whatsapp_numbers n ORDER BY n.created_at`, [clock()]),
       db.query(`SELECT state, count(*)::int AS n FROM whatsapp_events WHERE state IN ('pending', 'dead', 'no_number') GROUP BY 1`),
       one(db, `SELECT count(*) FILTER (WHERE state = 'pending')::int AS pending, count(*) FILTER (WHERE state = 'failed')::int AS failed FROM whatsapp_media`),
     ]);

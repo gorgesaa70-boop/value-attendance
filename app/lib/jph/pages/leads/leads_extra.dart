@@ -162,6 +162,7 @@ class LeadWhatsApp extends StatefulWidget {
 
 class _LeadWhatsAppState extends State<LeadWhatsApp> {
   List<Map<String, dynamic>> _m = [];
+  List<Map<String, dynamic>> _replies = []; // the WhatsApp Business conversations he can answer here
   bool _loading = true;
   final _reply = TextEditingController();
 
@@ -177,6 +178,7 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
     setState(() {
       _loading = false;
       _m = ll(r['messages']);
+      _replies = ll(r['replies']);
     });
   }
 
@@ -192,6 +194,7 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
             _load();
           }, color: const Color(0xFF1FA855)),
         ),
+        IconButton(tooltip: tr('تحديث'), icon: const Icon(Icons.refresh_rounded), onPressed: _load),
       ]),
       const SizedBox(height: 10),
       if (_loading) const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator())),
@@ -234,7 +237,9 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
           ),
         ),
       const SizedBox(height: 6),
-      if (!AppNav.partner) Row(children: [   // a marketing company reads the chat, writes nothing
+      if (_replies.isNotEmpty)
+        WhatsAppReplyBox(isDark: isDark, leadId: widget.lead['id'], replies: _replies, onSent: _load)
+      else if (!_loading && !AppNav.partner) Row(children: [   // a marketing company reads the chat, writes nothing
         Expanded(child: JphUi.input(isDark: isDark, label: tr('الصق رد العميل هنا'), controller: _reply, icon: Icons.reply_rounded, big: false)),
         IconButton(
           tooltip: tr('حفظ'),
