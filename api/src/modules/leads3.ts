@@ -1,6 +1,6 @@
 import { ok, type Module } from '../ctx.ts';
 import { one } from '../db.ts';
-import { whatsappInstalled } from './whatsapp.ts';
+import { replyWindows, whatsappInstalled } from './whatsapp.ts';
 import { conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, has } from '../auth/context.ts';
@@ -118,7 +118,9 @@ export const leadsStagesDealsModule: Module = (r, { db, clock }) => {
     // messages that came from Value Aqar's WhatsApp (110) say who wrote them there
     const from = (s: string | null | undefined) => (s === 'bot' ? 'بوت فاليو عقار' : s === 'staff' ? 'فريق فاليو عقار' : null);
     return ok({ messages: rows.rows.map((x) => ({ id: x.id, direction: x.direction, body: x.body, by: x.full_name ?? from(x.sender), at: iso(x.created_at),
-      ...(x.conversation_id ? ours(x) : x.sender ? { source: 'valueaqar' } : {}) })) });
+      ...(x.conversation_id ? ours(x) : x.sender ? { source: 'valueaqar' } : {}) })),
+      // the answers are for who works the lead; the others read the chat
+      replies: !a.partner && await canWork(db, a, await one(db, `SELECT * FROM leads WHERE id = $1`, [req.params.id])) ? await replyWindows(db, req.params.id, clock()) : [] });
   });
   /** «out»: a message sent from the app (logged as it opens WhatsApp); «in»: the client's reply the salesman pastes in */
   r.post('/leads/:id/whatsapp', async (req) => {
