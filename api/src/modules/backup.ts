@@ -13,6 +13,7 @@ import { beatLooked, beatRests, quiet } from '../lib/bell.ts';
 import { runScheduledKpis } from './marketing.ts';
 import { notify } from './notify.ts';
 import { metaHeartbeat } from './meta-heartbeat.ts';
+import { nextWhatsAppDue, runWhatsApp } from './whatsapp.ts';
 
 /**
  * Daily backup export, read by a Google Apps Script in the owner's Google Drive.
@@ -66,6 +67,8 @@ export const backupModule: Module = (r, { db, dbs, clock }) => {
     // Under the split a round of passes starts every 30 minutes (the webhook is the real-time path), not at every beat:
     // the passes follow each other minute by minute, then crm sleeps until the next round.
     const now = clock();
+    // WhatsApp (132): messages and files the webhook could not finish (it is the real-time path; this retries)
+    try { await runDue(db, 'whatsapp', now, 60, () => runWhatsApp(db, now, 8000), () => nextWhatsAppDue(db)); } catch { /* the next minute tries again */ }
     let job: string | null = null;
     try {
       await runDue(db, 'meta', now, quiet(now) ? 60 : 30, async () => { job = (await metaHeartbeat(db, now)).job; },

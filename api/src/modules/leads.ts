@@ -1,5 +1,6 @@
 import { ok, type Module } from '../ctx.ts';
-import { hasColumn, one, type Q } from '../db.ts';
+import { hasColumn, hasTable, one, type Q } from '../db.ts';
+import { leadWhatsApp } from './whatsapp.ts';
 import { AppError } from '../http/errors.ts';
 import { conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
@@ -177,6 +178,9 @@ export function shape(l: any, now: Date, pendingMin: number, seesDup = false) {
     cancelReason: l.cancel_reason_id ? { id: l.cancel_reason_id, name: l.cancel_reason_name } : null,
     duplicateOf: l.duplicate_of ? { id: l.duplicate_of, name: l.duplicate_of_name, ...(seesDup ? { owner: l.duplicate_of_owner ?? null } : {}) } : null,
     notes: l.notes, createdAt: iso(l.created_at), createdByName: l.created_name ?? null,
+    // 132: where he wrote / where we got him from (null: not known)
+    leadSource: l.lead_source ?? null, acquisitionSource: l.acquisition_source ?? null,
+    attributionByMeta: l.attribution_source === 'whatsapp_referral' && !!l.campaign_id,
   };
 }
 
@@ -245,8 +249,16 @@ const moveUnitsLead = defineCommand<{ fromId: string; intoId: string }>('sales.m
   await q.query(`UPDATE ex_units SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
 });
 
+/** 132: the WhatsApp conversations and ads of a lead that goes follow the one that stays */
+async function moveWhatsApp(q: Q, fromId: string, intoId: string) {
+  if (!await hasTable(q, 'whatsapp_conversations')) return;
+  await q.query(`UPDATE whatsapp_conversations SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+  await q.query(`UPDATE lead_touches SET lead_id = $2, is_first = false WHERE lead_id = $1`, [fromId, intoId]);
+}
+
 /** a repeated lead joins another one: its comments, steps, files, visits, shares, requests and chats move over; then it goes */
 async function mergeLead(q: Q, fromId: string, intoId: string) {
+  await moveWhatsApp(q, fromId, intoId);
   await q.query(`DELETE FROM lead_referrals f WHERE f.lead_id = $1 AND EXISTS (SELECT 1 FROM lead_referrals t WHERE t.lead_id = $2 AND t.employee_id = f.employee_id)`, [fromId, intoId]);
   await q.query(`DELETE FROM lead_requests WHERE lead_id = $1 AND EXISTS (SELECT 1 FROM lead_requests WHERE lead_id = $2)`, [fromId, intoId]);
   for (const t of ['lead_actions', 'lead_attachments', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp', 'tasks', 'deals'])
@@ -363,6 +375,14 @@ export const leadsModule: Module = (r, { db, clock }) => {
     if (uuidQ('campaignId')) add((i) => `l.campaign_id = $${i}`, uuidQ('campaignId'));
     if (uuidQ('cancelReasonId')) add((i) => `l.cancel_reason_id = $${i}`, uuidQ('cancelReasonId'));
     if (uuidQ('assignedTo')) add((i) => `l.assigned_to = $${i}`, uuidQ('assignedTo'));
+    // 132: «عملاء واتساب» / «فيسبوك» / «إنستجرام» / «واتساب مباشر»
+    const source = qs.get('source');
+    if (source && ['whatsapp', 'facebook', 'instagram', 'whatsapp_organic'].includes(source) && await hasColumn(db, 'leads', 'acquisition_source')) {
+      if (source === 'whatsapp') base.push(`l.lead_source = 'whatsapp'`);
+      else if (source === 'whatsapp_organic') base.push(`l.acquisition_source = 'whatsapp_organic'`);
+      // a lead form's lead has no acquisition_source: its channel says it
+      else add((i) => `(l.acquisition_source = '${source}' OR (l.acquisition_source IS NULL AND l.channel_id = (SELECT id FROM lead_channels WHERE name = $${i})))`, source === 'facebook' ? 'فيسبوك' : 'إنستجرام');
+    }
     const from = qs.get('from'), to = qs.get('to');
     if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) add((i) => `l.created_at >= ($${i}::date::timestamp AT TIME ZONE 'Africa/Cairo')`, from);
     if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) add((i) => `l.created_at < (($${i}::date + 1)::timestamp AT TIME ZONE 'Africa/Cairo')`, to);
@@ -433,8 +453,13 @@ export const leadsModule: Module = (r, { db, clock }) => {
       one(db, `SELECT ${Object.entries(TABS).map(([k, v]) => `count(*) FILTER (WHERE ${v})::int AS "${k}"`).join(', ')} FROM leads l WHERE ${base.join(' AND ')}`, params.slice(0, baseLen)),
       db.query(`SELECT l.stage, count(*)::int AS n FROM leads l WHERE ${base.join(' AND ')} AND ${TABS[tab]} GROUP BY 1`, params.slice(0, baseLen)),
     ]);
+    // the last WhatsApp message of each lead of this page (132)
+    const ids = rows.rows.map((l) => l.id as string);
+    const wa = new Map<string, any>(ids.length && await hasTable(db, 'whatsapp_conversations')
+      ? (await db.query(`SELECT DISTINCT ON (lead_id) lead_id, last_body, last_type, last_at FROM whatsapp_conversations WHERE lead_id = ANY($1::uuid[]) ORDER BY lead_id, last_at DESC`, [ids]))
+        .rows.map((x) => [x.lead_id as string, { body: x.last_body, type: x.last_type, at: iso(x.last_at) }]) : []);
     return ok({
-      leads: rows.rows.map((l) => shape(l, now, pm, sd)), total: total.n, page, size, tab,
+      leads: rows.rows.map((l) => ({ ...shape(l, now, pm, sd), lastMessage: wa.get(l.id) ?? null })), total: total.n, page, size, tab,
       tabs, stages: Object.fromEntries(stages.rows.map((x) => [x.stage, x.n])),
     });
   });
@@ -691,6 +716,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       await q.query(`DELETE FROM lead_logs WHERE lead_id = $1`, [orig.id]);
       await q.query(`DELETE FROM lead_referrals WHERE lead_id = $1`, [orig.id]);
       await q.query(`DELETE FROM lead_requests WHERE lead_id = $1`, [orig.id]);
+      await moveWhatsApp(q, orig.id, rep.id);
       await q.query(`DELETE FROM lead_whatsapp WHERE lead_id = $1`, [orig.id]);
       await q.query(`DELETE FROM leads WHERE id = $1`, [orig.id]);
       await log(q, rep.id, 'duplicate', a.id, { resolved: decision, originalRef: Number(orig.ref_no), from: oldOwner, to: newOwner });
@@ -1225,6 +1251,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const work = await canWork(db, a, l);
     return ok({
       lead: shape(l, now, await pendingMinutes(db), await seesDuplicates(db, a.id)),
+      whatsapp: await leadWhatsApp(db, l.id),
       actions: top.map((x) => ({ ...act(x), replies: replies.filter((y) => y.parent_id === x.id).reverse().map(act) })),
       logs: logs.rows.map((g) => ({ kind: g.kind, byName: g.by_name ?? 'النظام', at: iso(g.created_at),
         data: { ...g.data, toName: g.data?.to ? names.get(g.data.to) : undefined, fromName: g.data?.from ? names.get(g.data.from) : undefined } })),

@@ -1,0 +1,195 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
+import { cast, harness, type Harness } from './helpers.ts';
+import { platformOf, readMessage, runWhatsApp } from '../src/modules/whatsapp.ts';
+
+/** WhatsApp Cloud API → leads (132). Meta is replaced by a fake fetch; nothing here reaches the network. */
+let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
+const SECRET = 'wa-app-secret', VERIFY = 'wa-verify-token';
+const A = '111111111111', B = '222222222222', WABA = '333333333333', META_CAMPAIGN = '9000000000001', AD = '7000000000001';
+const realFetch = globalThis.fetch;
+const files = new Map<string, { mime: string; bytes: Buffer; down?: boolean }>();
+const sent: any[] = [];
+let campaign = '', numberA = '';
+
+const reply = (x: unknown, status = 200) => new Response(JSON.stringify(x), { status, headers: { 'content-type': 'application/json' } });
+before(async () => {
+  Object.assign(process.env, { WHATSAPP_APP_SECRET: SECRET, WHATSAPP_VERIFY_TOKEN: VERIFY, SECRETS_KEY: Buffer.alloc(32, 7).toString('base64') });
+  h = await harness('2026-12-16T09:00:00Z'); c = await cast(h);
+  globalThis.fetch = (async (url: any, init?: any) => {
+    const u = new URL(String(url));
+    if (u.hostname === 'lookaside.fbsbx.com') {
+      assert.equal(init.headers.authorization, 'Bearer token-a');
+      const f = files.get(u.pathname.slice(1))!;
+      return f.down ? new Response('', { status: 500 }) : new Response(new Uint8Array(f.bytes));
+    }
+    if (u.hostname !== 'graph.facebook.com') return realFetch(url, init);
+    const id = u.pathname.split('/')[2];
+    if (u.pathname.endsWith('/messages')) { sent.push(JSON.parse(init.body)); return reply({ messages: [{ id: `wamid.out${sent.length}` }] }); }
+    if (u.pathname.endsWith('/phone_numbers')) return reply({ data: [{ id: A, display_phone_number: '+20 10 0000 0001', verified_name: 'Value Group' }] });
+    if (u.pathname.endsWith('/subscribed_apps')) return reply({ success: true });
+    if (files.has(id)) return reply({ url: `https://lookaside.fbsbx.com/${id}`, mime_type: files.get(id)!.mime, file_size: files.get(id)!.bytes.length });
+    if (id === AD) return reply({ id, campaign_id: META_CAMPAIGN, adset_id: '8000000000001' });
+    return reply({ error: { message: 'Unsupported get request', code: 100 } }, 400);
+  }) as typeof fetch;
+  campaign = (await h.db.query(`INSERT INTO lead_campaigns (name, meta_campaign_ids) VALUES ('حملة واتساب', ARRAY[$1]) RETURNING id`, [META_CAMPAIGN])).rows[0].id;
+  const r = await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers',
+    { companyName: 'فاليو جروب', phoneNumberId: A, wabaId: WABA, accessToken: 'token-a', mode: 'one', assignees: [c.ids.e1] });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  numberA = r.body.number.id;
+});
+after(async () => {
+  globalThis.fetch = realFetch;
+  for (const k of ['WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN', 'SECRETS_KEY']) delete process.env[k];
+  await h.close();
+});
+
+let n = 0;
+const msg = (from: string, over: Record<string, unknown> = {}) => ({ id: `wamid.in${++n}`, from, timestamp: String(Math.floor(h.now.value.getTime() / 1000)), type: 'text', text: { body: 'السلام عليكم' }, ...over });
+const delivery = (number: string, messages: any[], name = 'عميل جديد', more: object = {}) => ({ object: 'whatsapp_business_account', entry: [{ id: WABA, changes: [{ field: 'messages',
+  value: { messaging_product: 'whatsapp', metadata: { phone_number_id: number }, contacts: messages.map((m) => ({ wa_id: m.from, profile: { name } })), messages, ...more } }] }] });
+const post = (body: unknown, secret = SECRET) => h.call(null, 'POST', '/public/whatsapp/webhook', body,
+  { 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex')}` });
+const rows = async (sql: string, v: unknown[] = []) => (await h.db.query(sql, v)).rows as any[];
+const leadOf = async (norm: string) => rows(`SELECT * FROM leads WHERE phone_norm = $1`, [norm]);
+const ref = (url: string, id = AD) => ({ referral: { source_type: 'ad', source_id: id, source_url: url, headline: 'شقق بالتقسيط', body: 'ابعت رسالة', media_type: 'image', ctwa_clid: 'clid1' } });
+
+test('GET verification: the right token gets the challenge back, a wrong one is refused', async () => {
+  const q = (t: string) => h.call(null, 'GET', `/public/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${t}&hub.challenge=12345`);
+  const good = await q(VERIFY);
+  assert.equal(good.status, 200); assert.equal(good.raw.toString(), '12345');
+  assert.equal((await q('nope')).status, 403);
+  assert.equal((await h.call(null, 'GET', `/api/public/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY}&hub.challenge=7`)).raw.toString(), '7');
+});
+
+test('a wrong signature is refused and nothing is kept', async () => {
+  assert.equal((await post(delivery(A, [msg('201000000009')]), 'other')).status, 401);
+  assert.equal((await rows(`SELECT 1 FROM whatsapp_events`)).length, 0);
+});
+
+test('a new number: one lead by the number\'s rule, organic, no campaign; the next messages join it; another number is another lead', async () => {
+  const first = msg('201000000001');
+  assert.equal((await post(delivery(A, [first]))).status, 200);
+  const [l, ...rest] = await leadOf('01000000001');
+  assert.ok(l); assert.equal(rest.length, 0);
+  assert.equal(l.phone, '+201000000001'); assert.equal(l.full_name, 'عميل جديد'); assert.equal(l.assigned_to, c.ids.e1);
+  assert.deepEqual([l.lead_source, l.acquisition_source, l.campaign_id, l.attribution_source, l.stage], ['whatsapp', 'whatsapp_organic', null, null, 'new']);
+  await post(delivery(A, [msg('201000000001', { text: { body: 'تفاصيل؟' } })]));
+  await post(delivery(A, [first]));   // Meta sends it again
+  assert.equal((await leadOf('01000000001')).length, 1);
+  assert.equal((await rows(`SELECT 1 FROM whatsapp_conversations WHERE lead_id = $1`, [l.id])).length, 1);
+  assert.equal((await rows(`SELECT 1 FROM lead_whatsapp WHERE lead_id = $1`, [l.id])).length, 2);
+  await post(delivery(A, [msg('201000000002')]));
+  assert.equal((await leadOf('01000000002')).length, 1);
+  const list = await h.call(c.t.owner, 'GET', '/leads?source=whatsapp_organic');
+  assert.equal(list.body.total, 2);
+  assert.equal(list.body.leads.find((x: any) => x.id === l.id).lastMessage.body, 'تفاصيل؟');
+  assert.equal((await h.call(c.t.owner, 'GET', '/leads?source=instagram')).body.total, 0);
+});
+
+test('the same new client twice at the same moment: one lead, both messages', async () => {
+  await Promise.all([1, 2, 3, 4].map(() => post(delivery(A, [msg('201000000003')]))));
+  await runWhatsApp(h.db, h.now.value);
+  const l = await leadOf('01000000003');
+  assert.equal(l.length, 1);
+  assert.equal((await rows(`SELECT 1 FROM lead_whatsapp WHERE lead_id = $1`, [l[0].id])).length, 4);
+});
+
+test('Click-to-WhatsApp: the ad\'s campaign is matched; the first ad stays, a later one is only a touch', async () => {
+  await post(delivery(A, [msg('201000000004', ref('https://www.facebook.com/ads/1'))]));
+  const [l] = await leadOf('01000000004');
+  assert.deepEqual([l.campaign_id, l.acquisition_source, l.meta_campaign_id, l.meta_ad_id, l.attribution_source], [campaign, 'facebook', META_CAMPAIGN, AD, 'whatsapp_referral']);
+  await post(delivery(A, [msg('201000000004', ref('https://www.instagram.com/p/x', '7000000000099'))]));
+  const [again] = await leadOf('01000000004');
+  assert.deepEqual([again.campaign_id, again.acquisition_source, again.meta_ad_id], [campaign, 'facebook', AD]);
+  const t = (await h.call(c.t.owner, 'GET', `/leads/${l.id}`)).body.whatsapp.touches;
+  assert.deepEqual(t.map((x: any) => [x.first, x.platform, x.campaign?.id ?? null]), [[true, 'facebook', campaign], [false, 'instagram', null]]);
+});
+
+test('an Instagram ad of a campaign nobody linked: kept as Meta sent it, no campaign is made', async () => {
+  const before = (await rows(`SELECT 1 FROM lead_campaigns`)).length;
+  await post(delivery(A, [msg('201000000005', ref('https://instagram.com/p/y', '7000000000098'))]));
+  const [l] = await leadOf('01000000005');
+  assert.deepEqual([l.campaign_id, l.acquisition_source, l.meta_ad_id, l.meta_campaign_id], [null, 'instagram', '7000000000098', null]);
+  assert.equal((await rows(`SELECT 1 FROM lead_campaigns`)).length, before);
+  // a person picks it
+  assert.equal((await h.call(c.t.owner, 'PATCH', `/leads/${l.id}`, { campaignId: campaign })).status, 200);
+  assert.equal((await leadOf('01000000005'))[0].campaign_id, campaign);
+});
+
+test('files go to R2 only; a failed download keeps the message and is tried again; a refused type is said', async () => {
+  const add = (id: string, mime: string, head: string) => { files.set(id, { mime, bytes: Buffer.concat([Buffer.from(head, 'latin1'), Buffer.alloc(64, 1)]) }); };
+  add('m-img', 'image/jpeg', '\xff\xd8\xff\xe0'); add('m-voice', 'audio/ogg; codecs=opus', 'OggS'); add('m-vid', 'video/mp4', '\0\0\0\x18ftypmp42');
+  add('m-pdf', 'application/pdf', '%PDF-1.7'); add('m-zip', 'application/zip', 'PK\x03\x04');
+  files.get('m-vid')!.down = true;
+  const part = (type: string, id: string, over = {}) => msg('201000000006', { type, text: undefined,
+    [type]: { id, mime_type: files.get(id)!.mime, sha256: createHash('sha256').update(files.get(id)!.bytes).digest('base64'), ...over } });
+  await post(delivery(A, [part('image', 'm-img', { caption: 'الموقع' }), part('audio', 'm-voice'), part('video', 'm-vid'), part('document', 'm-pdf', { filename: 'عرض.pdf' }), part('document', 'm-zip')]));
+  const [l] = await leadOf('01000000006');
+  const seen = async () => (await h.call(c.t.owner, 'GET', `/leads/${l.id}/whatsapp`)).body.messages.map((x: any) => [x.type, x.file.state]);
+  assert.deepEqual(await seen(), [['image', 'stored'], ['audio', 'stored'], ['video', 'pending'], ['document', 'stored'], ['document', 'failed']]);
+  files.get('m-vid')!.down = false;
+  h.now.value = new Date(h.now.value.getTime() + 10 * 60_000);
+  await runWhatsApp(h.db, h.now.value);
+  assert.deepEqual((await seen())[2], ['video', 'stored']);
+  const at = await rows(`SELECT a.id, a.data, f.object_key FROM lead_attachments a JOIN file_objects f ON f.id = a.data_file_id WHERE a.lead_id = $1`, [l.id]);
+  assert.equal(at.length, 4); assert.ok(at.every((x) => x.data === null && x.object_key));
+  assert.equal((await rows(`SELECT 1 FROM information_schema.columns WHERE data_type = 'bytea' AND (table_name LIKE 'whatsapp%' OR table_name = 'lead_touches')`)).length, 0);
+  // a signed link for who sees the lead only
+  assert.match((await h.call(c.t.owner, 'GET', `/leads/attachments/${at[0].id}/link`)).body.url, /X-Amz-Expires=120/);
+  assert.notEqual((await h.call(c.t.e2, 'GET', `/leads/attachments/${at[0].id}/link`)).status, 200);
+});
+
+test('a second business number: its messages wait until it is added, then its own conversation', async () => {
+  await post(delivery(B, [msg('201000000001', { text: { body: 'رقم الشركة التانية' } }), msg('201000000007')]));
+  assert.equal((await leadOf('01000000007')).length, 0);
+  assert.equal((await h.call(c.t.owner, 'GET', '/integrations/whatsapp')).body.queue.unknownNumber, 2);
+  assert.equal((await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers', { companyName: 'الشركة التانية', phoneNumberId: B, wabaId: WABA, mode: 'one', assignees: [c.ids.e2] })).status, 201);
+  await runWhatsApp(h.db, h.now.value);
+  assert.equal((await leadOf('01000000007'))[0].assigned_to, c.ids.e2);
+  const [l] = await leadOf('01000000001');
+  const conv = (await h.call(c.t.owner, 'GET', `/leads/${l.id}`)).body.whatsapp.conversations;
+  assert.deepEqual(conv.map((x: any) => x.company).sort(), ['الشركة التانية', 'فاليو جروب'].sort());
+});
+
+test('status updates never make a lead; the welcome goes out once', async () => {
+  assert.equal((await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers', { id: numberA, welcomeOn: true, welcomeText: 'أهلًا بحضرتك' })).status, 200);
+  const m = msg('201000000008');
+  await post(delivery(A, [m])); await post(delivery(A, [m])); await post(delivery(A, [msg('201000000008')]));
+  assert.equal(sent.length, 1); assert.equal(sent[0].to, '201000000008');
+  const leads = (await rows(`SELECT 1 FROM leads`)).length;
+  const status = (s: string) => post(delivery(A, [], '', { statuses: [{ id: 'wamid.out1', status: s, recipient_id: '201000000008' }] }));
+  await status('read'); await status('delivered');
+  assert.equal((await rows(`SELECT wa_status FROM lead_whatsapp WHERE external_id = 'wamid.out1'`))[0].wa_status, 'read');
+  assert.equal((await rows(`SELECT 1 FROM leads`)).length, leads);
+});
+
+test('a client with a username and no number: a lead without a number, filled when Meta sends it', async () => {
+  const user = 'EG.1234567890';
+  await post(delivery(A, [msg(undefined as any, { from_user_id: user })], 'بدون رقم ظاهر'));
+  const [l] = await rows(`SELECT l.* FROM leads l JOIN whatsapp_conversations w ON w.lead_id = l.id WHERE w.wa_user_id = $1`, [user]);
+  assert.equal(l.phone_norm, '');
+  await post(delivery(A, [msg('201000000010', { from_user_id: user })]));
+  assert.equal((await leadOf('01000000010'))[0].id, l.id);
+});
+
+test('the settings: permission, the token never returned, connecting checks the number with Meta', async () => {
+  assert.equal((await h.call(c.t.e1, 'GET', '/integrations/whatsapp')).status, 403);
+  const g = await h.call(c.t.owner, 'GET', '/integrations/whatsapp');
+  assert.equal(g.status, 200); assert.ok(!JSON.stringify(g.body).includes('token-a'));
+  assert.ok((await rows(`SELECT access_token FROM whatsapp_numbers WHERE id = $1`, [numberA]))[0].access_token.startsWith('enc:v1:'));
+  const r = await h.call(c.t.owner, 'POST', `/integrations/whatsapp/numbers/${numberA}/connect`, {});
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.number.displayPhone, '+20 10 0000 0001');
+});
+
+test('reading a message (pure): every type has a text, an unknown one too', () => {
+  const now = new Date('2026-12-16T09:00:00Z');
+  const read = (message: any) => readMessage({ message: { id: 'x', from: '2010', ...message }, contact: null }, now);
+  assert.match(read({ type: 'location', location: { latitude: 30, longitude: 31, name: 'المكتب' } }).body, /المكتب/);
+  assert.match(read({ type: 'contacts', contacts: [{ name: { formatted_name: 'أحمد' }, phones: [{ phone: '010' }] }] }).body, /أحمد 010/);
+  assert.equal(read({ type: 'interactive', interactive: { button_reply: { id: '1', title: 'مهتم' } } }).body, 'مهتم');
+  assert.ok(read({ type: 'sticker', sticker: { id: '5' } }).media); assert.ok(read({ type: 'something_new' }).body);
+  assert.equal(read({ timestamp: '99999999999' }).at.getTime(), now.getTime());
+  assert.deepEqual(['https://fb.me/x', 'https://www.instagram.com/p', 'https://m.facebook.com/1', 'https://facebook.com.evil.test', ''].map(platformOf), ['meta', 'instagram', 'facebook', 'meta', 'meta']);
+});
