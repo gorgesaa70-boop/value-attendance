@@ -10,13 +10,13 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with: { flutter-version: '3.38.10', channel: stable, cache: true }
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with: { flutter-version: '3.50.3', channel: stable, cache: true }
       - run: flutter pub get --enforce-lockfile
       - name: Analyze (errors fail)
         run: flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee analyze.txt; grep -E "^\s*error •" analyze.txt | head -200; ! grep -qE "^\s*error •" analyze.txt
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
-        with: { distribution: temurin, java-version: '17' }
+        with: { distribution: temurin, java-version: '21' }
       - name: Android build check (throwaway key, nothing published)
         run: |
           flutter create --platforms=android,web --org com.jph.valueattendance --project-name jph_real_estate_hr .

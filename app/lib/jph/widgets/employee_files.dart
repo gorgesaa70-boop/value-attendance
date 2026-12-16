@@ -2,10 +2,10 @@ import 'jph_form_ui.dart';
 import 'side_sheet.dart';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
+import '../../core/save_file.dart';
 import '../services/api_service.dart';
 import '../services/app_controller.dart';
 import '../services/jph_bridge.dart';
@@ -46,15 +46,16 @@ String _mimeOf(String name) {
 /// Pick a PDF (acknowledgment / job description) or an image (national ID). Returns null + shows why.
 Future<PickedDoc?> pickDocument(BuildContext context, String kind) async {
   final pdf = kind != 'national_id';
-  final res = await FilePicker.platform.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: pdf ? ['pdf'] : ['jpg', 'jpeg', 'png', 'webp'],
-    withData: true,
-  );
-  final f = res?.files.firstOrNull;
-  if (f == null || f.bytes == null) return null;
+  final PickedBytes? f;
+  try {
+    f = await pickFileBytes(pdf ? const ['pdf'] : const ['jpg', 'jpeg', 'png', 'webp']);
+  } catch (_) {
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('مقدرناش نفتح الملف'), backgroundColor: Ar.red));
+    return null;
+  }
+  if (f == null) return null;
   String? err;
-  if (f.bytes!.length > _maxBytes) err = 'حجم الملف أكبر من 4 ميجا';
+  if (f.bytes.length > _maxBytes) err = 'حجم الملف أكبر من 4 ميجا';
   final mime = _mimeOf(f.name);
   if (pdf && mime != 'application/pdf') err = 'لازم يكون ملف PDF';
   if (!pdf && !mime.startsWith('image/')) err = 'لازم تكون صورة';
@@ -62,7 +63,7 @@ Future<PickedDoc?> pickDocument(BuildContext context, String kind) async {
     if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err), backgroundColor: Ar.red));
     return null;
   }
-  return PickedDoc(f.name, mime, f.bytes!);
+  return PickedDoc(f.name, mime, f.bytes);
 }
 
 /// Open a private document: images in a dialog, PDFs in a preview page (print / share / save).

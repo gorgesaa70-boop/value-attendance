@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:geolocator/geolocator.dart';
 
@@ -302,20 +301,25 @@ class _LeadExtraState extends State<LeadExtra> {
       ];
 
   Future<void> _upload() async {
-    final f = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'xlsx'], withData: true);
-    final x = f?.files.firstOrNull;
-    if (x?.bytes == null) return;
-    if (x!.bytes!.length > 3000000) {
+    final PickedBytes? x;
+    try {
+      x = await pickFileBytes(const ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'xlsx']);
+    } catch (_) {
+      if (mounted) JphUi.toast(context, {'success': false, 'message': 'مقدرناش نفتح الملف'});
+      return;
+    }
+    if (x == null) return;
+    if (x.bytes.length > 3000000) {
       if (mounted) JphUi.toast(context, {'success': false, 'message': tr('الملف أكبر من 3 ميجا — صغّره وجرّب تاني')});
       return;
     }
-    final ext = (x.extension ?? '').toLowerCase();
+    final ext = x.name.contains('.') ? x.name.split('.').last.toLowerCase() : '';
     final mime = switch (ext) {
       'jpg' || 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'pdf' => 'application/pdf',
       'doc' => 'application/msword', 'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', _ => 'application/octet-stream',
     };
-    final r = await lpost('/leads/${widget.lead['id']}/attachments', {'fileName': x.name, 'mime': mime, 'data': base64Encode(x.bytes!)}, ok: tr('اترفع الملف ✅'));
+    final r = await lpost('/leads/${widget.lead['id']}/attachments', {'fileName': x.name, 'mime': mime, 'data': base64Encode(x.bytes)}, ok: tr('اترفع الملف ✅'));
     if (mounted) JphUi.toast(context, r);
     _load();
   }
