@@ -191,7 +191,7 @@ test('the heartbeat rests by day too: until the next thing is due, or something 
 
 test('nobody followed: the bell is handed out in the shift, and the next look is the next reminder; followed again: as before', async () => {
   process.env.NOTIFY_BELL_URL = 'https://mirror.test'; process.env.MIRROR_SIGNING_KEY = 'k'.repeat(40);
-  globalThis.fetch = (async () => new Response('0')) as typeof fetch;
+  globalThis.fetch = ((u: string, i?: RequestInit) => (String(u).startsWith('https://mirror.test') ? Promise.resolve(new Response('0')) : realFetch(u, i))) as typeof fetch;
   // noon in Cairo, the default shift 10:00–18:00
   const now = at('2026-12-16T10:00:00Z');
   await h.db.query(`UPDATE company_settings SET tracking_enabled = true`);

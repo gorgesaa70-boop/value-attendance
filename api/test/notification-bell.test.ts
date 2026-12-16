@@ -70,11 +70,12 @@ test('a bell that is not there never breaks a notification, and the Worker says 
   assert.equal(r.status, 404, 'never forwarded to the API');
 });
 
-test('GET /notifications hands the bell out at night, not in the day; a duplicate never rings', async () => {
+test('GET /notifications hands the bell out at night, not in the day while phones are followed; a duplicate never rings', async () => {
   on();
   for (const [now, has] of [['2026-12-15T20:10:00Z', true], ['2026-12-15T10:00:00Z', false]] as const) {
     const h = await harness(now); const c = await cast(h);
     try {
+      await h.db.query(`UPDATE company_settings SET tracking_enabled = true`);
       const r = await h.call(c.t.e1, 'GET', '/notifications?unread=1');
       assert.equal(r.status, 200, JSON.stringify(r.body));
       assert.equal(!!r.body.bell, has, now);
