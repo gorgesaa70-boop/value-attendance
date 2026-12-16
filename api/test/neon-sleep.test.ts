@@ -5,10 +5,10 @@ import { DOMAINS, type Domain } from '../src/db-domains.ts';
 import type { Db } from '../src/db.ts';
 import type { Dbs } from '../src/db-split.ts';
 import { createRouterDb } from '../src/db-router.ts';
-import { sweep } from '../src/modules/tracking.ts';
+import { nextSweepDue, nobodyFollowed, sweep } from '../src/modules/tracking.ts';
 import { drain, drainWaiting, outboxJob, verifyReplicas } from '../src/split/outbox.ts';
 import { markDue } from '../src/split/jobs.ts';
-import { restingBeat, valueAqarAnswered, valueAqarChanged, valueAqarStillNothing } from '../src/lib/bell.ts';
+import { beatLooked, beatRests, bellFor, PARTNERS, restingBeat, ring, ringBeat, valueAqarAnswered, valueAqarChanged, valueAqarStillNothing } from '../src/lib/bell.ts';
 
 /**
  * 2026-12-15 (Neon compute): a timer wakes a database only when it has something to do there. On the real split: every
@@ -159,4 +159,58 @@ test('Value Aqar: «nothing new» is repeated without a database until the bell 
   assert.equal(rings, 1);
   last = 14; await valueAqarChanged(re);
   assert.equal(rings, 2);
+});
+
+test('the heartbeat rests by day too: until the next thing is due, or something rings', async () => {
+  process.env.NOTIFY_BELL_URL = 'https://mirror.test'; process.env.MIRROR_SIGNING_KEY = 'k'.repeat(40);
+  const kept = new Map<string, string>(); let down = false; let clock = 0;
+  globalThis.fetch = (async (u: string, i?: RequestInit) => {
+    if (down) throw new Error('down');
+    if (i?.method === 'POST') { kept.set(u, String(clock)); return new Response('ok'); }
+    return new Response(kept.get(u) ?? '0');
+  }) as typeof fetch;
+  const T = (s: string) => { const d = new Date(`2026-12-15T${s}Z`); clock = d.getTime(); return d; };
+  const look = async (s: string, due: Date | null) => { const n = T(s), seen = await beatRests(n); beatLooked(n, seen, due); return seen.rests; };
+  const rests = async (s: string) => (await beatRests(T(s))).rests;
+  beatLooked(T('11:00:00'), { bell: null, rang: false }, null);
+  assert.equal(await look('11:00:00', T('12:00:00')), false, 'a new instance looks');
+  assert.equal(await rests('11:01:00'), true);
+  assert.equal(await rests('11:59:00'), true);
+  assert.equal(await rests('12:00:00'), false, 'due');
+  await ringBeat(T('11:20:00'));
+  assert.equal(await look('11:21:00', T('12:00:00')), false, 'it rang');
+  assert.equal(await look('11:22:00', T('12:00:00')), false, 'and once more: the change may still have been being saved');
+  assert.equal(await rests('11:23:00'), true);
+  await ring(c.ids.e1, T('11:30:00'));
+  assert.equal(await look('11:31:00', null), false, 'a notification rings it as well');
+  assert.equal(await rests('11:32:00'), false, 'phones are followed: every beat');
+  beatLooked(T('11:33:00'), { bell: String(clock), rang: false }, T('12:00:00'));
+  down = true;
+  assert.equal(await rests('11:34:00'), false, 'the bell does not answer: the database is asked, as before');
+});
+
+test('nobody followed: the bell is handed out in the shift, and the next look is the next reminder; followed again: as before', async () => {
+  process.env.NOTIFY_BELL_URL = 'https://mirror.test'; process.env.MIRROR_SIGNING_KEY = 'k'.repeat(40);
+  globalThis.fetch = ((u: string, i?: RequestInit) => (String(u).startsWith('https://mirror.test') ? Promise.resolve(new Response('0')) : realFetch(u, i))) as typeof fetch;
+  // noon in Cairo, the default shift 10:00–18:00
+  const now = at('2026-12-16T10:00:00Z');
+  await h.db.query(`UPDATE company_settings SET tracking_enabled = true`);
+  assert.equal(await nobodyFollowed(h.db), false);
+  assert.equal(await nextSweepDue(h.db, now), null);
+  assert.equal((await h.call(c.t.e1, 'GET', '/notifications?unread=1')).body.bell, null);
+  await h.db.query(`UPDATE employees SET legacy_fields = COALESCE(legacy_fields, '{}'::jsonb) || '{"workTracking": false}'`);
+  assert.equal(await nobodyFollowed(h.db), true, 'switched off person by person');
+  assert.equal((await h.call(c.t.e1, 'GET', '/notifications?unread=1&bell=3')).body.bell.url, bellFor(c.ids.e1, now, 3, true)!.url);
+  assert.notEqual(bellFor(PARTNERS, now, 1, true)!.url, bellFor(c.ids.e1, now, 1, true)!.url);
+  const settle = () => h.db.query(`UPDATE job_runs SET due_at = '2026-12-16T22:00:00Z'`);
+  const next = async (iso: string) => (await nextSweepDue(h.db, at(iso)))!.toISOString();
+  await settle();
+  assert.equal(await next('2026-12-16T10:00:20Z'), '2026-12-16T12:00:20.000Z', 'nothing known: two hours at most');
+  assert.equal(await next('2026-12-16T15:30:20Z'), '2026-12-16T16:00:00.000Z', 'the end of the shift');
+  assert.equal(await next('2026-12-16T16:00:20Z'), '2026-12-16T16:30:00.000Z', 'the check-out reminder');
+  await markDue(h.split!.core, 'crm');
+  assert.equal(await next('2026-12-16T10:00:20Z'), '2026-12-16T10:00:20.000Z', 'marked due: the next beat');
+  await settle();
+  await h.db.query(`UPDATE job_runs SET due_at = '2026-12-16T10:40:00Z' WHERE name = 'crm'`);
+  assert.equal(await next('2026-12-16T10:00:20Z'), '2026-12-16T10:40:00.000Z', 'a lead\'s follow-up');
 });

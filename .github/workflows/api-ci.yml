@@ -9,11 +9,12 @@ permissions: { contents: read }
 jobs:
   test:
     runs-on: ubuntu-latest
-    # 16 = today's CI; 18 = the Frankfurt (EU) Neon projects the system moves to — the whole chain and suite on both
-    strategy: { fail-fast: false, matrix: { pg: ['16', '18'] } }
+    # 16 = the first CI; 17 = Supabase (the core database); 18 = the Frankfurt (EU) Neon projects — chain and suite on each
+    strategy: { fail-fast: false, matrix: { pg: ['16', '17', '18'] } }
     services:
       postgres:
-        image: postgres:${{ matrix.pg }}
+        # the official image, from Amazon's public mirror: Docker Hub refuses shared runners at times (429)
+        image: public.ecr.aws/docker/library/postgres:${{ matrix.pg }}
         env: { POSTGRES_PASSWORD: ci }
         ports: ['5432:5432']
         options: >-
@@ -21,7 +22,7 @@ jobs:
     defaults: { run: { working-directory: api } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '22' }
       # the split tool and the database backup run pg_dump / psql / pg_restore against the service: a client of the newest
       # major (18) reads both 16 and 18 (an older pg_dump refuses a newer server)
@@ -58,7 +59,7 @@ jobs:
     defaults: { run: { working-directory: api } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '22' }
       - run: npm ci --include=dev
       - name: Playwright (Chromium) + pdftotext, outside the project (test-only, never shipped)
