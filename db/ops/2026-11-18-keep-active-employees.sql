@@ -49,7 +49,9 @@ BEGIN
     'action_otps','partner_email_otps','partner_notifications','meta_seen_campaigns','password_otps',
     'lead_quality_events','lead_campaign_owners','meta_insights_daily','campaign_spend_reports',
     'meta_project_assets','meta_ad_campaigns','meta_ad_sets','meta_ad_creatives','meta_ads','meta_agency_insights_daily','meta_sync_jobs',
-      'meta_ownership_conflicts','meta_campaign_runs']
+      'meta_ownership_conflicts','meta_campaign_runs',
+      -- 132 (WhatsApp): the leads' conversations, files and ads, and the numbers (they point at projects)
+      'whatsapp_media','lead_touches','whatsapp_events','whatsapp_conversations','whatsapp_numbers']
   LOOP
     IF to_regclass(t) IS NULL THEN CONTINUE; END IF;
     EXECUTE format('SELECT count(*) FROM %I', t) INTO n;
@@ -67,7 +69,9 @@ BEGIN
   SELECT COALESCE(string_agg(', ' || quote_ident(t), ''), '') INTO extra
     FROM unnest(ARRAY['lead_quality_events','lead_campaign_owners','meta_insights_daily','campaign_spend_reports',
       'meta_project_assets','meta_ad_campaigns','meta_ad_sets','meta_ad_creatives','meta_ads','meta_agency_insights_daily','meta_sync_jobs',
-      'meta_ownership_conflicts','meta_campaign_runs']) t
+      'meta_ownership_conflicts','meta_campaign_runs',
+      -- 132 (WhatsApp): the leads' conversations, files and ads, and the numbers (they point at projects)
+      'whatsapp_media','lead_touches','whatsapp_events','whatsapp_conversations','whatsapp_numbers']) t
     WHERE to_regclass(t) IS NOT NULL;
   EXECUTE 'TRUNCATE cash_attachments, deals, lead_whatsapp, lead_exports, lead_targets, lead_checkins, lead_requests, lead_attachments,
   tasks, lead_referrals, lead_logs, lead_actions, leads, lead_campaigns,

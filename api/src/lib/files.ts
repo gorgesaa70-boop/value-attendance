@@ -42,7 +42,11 @@ const ALLOWED_MIME = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 ]);
-const MAX_BYTES = 20 * 1024 * 1024;
+/** 132: what a client may send on WhatsApp besides — accepted for a lead's attachment coming from there only */
+const CHAT_MIME = new Set(['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.ms-excel',
+  'application/vnd.ms-powerpoint', 'text/plain', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/amr', 'video/mp4', 'video/3gpp']);
+export const chatFileAccepted = (mime: string) => ALLOWED_MIME.has(mime) || CHAT_MIME.has(mime);
+export const MAX_BYTES = 20 * 1024 * 1024;
 
 let client: R2Client | null | undefined;
 let bucket = '';
@@ -99,12 +103,14 @@ export function storageUnavailable(reason: 'storage_not_configured' | 'storage_s
  */
 export async function storeFile(db: Q, f: {
   category: FileCategory; bytes: Buffer; mime: string; name: string; createdBy: string | null;
+  /** a file of a WhatsApp message (132): voice, video and the other document types too */
+  chat?: boolean;
 }): Promise<string> {
   if (!(await schemaReady(db)) || (NEEDS_125.has(f.category) && !(await r2OnlySchemaReady(db)))) throw storageUnavailable('storage_schema_missing');
   const c = r2();
   if (!c) throw storageUnavailable('storage_not_configured');
   db = fileDb(db, f.category);
-  if (!ALLOWED_MIME.has(f.mime)) throw new AppError('validation_failed', 'نوع الملف مش مسموح', { field: 'data' });
+  if (!(f.chat && f.category === 'lead_attachment' ? chatFileAccepted(f.mime) : ALLOWED_MIME.has(f.mime))) throw new AppError('validation_failed', 'نوع الملف مش مسموح', { field: 'data' });
   if (f.bytes.length < 1 || f.bytes.length > MAX_BYTES) throw new AppError('validation_failed', 'حجم الملف مش مسموح', { field: 'data' });
   if (!contentMatches(f.bytes, f.mime)) throw new AppError('validation_failed', 'محتوى الملف مش مطابق لنوعه', { field: 'data' });
   const sha = sha256Hex(f.bytes);
@@ -247,6 +253,14 @@ async function healthPart(q: Q): Promise<{ x: Record<string, any>; byCategory: {
   return { x, byCategory };
 }
 
+/** a 2-minute link to one stored file, for a person whose permission on its row was just checked (null: not in R2) */
+export async function signedFileLink(db: Q, fileId: string, category: FileCategory, name: string): Promise<string | null> {
+  const c = r2();
+  if (!c) return null;
+  const f = await one(fileDb(db, category), `SELECT object_key FROM file_objects WHERE id = $1 AND category = $2 AND status = 'verified'`, [fileId, category]);
+  return f ? c.presignGet(f.object_key, name, 120) : null;
+}
+
 /** the file's first bytes must be what its MIME type says (never trust a declared type alone) */
 export function contentMatches(b: Buffer, mime: string): boolean {
   const s = (i: number, n: number) => b.subarray(i, i + n).toString('latin1');
@@ -256,9 +270,20 @@ export function contentMatches(b: Buffer, mime: string): boolean {
     case 'image/webp': return s(0, 4) === 'RIFF' && s(8, 4) === 'WEBP';
     case 'image/gif': return s(0, 6) === 'GIF87a' || s(0, 6) === 'GIF89a';
     case 'application/pdf': return s(0, 5) === '%PDF-';
+    case 'application/vnd.ms-excel':
+    case 'application/vnd.ms-powerpoint':
     case 'application/msword': return b.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
     case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
     case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': return s(0, 4) === 'PK\x03\x04';
+    case 'text/plain': return !b.includes(0);
+    case 'audio/ogg': return s(0, 4) === 'OggS';
+    case 'audio/amr': return s(0, 5) === '#!AMR';
+    case 'audio/aac': return b[0] === 0xff && (b[1] & 0xf6) === 0xf0;
+    case 'audio/mpeg': return s(0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0);
+    case 'audio/mp4':
+    case 'video/mp4':
+    case 'video/3gpp': return s(4, 4) === 'ftyp';
     default: return false;
   }
 }

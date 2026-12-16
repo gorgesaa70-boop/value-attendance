@@ -11,6 +11,7 @@ import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../widgets/app_nav.dart';
 import 'leads_api.dart';
+import 'leads_whatsapp.dart';
 import 'quote_pdf.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
@@ -210,8 +211,25 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
             ),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('${x['body']}'.isEmpty ? tr('(فتح محادثة من غير رسالة)') : '${x['body']}', style: TextStyle(color: JphUi.text(isDark))),
+              if (lm(x['file']).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: messageFile(context, isDark, lm(x['file']))),
+              if (lm(lm(x['extra'])['location'])['lat'] != null)
+                TextButton.icon(
+                  onPressed: () {
+                    final p = lm(lm(x['extra'])['location']);
+                    openUrl('https://www.google.com/maps/search/?api=1&query=${p['lat']},${p['lng']}');
+                  },
+                  icon: const Icon(Icons.map_rounded, size: 18),
+                  label: Text(tr('افتح الموقع')),
+                ),
               const SizedBox(height: 4),
-              Text('${x['direction'] == 'in' ? tr('رد العميل') : (x['by'] ?? '')} · ${whenAr(x['at'])}',
+              Text(
+                  [
+                    '${x['direction'] == 'in' ? tr('رد العميل') : (x['by'] ?? '')}',
+                    // several business numbers: which one he wrote to
+                    if (x['company'] != null) '${x['company']}',
+                    whenAr(x['at']),
+                    if (x['status'] != null) {'sent': tr('اتبعتت'), 'delivered': tr('وصلت'), 'read': tr('اتقرت'), 'failed': tr('فشلت')}['${x['status']}'] ?? '',
+                  ].join(' · '),
                   style: TextStyle(fontSize: 11, color: JphUi.sub(isDark))),
             ]),
           ),
@@ -321,6 +339,8 @@ class _LeadExtraState extends State<LeadExtra> {
   }
 
   Future<void> _download(Map<String, dynamic> f) async {
+    // a big file (a WhatsApp video) does not fit in the server's answer: by its short link
+    if (((f['size'] as num?) ?? 0) > 3000000) return openLeadFile(context, f['id']);
     final r = await lget('/leads/attachments/${f['id']}');
     if (r['success'] != true) {
       if (mounted) JphUi.toast(context, r);

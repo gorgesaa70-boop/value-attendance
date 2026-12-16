@@ -6,6 +6,7 @@ import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import 'leads_api.dart';
 import 'leads_routing.dart';
+import 'leads_whatsapp.dart';
 import '../login/otp_page.dart';
 import '../partner/meta_ads_page.dart';
 import 'meta_agencies_office_page.dart';
@@ -1017,6 +1018,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         const Divider(height: 26),
         ..._vaListings(),
       ]),
+      if (!ro) _card(tr('أرقام واتساب للأعمال'), Icons.chat_rounded, whatsAppGreen, [WhatsAppNumbersCard(isDark: isDark, people: _people)]),
       _card(tr('إعلانات Meta (فيسبوك وإنستجرام)'), Icons.facebook_rounded, const Color(0xFF1877F2), [
         _status(meta),
         const SizedBox(height: 8),

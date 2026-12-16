@@ -10,6 +10,7 @@ import '../../widgets/side_sheet.dart';
 import '../exclusive/exclusive_projects_page.dart' show newUnit;
 import 'leads_api.dart';
 import 'leads_extra.dart';
+import 'leads_whatsapp.dart';
 import 'marketing_overview_page.dart' show qualityNames, qualityColor;
 import 'tasks_page.dart' show editTask;
 import 'deals_page.dart' show editDeal;
@@ -523,6 +524,7 @@ class _LeadPageState extends State<LeadPage> {
         ],
         // ------------------------------------------------ H. the lead's data (رقم الليد first), at the bottom
         sectionLabel(tr('البيانات'), isDark),
+        LeadSourceCard(isDark: isDark, lead: l, whatsapp: lm(d['whatsapp'])),
         KeyedSubtree(key: const ValueKey('lead-data'), child: _info(isDark, l, d)),
       ]);
     });

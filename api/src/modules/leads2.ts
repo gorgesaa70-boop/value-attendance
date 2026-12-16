@@ -8,7 +8,7 @@ import { assertDelegable, assertNotOwnProfile } from '../auth/permission-admin.t
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
 import { deliverLead, onlineAmong } from './lead_routing.ts';
-import { isHeic, readFileBytes, storeFile, unsupportedFile } from '../lib/files.ts';
+import { isHeic, readFileBytes, signedFileLink, storeFile, unsupportedFile } from '../lib/files.ts';
 import {
   anyLeads, assignable, canAll, canConfig, canDistribute, canSee, canTeam, canWork, insertLead, log, OPEN_SQL, phoneNorm, readLead, ref,
   rotation, scopeSql, STAGE_AR, stagesOf, stageShape, LATE, type Stage,
@@ -280,6 +280,19 @@ export const leadsExtraModule: Module = (r, { db, clock }) => {
     await audit(db, a.partner ? null : a.id, 'lead.attachment_download', 'lead', f.lead_id, undefined,
       { attachment: f.id, ...(a.partner ? { company: a.partner } : {}) });
     return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id, 'lead_attachment')).toString('base64') });
+  });
+
+  /** a 2-minute link (a voice note / video / large document of WhatsApp is too big for a JSON answer) */
+  r.get('/leads/attachments/:aid/link', async (req) => {
+    const a = await auth(req);
+    if (!isUuid(req.params.aid)) throw notFound();
+    const f = await one(db, `SELECT id, lead_id, file_name, mime, data_file_id FROM lead_attachments WHERE id = $1`, [req.params.aid]);
+    if (!f?.data_file_id || !await canSee(db, a, f.lead_id)) throw notFound();
+    const url = await signedFileLink(db, f.data_file_id, 'lead_attachment', f.file_name);
+    if (!url) throw notFound();
+    await audit(db, a.partner ? null : a.id, 'lead.attachment_download', 'lead', f.lead_id, undefined,
+      { attachment: f.id, ...(a.partner ? { company: a.partner } : {}) });
+    return ok({ url, fileName: f.file_name, mime: f.mime });
   });
 
   r.post('/leads/attachments/:aid/delete', async (req) => {

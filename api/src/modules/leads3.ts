@@ -1,5 +1,6 @@
 import { ok, type Module } from '../ctx.ts';
 import { one } from '../db.ts';
+import { whatsappInstalled } from './whatsapp.ts';
 import { conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, has } from '../auth/context.ts';
@@ -102,10 +103,22 @@ export const leadsStagesDealsModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id) || !await canSee(db, a, req.params.id)) throw notFound();
     const rows = await db.query(`SELECT w.*, e.full_name FROM lead_whatsapp w LEFT JOIN employees e ON e.id = w.by_id
                                   WHERE w.lead_id = $1 ORDER BY w.created_at, w.seq`, [req.params.id]);
+    // 132: the files of the Cloud API's messages and the business number each one came to
+    const cloud = await whatsappInstalled(db);
+    const files = new Map<string, any>(cloud ? (await db.query(`SELECT m.message_id, m.state, m.mime, m.file_name, m.size_bytes, m.attachment_id, m.last_error FROM whatsapp_media m
+        JOIN lead_whatsapp w ON w.id = m.message_id WHERE w.lead_id = $1`, [req.params.id])).rows.map((m) => [m.message_id as string, m]) : []);
+    const numbers = new Map<string, string>(cloud ? (await db.query(`SELECT c.id, n.company_name FROM whatsapp_conversations c JOIN whatsapp_numbers n ON n.id = c.number_id WHERE c.lead_id = $1`,
+      [req.params.id])).rows.map((c) => [c.id as string, c.company_name as string]) : []);
+    const ours = (x: any) => {
+      const f = files.get(x.id);
+      return { source: 'whatsapp', company: numbers.get(x.conversation_id) ?? null, conversationId: x.conversation_id, type: x.msg_type ?? 'text', status: x.wa_status ?? null, extra: x.extra ?? null,
+        ...(x.sender === 'bot' ? { by: 'رد تلقائي' } : {}),
+        file: f ? { state: f.state, mime: f.mime, name: f.file_name, size: f.size_bytes == null ? null : Number(f.size_bytes), attachmentId: f.attachment_id, error: f.state === 'failed' ? f.last_error : null } : null };
+    };
     // messages that came from Value Aqar's WhatsApp (110) say who wrote them there
     const from = (s: string | null | undefined) => (s === 'bot' ? 'بوت فاليو عقار' : s === 'staff' ? 'فريق فاليو عقار' : null);
     return ok({ messages: rows.rows.map((x) => ({ id: x.id, direction: x.direction, body: x.body, by: x.full_name ?? from(x.sender), at: iso(x.created_at),
-      ...(x.sender ? { source: 'valueaqar' } : {}) })) });
+      ...(x.conversation_id ? ours(x) : x.sender ? { source: 'valueaqar' } : {}) })) });
   });
   /** «out»: a message sent from the app (logged as it opens WhatsApp); «in»: the client's reply the salesman pastes in */
   r.post('/leads/:id/whatsapp', async (req) => {
