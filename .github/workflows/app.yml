@@ -68,6 +68,9 @@ jobs:
       - name: Build Web (WebAssembly — faster; browsers without it get the JavaScript build automatically)
         run: |
           flutter build web --release --wasm --base-href "/valunivo/" ${VERSION_ARGS:---build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}} --dart-define=API_BASE_URL=$API_BASE_URL --dart-define=API_MIRROR_URLS=$API_MIRROR_URLS
+          # Flutter 3.50 also writes the source map of its own loader. Only this one file is removed, by name: the check before
+          # the upload still stops the release for any other source map / source file.
+          rm -f build/web/flutter.js.map
           # version.json is what the web app reports as its name / version: the product name, never the Dart package name
           python3 - <<'PY'
           import json
