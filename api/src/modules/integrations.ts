@@ -220,7 +220,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
     if (a.partner) {
       // the company's view (read-only but for choosing its campaigns' Meta campaigns): no keys, tokens, salesmen or Value Aqar
       const meta = await ensure('meta');
-      const mine = await db.query(`SELECT id, name, active, meta_campaign_ids, created_by_company_id FROM lead_campaigns
+      const mine = await db.query(`SELECT id, name, active, meta_campaign_ids, COALESCE(to_jsonb(lead_campaigns) -> 'meta_ad_ids', '[]') AS meta_ad_ids, created_by_company_id FROM lead_campaigns
                                     WHERE marketing_company_id = $1 AND (active OR created_by_company_id = $1) ORDER BY active DESC, created_at DESC`, [a.partner]);
       const hidden = await partnerHidden(a.partner);
       const seen = { rows: (await db.query(`SELECT * FROM meta_seen_campaigns ORDER BY last_at DESC LIMIT 200`)).rows.filter((x) => !hidden.has(String(x.campaign_id))) };
@@ -229,14 +229,15 @@ export const integrationsModule: Module = (r, { db, clock }) => {
         meta: { source: 'meta', active: meta.active, hasToken: !!meta.access_token, lastAt: iso(meta.last_at), lastError: null },
         valueaqar: null,
         // its own stopped campaigns stay listed (so it can start them again); the office's stopped ones do not, as before
-        campaigns: mine.rows.map((c) => ({ id: c.id, name: c.name, active: c.active, metaCampaignIds: c.meta_campaign_ids ?? [], companyId: a.partner, assignees: [], mode: null, createdByCompany: !!c.created_by_company_id })),
+        campaigns: mine.rows.map((c) => ({ id: c.id, name: c.name, active: c.active, metaCampaignIds: c.meta_campaign_ids ?? [], metaAdIds: c.meta_ad_ids ?? [], companyId: a.partner, assignees: [], mode: null, createdByCompany: !!c.created_by_company_id })),
         metaSeen: seen.rows.map((x) => ({ id: x.campaign_id, name: x.name, leads: x.leads, skipped: x.skipped, lastAt: iso(x.last_at) })),
         companies: [{ id: a.partner, name: a.fullName, active: true }],
         routes: [], properties: [], people: [], projects: [],
       });
     }
     const [va, meta] = [await ensure('valueaqar'), await ensure('meta')];
-    const campaigns = await db.query(`SELECT id, name, meta_form_id, assign_mode, form_assignees, project_id, meta_campaign_ids, marketing_company_id
+    const campaigns = await db.query(`SELECT id, name, meta_form_id, assign_mode, form_assignees, project_id, meta_campaign_ids, marketing_company_id,
+                                               COALESCE(to_jsonb(lead_campaigns) -> 'meta_ad_ids', '[]') AS meta_ad_ids
                                         FROM lead_campaigns WHERE active ORDER BY created_at DESC`);
     const seen = await db.query(`SELECT * FROM meta_seen_campaigns ORDER BY last_at DESC LIMIT 200`);
     const companies = await db.query(`SELECT id, name, status = 'active' AS active FROM marketing_companies ORDER BY status, name`);
@@ -260,7 +261,7 @@ export const integrationsModule: Module = (r, { db, clock }) => {
       metaPages: (await db.query(`SELECT page_id, name, subscribed, last_error, added_at FROM meta_pages ORDER BY added_at`)).rows
         .map((p) => ({ id: p.page_id, name: p.name, subscribed: p.subscribed, lastError: p.last_error, addedAt: iso(p.added_at) })),
       campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, metaFormId: c.meta_form_id, mode: c.assign_mode,
-        assignees: c.form_assignees ?? [], hasProject: !!c.project_id, metaCampaignIds: c.meta_campaign_ids ?? [], companyId: c.marketing_company_id })),
+        assignees: c.form_assignees ?? [], hasProject: !!c.project_id, metaCampaignIds: c.meta_campaign_ids ?? [], metaAdIds: c.meta_ad_ids ?? [], companyId: c.marketing_company_id })),
       metaSeen: seen.rows.map((x) => ({ id: x.campaign_id, name: x.name, leads: x.leads, skipped: x.skipped, lastAt: iso(x.last_at) })),
       companies: companies.rows.map((x) => ({ id: x.id, name: x.name, active: x.active })),
       routes: routes.rows.map((x) => ({ id: x.id, target: x.target, externalId: x.external_id, label: x.label, mode: x.mode,
