@@ -2,7 +2,9 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -28,6 +30,14 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Tells the app that its window is being closed, so a waiting update is installed first (windows_updater.dart).
+  // Flutter's own exit request only comes when the process has no other top-level window — and a plugin may own a
+  // hidden one, so it cannot be relied on.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
+
+  // The app was told about the close and has not answered yet.
+  bool closing_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -5,6 +5,7 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart' hide Text;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pinenacl/ed25519.dart' as nacl;
@@ -62,6 +63,7 @@ class WindowsUpdater {
   int _mine = 0;
   _Ready? _ready;
   AppLifecycleListener? _exitListener;
+  static const MethodChannel _window = MethodChannel('valunivo/window');
 
   bool get enabled => PlatformInfo.isWindows && baseUrl.startsWith('https://') && trustedKeys.isNotEmpty;
 
@@ -75,6 +77,10 @@ class WindowsUpdater {
     _nav = nav;
     _signedIn = signedIn;
     unawaited(_afterStart());
+    // The window is being closed (flutter_window.cpp waits for this answer). Always answered, so closing is never held up.
+    _window.setMethodCallHandler((call) async {
+      if (call.method == 'closing') await _installOnClose();
+    });
     if (!enabled) {
       _log('updater disabled (no https base url or no release public key in this build)');
       return;
@@ -297,9 +303,13 @@ class WindowsUpdater {
   }
 
   Future<AppExitResponse> _onExitRequested() async {
-    // closing VALUNIVO with an update waiting: install it now, quietly, without reopening
-    if (_ready != null && !_applying) await apply(relaunch: false);
+    await _installOnClose();
     return AppExitResponse.exit;
+  }
+
+  /// Closing VALUNIVO with an update waiting: install it now, quietly, without reopening.
+  Future<void> _installOnClose() async {
+    if (_ready != null && !_applying) await apply(relaunch: false);
   }
 
   // ---------------------------------------------------------------- after start: health + last result
