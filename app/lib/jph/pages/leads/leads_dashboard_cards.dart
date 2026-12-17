@@ -219,7 +219,7 @@ class DashboardCards {
       if (rows.isEmpty) _empty(tr('لسه مفيش ليدز')),
       for (final l in rows.take(10))
         _row('${l['fullName']}', [
-          if (lm(l['project'])['name'] != null) '${lm(l['project'])['name']}',
+          if (leadPlace(l) != null) '${leadPlace(l)}',
           '${lm(l['assignedTo'])['name'] ?? tr('مش متوزع')}',
           agoAr(l['createdAt']),
         ].join(' · '), lead: leadAvatar('${l['fullName']}', size: 32), trail: pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}')),

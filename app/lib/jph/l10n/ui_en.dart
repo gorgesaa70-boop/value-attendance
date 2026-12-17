@@ -472,6 +472,7 @@ const Map<String, String> uiEn = {
   'اتجاهل': 'Ignored',
   'اتحدّث {0} {1}': 'Updated {0} {1}',
   'اتحذف الرقم': 'The number was deleted',
+  'اوقف الرقم الأول (زرار إيقاف) وبعدين احذفه': 'Stop the number first (Stop button), then delete it',
   'اتحذفت': 'Deleted',
   'اتحذفت الاستمارة ✅': 'The form was deleted ✅',
   'اتحصّل': 'Collected',
