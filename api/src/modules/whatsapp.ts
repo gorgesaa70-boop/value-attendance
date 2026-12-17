@@ -584,6 +584,29 @@ export const whatsappModule: Module = (r, { db, clock }) => {
     }
   });
 
+  /** removes a number that is no longer used (a test number, one moved away). Only a stopped one: the live number is never one click away.
+   *  The leads and every message stay on their leads; only the number's conversations go (the messages lose which company they came to),
+   *  its touches keep the ad without the number, and the file records go (a stored file stays in the lead's attachments, on R2). */
+  r.delete('/integrations/whatsapp/numbers/:id', async (req) => {
+    const a = await admin(req);
+    const n = isUuid(req.params.id) ? await one(db, `SELECT * FROM whatsapp_numbers WHERE id = $1`, [req.params.id]) : null;
+    if (!n) throw notFound();
+    if (n.active) throw new AppError('conflict', 'وقّف الرقم الأول، وبعدين امسحه', { reason: 'number_active' });
+    const gone = await db.tx(async (q) => {
+      const conv = await q.query(`SELECT id FROM whatsapp_conversations WHERE number_id = $1`, [n.id]);
+      const ids = conv.rows.map((x) => x.id as string);
+      const messages = ids.length ? (await q.query(`UPDATE lead_whatsapp SET conversation_id = NULL WHERE conversation_id = ANY($1::uuid[])`, [ids])).rowCount ?? 0 : 0;
+      await q.query(`DELETE FROM whatsapp_media WHERE number_id = $1`, [n.id]);
+      await q.query(`UPDATE lead_touches SET number_id = NULL WHERE number_id = $1`, [n.id]);
+      await q.query(`DELETE FROM whatsapp_conversations WHERE number_id = $1`, [n.id]);
+      await q.query(`DELETE FROM whatsapp_numbers WHERE id = $1`, [n.id]);
+      await audit(q, a.id, 'integration.whatsapp_number_delete', 'whatsapp_number', n.id, undefined,
+        { phoneNumberId: n.phone_number_id, wabaId: n.waba_id, company: n.company_name, conversations: ids.length, messages } as any);
+      return { conversations: ids.length, messages };
+    });
+    return ok({ deleted: true, ...gone });
+  });
+
   /** the dead letters and the failed files go back to the queue */
   r.post('/integrations/whatsapp/retry', async (req) => {
     const a = await admin(req);
