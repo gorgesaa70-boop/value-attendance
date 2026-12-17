@@ -1,5 +1,5 @@
 import { ok, type Module } from '../ctx.ts';
-import { one, type Db, type Q } from '../db.ts';
+import { hasColumn, one, type Db, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { emailChangeMail, mailEnabled, sendMail } from '../lib/mail.ts';
 import { createHash, randomInt } from 'node:crypto';
@@ -154,12 +154,27 @@ export const partnersModule: Module = (r, { db, clock }) => {
       if (ids.some((x) => !META_ID.test(x))) throw invalid('رقم حملة Meta لازم يكون أرقام بس', { field: 'metaCampaignIds' });
       set.meta_campaign_ids = ids;
     }
+    // 133: the ads (Ad ID) whose Click-to-WhatsApp messages come to the campaign — one ad, one campaign
+    if (b.metaAdIds !== undefined) {
+      if (!Array.isArray(b.metaAdIds) || b.metaAdIds.length > 200) throw invalid('أرقام الإعلانات مش صحيحة', { field: 'metaAdIds' });
+      const ids = [...new Set(b.metaAdIds.map((x) => String(x).trim()).filter((x) => x))];
+      if (ids.some((x) => !META_ID.test(x))) throw invalid('رقم الإعلان لازم يكون أرقام بس', { field: 'metaAdIds' });
+      // before 133 an empty list changes nothing (the screens send it with every save); ids are refused until it is applied
+      if (await hasColumn(db, 'lead_campaigns', 'meta_ad_ids')) set.meta_ad_ids = ids;
+      else if (ids.length) throw new AppError('conflict', 'ربط الإعلانات محتاج تحديث قاعدة البيانات (133) الأول', { reason: 'migration_133_missing' });
+    }
     const keys = Object.keys(set);
     if (!keys.length) throw invalid('مفيش تغيير');
     const row = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
       await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's row
-      const before = await one(q, `SELECT id, name, marketing_company_id, meta_campaign_ids FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      const before = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before || (a.partner && before.marketing_company_id !== a.partner)) throw notFound();
+      if (set.meta_ad_ids) {
+        const other = (set.meta_ad_ids as string[]).length ? await one(q, `SELECT name, ARRAY(SELECT x FROM unnest(meta_ad_ids) x WHERE x = ANY($2::text[])) AS ads
+            FROM lead_campaigns WHERE id <> $1 AND meta_ad_ids && $2::text[] LIMIT 1`, [before.id, set.meta_ad_ids]) : null;
+        // a company is not told the name of another owner's campaign
+        if (other) throw new AppError('conflict', a.partner ? `الإعلان ${other.ads[0]} مربوط بحملة تانية` : `الإعلان ${other.ads[0]} مربوط بحملة «${other.name}»`, { field: 'metaAdIds', reason: 'ad_in_other_campaign' });
+      }
       // a campaign runs with ONE company: moving it from one company to another is refused — free it first (companyId: null)
       if (set.marketing_company_id && before.marketing_company_id && set.marketing_company_id !== before.marketing_company_id) {
         throw new AppError('conflict', 'الحملة دي شغالة مع شركة تانية — شيلها من الشركة دي الأول', { reason: 'campaign_taken', field: 'companyId' });
@@ -187,16 +202,17 @@ export const partnersModule: Module = (r, { db, clock }) => {
         await q.query(`UPDATE lead_campaigns SET meta_synced_at = NULL WHERE id = $1`, [before.id]);
       }
       const after = await one(q, `UPDATE lead_campaigns SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1
-                                   RETURNING id, name, marketing_company_id, meta_campaign_ids`, [before.id, ...keys.map((k) => set[k])]);
+                                   RETURNING *`, [before.id, ...keys.map((k) => set[k])]);
       await audit(q, a.partner ? null : a.id, 'lead_campaign.partner_link', 'lead_campaign', before.id,
-        { companyId: before.marketing_company_id, meta: before.meta_campaign_ids }, { companyId: after.marketing_company_id, meta: after.meta_campaign_ids });
+        { companyId: before.marketing_company_id, meta: before.meta_campaign_ids, ...(set.meta_ad_ids ? { ads: before.meta_ad_ids ?? [] } : {}) },
+        { companyId: after.marketing_company_id, meta: after.meta_campaign_ids, ...(set.meta_ad_ids ? { ads: after.meta_ad_ids ?? [] } : {}) });
       return after;
    }));
     if ((row.meta_campaign_ids ?? []).length) {
       const { syncMeta } = await import('./meta_sync.ts');
       await syncMeta(db, clock(), { campaignId: row.id, deadlineMs: 8000 }).catch(() => undefined);
     }
-    return ok({ campaign: { id: row.id, name: row.name, companyId: row.marketing_company_id, metaCampaignIds: row.meta_campaign_ids } });
+    return ok({ campaign: { id: row.id, name: row.name, companyId: row.marketing_company_id, metaCampaignIds: row.meta_campaign_ids, metaAdIds: row.meta_ad_ids ?? [] } });
   });
 
   // ------------------------------------------------------------------ the company's file (076)

@@ -41,7 +41,7 @@ export const REPLICA_REDACT: Readonly<Record<string, Readonly<Record<string, str
   },
   marketing_companies: { password_hash: `CASE WHEN x.password_hash IS NULL THEN NULL ELSE '!replica' END` },
   company_settings: { media_secret: `'!replica'` },
-  lead_campaigns: { form_token: 'NULL', meta_form_id: 'NULL', meta_campaign_ids: `'{}'::text[]`, meta_synced_at: 'NULL' },
+  lead_campaigns: { form_token: 'NULL', meta_form_id: 'NULL', meta_campaign_ids: `'{}'::text[]`, meta_ad_ids: `'{}'::text[]`, meta_synced_at: 'NULL' },
 };
 
 /**

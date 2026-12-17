@@ -929,6 +929,8 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       options.putIfAbsent(id, () => id);
     }
     final manual = TextEditingController();
+    // 133: the ads (Ad ID) whose WhatsApp messages come to this campaign — for an ad account Meta won't answer about
+    final adIds = TextEditingController(text: [for (final m in (c['metaAdIds'] as List? ?? const [])) '$m'].join('\n'));
     final ok = await leadForm(context, isDark, '${tr('حملات Meta لـ')} ${c['name']}', (set) => [
           Text(tr('اختار حملات Meta اللي ليدزها تنزل على الحملة دي. حملة Meta بتتربط بحملة واحدة بس من حملاتنا.'),
               style: TextStyle(color: JphUi.sub(isDark))),
@@ -967,8 +969,22 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
               },
             ),
           ]),
+          const SizedBox(height: 8),
+          TextField(
+            controller: adIds,
+            minLines: 2,
+            maxLines: 6,
+            keyboardType: TextInputType.multiline,
+            decoration: JphUi.field(isDark, tr('أرقام إعلانات واتساب (Ad ID) — رقم في كل سطر'), multiline: true),
+            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: JphUi.text(isDark)),
+          ),
+          Text(tr('العميل اللي يبعت واتساب من إعلان من دول ينزل على الحملة دي، حتى لو حساب الإعلانات مش متشارك معانا. الإعلان بيتربط بحملة واحدة بس.'),
+              style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
         ], () async {
-      final r = await lpost('/leads/campaigns/${c['id']}/partner', {'metaCampaignIds': chosen.toList()}, method: 'patch', ok: tr('اتحفظ ✅'));
+      final r = await lpost('/leads/campaigns/${c['id']}/partner', {
+        'metaCampaignIds': chosen.toList(),
+        'metaAdIds': adIds.text.split(RegExp(r'[^0-9]+')).where((x) => x.length >= 3).toSet().toList(),
+      }, method: 'patch', ok: tr('اتحفظ ✅'));
       if (r['success'] == true) _health = {};
       if (mounted) JphUi.toast(context, r);
       return r['success'] == true;

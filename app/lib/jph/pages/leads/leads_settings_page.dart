@@ -402,6 +402,8 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
     bool active = c?['active'] != false;
     String? company = c?['companyId']?.toString();
     final metaIds = <String>{for (final m in (c?['metaCampaignIds'] as List? ?? const [])) '$m'};
+    // 133: the ads (Ad ID) whose WhatsApp messages come here when Meta can't be asked which campaign an ad belongs to
+    final adIds = TextEditingController(text: [for (final m in (c?['metaAdIds'] as List? ?? const [])) '$m'].join('\n'));
     final companies = ll(_d['companies']).where((m) => m['active'] == true || '${m['id']}' == company).toList();
     String day(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';
     Future<DateTime?> pick(DateTime? v) => showDatePicker(context: context, initialDate: v ?? DateTime.now(), firstDate: DateTime(2024), lastDate: DateTime(2035));
@@ -433,12 +435,23 @@ class _LeadsSettingsPageState extends State<LeadsSettingsPage> {
               if (v != null) set(() => metaIds..clear()..addAll(v));
             },
           ),
+          TextField(
+            controller: adIds,
+            minLines: 2,
+            maxLines: 6,
+            keyboardType: TextInputType.multiline,
+            decoration: JphUi.field(isDark, tr('أرقام إعلانات واتساب (Ad ID) — رقم في كل سطر'), multiline: true),
+            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: JphUi.text(isDark)),
+          ),
+          Text(tr('العميل اللي يبعت واتساب من إعلان من دول ينزل على الحملة دي، حتى لو حساب الإعلانات مش متشارك معانا. الإعلان بيتربط بحملة واحدة بس.'),
+              style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
           if (c != null) SwitchListTile(value: active, onChanged: (v) => set(() => active = v), title: Text(tr('شغالة'))),
         ], () async {
       final b = {
         'name': name.text.trim(), 'channelIds': channels, 'projectId': project, 'cost': num.tryParse(cost.text.replaceAll(',', '')) ?? 0,
         'startsOn': from == null ? null : day(from!), 'endsOn': to == null ? null : day(to!), if (c != null) 'active': active,
         'companyId': company, 'metaCampaignIds': metaIds.toList(),
+        'metaAdIds': adIds.text.split(RegExp(r'[^0-9]+')).where((x) => x.length >= 3).toSet().toList(),
       };
       final r = c == null ? await lpost('/leads/campaigns', b, ok: tr('اتضافت ✅')) : await lpost('/leads/campaigns/${c['id']}', b, method: 'patch', ok: tr('اتحفظ ✅'));
       if (mounted) JphUi.toast(context, r);
