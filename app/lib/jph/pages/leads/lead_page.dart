@@ -7,6 +7,7 @@ import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../widgets/app_nav.dart';
 import '../../widgets/side_sheet.dart';
+import '../../widgets/app_search_field.dart';
 import '../exclusive/exclusive_projects_page.dart' show newUnit;
 import 'leads_api.dart';
 import 'leads_extra.dart';
@@ -285,7 +286,7 @@ class _LeadPageState extends State<LeadPage> {
                   Text(l['fullName'] == null ? tr('العميل') : '${l['fullName']}', maxLines: 1, overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
                   if (l['fullName'] != null)
-                    Text(['#${l['refNo']}', if (lm(l['project'])['name'] != null) '${lm(l['project'])['name']}'].join(' · '),
+                    Text(['#${l['refNo']}', if (leadPlace(l) != null) '${leadPlace(l)}'].join(' · '),
                         style: TextStyle(fontSize: 13, color: JphUi.sub(isDark))),
                 ]),
               ),
@@ -620,7 +621,7 @@ class _LeadPageState extends State<LeadPage> {
       decoration: JphUi.box(isDark),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         kv(tr('رقم الليد'), '#${l['refNo']}'),
-        kv(tr('المشروع'), '${lm(l['project'])['name'] ?? (l['projectPending'] == true ? tr('هيتحدد بعد المكالمة') : '—')}'),
+        kv(tr('المشروع'), '${leadPlace(l) ?? (l['projectPending'] == true ? tr('هيتحدد بعد المكالمة') : '—')}'),
         kv(tr('مندوب المبيعات'), '${lm(l['assignedTo'])['name'] ?? 'لسه مش متوزع'}'),
         if (l['channel'] != null) kv(tr('القناة'), '${lm(l['channel'])['name']}'),
         if (l['campaign'] != null) kv(tr('الحملة'), '${lm(l['campaign'])['name']}'),
@@ -877,10 +878,21 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
   // «هيتحدد بعد المكالمة» on top of the projects: the lead comes in without a project, set later from the lead
   const later = 'later';
   final projects = [{'id': later, 'name': tr('هيتحدد بعد المكالمة')}, ...ll(meta['projects'])];
+  // 134: or one listed property (إعادة بيع / إيجار) instead of a project
+  final listings = ll(meta['listings']);
+  String? listing = lm(lead?['listing'])['id']?.toString();
   // an existing lead shows «هيتحدد بعد المكالمة» only when it was saved that way (108); a lead with no project for another
   // reason (a form, a marketing company, an older record) shows nothing picked and keeps its project unless one is chosen
   if (!isNew && project == null && lead['projectPending'] == true) project = later;
-  if (project == null && projects.length == 2) project = '${projects.last['id']}';
+  if (project == null && listing == null && projects.length == 2 && listings.isEmpty) project = '${projects.last['id']}';
+  String placeLabel() {
+    if (listing != null) {
+      final x = listings.where((x) => '${x['id']}' == listing).firstOrNull ?? lm(lead?['listing']);
+      return '${x['kind'] == 'rental' ? tr('إيجار') : tr('إعادة بيع')}: ${x['name'] ?? ''}';
+    }
+    final p = projects.where((x) => '${x['id']}' == project).firstOrNull;
+    return p == null ? tr('اختار') : '${p['name']}';
+  }
   List<String> assignees = [];
   final people = ll(meta['assignees']);
   final source = isNew || can?['editSource'] == true;
@@ -895,7 +907,22 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
       JphUi.input(isDark: isDark, label: tr('اسم العميل'), controller: name, icon: Icons.person_rounded),
       if (phoneOk) JphUi.input(isDark: isDark, label: tr('الموبايل'), controller: phone, icon: Icons.phone_rounded, number: true),
       JphUi.input(isDark: isDark, label: tr('أرقام تانية (افصل بينهم بـ ،)'), controller: phone2, icon: Icons.phone_forwarded_rounded, big: false),
-      refPicker(context, isDark, tr('المشروع'), Icons.apartment_rounded, projects, project, (v) => set(() => project = v), allowNone: false),
+      JphUi.picker(
+        isDark: isDark, icon: listing == null ? Icons.apartment_rounded : Icons.home_work_rounded, iconColor: Ar.accent,
+        label: tr('المشروع'), value: placeLabel(),
+        onTap: () async {
+          final v = await pickLeadPlace(context, isDark, ll(meta['projects']), listings, project: project, listing: listing);
+          if (v == null) return;
+          set(() {
+            if (v.$1 == 'listing') {
+              listing = v.$2;
+            } else {
+              listing = null;
+              project = v.$2;
+            }
+          });
+        },
+      ),
       if (source) ...[
         refPicker(context, isDark, tr('الحملة'), Icons.ads_click_rounded, camps, campaign, (v) => set(() {
               campaign = v;
@@ -904,7 +931,7 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
                 final chs = [for (final x in (c['channelIds'] as List? ?? [if (c['channelId'] != null) c['channelId']])) '$x'];
                 // one channel: it is the lead's; more: the one picked stays if it is one of them, else the first
                 if (chs.isNotEmpty && (channel == null || !chs.contains(channel))) channel = chs.first;
-                if (project == null && c['projectId'] != null) project = '${c['projectId']}';
+                if (project == null && listing == null && c['projectId'] != null) project = '${c['projectId']}';
               }
             })),
         refPicker(context, isDark, tr('القناة'), Icons.campaign_rounded, ll(meta['channels']), channel, (v) => set(() {
@@ -938,16 +965,17 @@ Future<bool> editLead(BuildContext context, bool isDark, Map<String, dynamic> me
         ),
     ];
   }, () async {
-    if (name.text.trim().length < 2 || (phoneOk && phone.text.trim().length < 7) || (isNew && project == null)) {
-      JphUi.toast(context, {'success': false, 'message': project == null ? tr('اختار المشروع') : tr('اكتب الاسم والموبايل')});
+    if (name.text.trim().length < 2 || (phoneOk && phone.text.trim().length < 7) || (isNew && project == null && listing == null)) {
+      JphUi.toast(context, {'success': false, 'message': project == null && listing == null ? tr('اختار المشروع') : tr('اكتب الاسم والموبايل')});
       return false;
     }
     final extra = phone2.text.split(RegExp(r'[،,\n]')).map((x) => x.trim()).where((x) => x.length >= 7).toList();
     final b = <String, dynamic>{
       'fullName': name.text.trim(), 'extraPhones': extra, 'email': email.text.trim(), 'kind': kind, 'notes': notes.text.trim(),
       'budget': num.tryParse(budget.text.replaceAll(',', '')),
-      if (project != null) 'projectId': project == later ? null : project,
-      if (project == later) 'projectLater': true,
+      if (listing != null) 'listingId': listing,
+      if (listing == null && project != null) 'projectId': project == later ? null : project,
+      if (listing == null && project == later) 'projectLater': true,
       if (phoneOk) 'phone': phone.text.trim(),
       if (source) ...{'channelId': channel, 'campaignId': campaign},
       if (isNew) 'assignees': assignees,
@@ -1045,5 +1073,111 @@ Future<void> openLead(BuildContext context, String id) {
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (_) => FractionallySizedBox(heightFactor: 0.94, child: LeadPage(leadId: id, sheet: true)),
+  );
+}
+
+/// «المشروع» in the lead form (134): «هيتحدد بعد المكالمة» on top, then three buttons مشاريع / إعادة بيع / إيجار — a lead
+/// is about a project or one listed property. On the computer a centred window over the form (not a half-width panel
+/// beside it), on the phone a bottom sheet. Returns ('later' | 'project' | 'listing', id).
+Future<(String, String)?> pickLeadPlace(BuildContext context, bool isDark, List<Map<String, dynamic>> projects,
+    List<Map<String, dynamic>> listings, {String? project, String? listing}) {
+  final cur = listings.where((x) => '${x['id']}' == listing).firstOrNull;
+  var tab = listing == null ? 'projects' : (cur?['kind'] == 'rental' ? 'rental' : 'resale');
+  final q = TextEditingController();
+  Widget tile(String label, IconData icon, bool on, VoidCallback tap) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Material(
+          color: on ? Ar.accent.withValues(alpha: 0.18) : JphUi.sub(isDark).withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: tap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              child: Row(children: [
+                Icon(icon, color: Ar.accent),
+                const SizedBox(width: 10),
+                Expanded(child: Text(label, style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark)))),
+                if (on) Icon(Icons.check_circle_rounded, color: Ar.accent),
+              ]),
+            ),
+          ),
+        ),
+      );
+  Widget body(BuildContext ctx, StateSetter set) {
+    final items = tab == 'projects' ? projects : listings.where((x) => x['kind'] == tab).toList();
+    final s = q.text.trim();
+    final shown = s.isEmpty ? items : items.where((x) => '${x['name']}'.contains(s)).toList();
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        Expanded(child: Text(tr('المشروع'), style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: JphUi.text(isDark)))),
+        IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close_rounded, color: JphUi.sub(isDark))),
+      ]),
+      const SizedBox(height: 8),
+      tile(tr('هيتحدد بعد المكالمة'), Icons.schedule_rounded, listing == null && project == 'later', () => Navigator.pop(ctx, ('later', 'later'))),
+      const SizedBox(height: 4),
+      SegmentedButton<String>(
+        segments: [
+          ButtonSegment(value: 'projects', label: Text(tr('مشاريع')), icon: const Icon(Icons.apartment_rounded)),
+          ButtonSegment(value: 'resale', label: Text(tr('إعادة بيع')), icon: const Icon(Icons.home_work_rounded)),
+          ButtonSegment(value: 'rental', label: Text(tr('إيجار')), icon: const Icon(Icons.key_rounded)),
+        ],
+        selected: {tab},
+        showSelectedIcon: false,
+        onSelectionChanged: (v) => set(() => tab = v.first),
+      ),
+      const SizedBox(height: 10),
+      AppSearchField(isDark: isDark, hint: tr('دوّر بالاسم'), controller: q, onChanged: (_) => set(() {})),
+      const SizedBox(height: 10),
+      Flexible(
+        child: shown.isEmpty
+            ? Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(tab == 'projects' ? tr('مفيش مشاريع') : tr('مفيش عقارات معروضة متاحة دلوقتي'),
+                    textAlign: TextAlign.center, style: TextStyle(color: JphUi.sub(isDark))),
+              )
+            : ListView(shrinkWrap: true, children: [
+                for (final x in shown)
+                  tab == 'projects'
+                      ? tile('${x['name']}', Icons.apartment_rounded, listing == null && project == '${x['id']}',
+                          () => Navigator.pop(ctx, ('project', '${x['id']}')))
+                      : tile('${x['name']}', tab == 'rental' ? Icons.key_rounded : Icons.home_work_rounded, listing == '${x['id']}',
+                          () => Navigator.pop(ctx, ('listing', '${x['id']}'))),
+              ]),
+      ),
+    ]);
+  }
+
+  Widget frame(BuildContext ctx, StateSetter set) => Container(
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+        padding: const EdgeInsets.all(16),
+        decoration: Glass.sheet(isDark, r: 24),
+        child: body(ctx, set),
+      );
+  if (SideSheets.wide(context)) {
+    return showDialog<(String, String)>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: leadsDir,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Material(type: MaterialType.transparency, child: StatefulBuilder(builder: frame)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  return showModalBottomSheet<(String, String)>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => Directionality(
+      textDirection: leadsDir,
+      child: Padding(padding: const EdgeInsets.all(12), child: StatefulBuilder(builder: frame)),
+    ),
   );
 }

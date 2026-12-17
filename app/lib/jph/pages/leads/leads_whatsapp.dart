@@ -352,6 +352,29 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
     if (ok) _load();
   }
 
+  /// only a stopped number can go: its leads and messages stay on their leads
+  Future<void> _delete(Map<String, dynamic> n) async {
+    if (n['active'] == true) {
+      JphUi.toast(context, {'success': false, 'message': tr('اوقف الرقم الأول (زرار إيقاف) وبعدين احذفه')});
+      return;
+    }
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${tr('حذف الرقم')} ${n['companyName']}؟'),
+        content: Text(tr('الرقم هيتشال من البرنامج. الليدز ورسايلهم فاضلين زي ما هم، بس الرقم مش هيستقبل تاني لحد ما يتضاف من جديد.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('رجوع'))),
+          FilledButton(style: FilledButton.styleFrom(backgroundColor: Ar.red), onPressed: () => Navigator.pop(ctx, true), child: Text(tr('احذف'))),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    final r = await lpost('/integrations/whatsapp/numbers/${n['id']}', {}, ok: tr('اتحذف الرقم'), method: 'delete');
+    if (mounted) JphUi.toast(context, r);
+    _load();
+  }
+
   Widget _number(Map<String, dynamic> n) => Container(
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.all(10),
@@ -378,6 +401,7 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
             dirBtn(isDark, tr('تعديل'), Icons.edit_rounded, () => _edit(n)),
             dirBtn(isDark, n['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded,
                 () => _do('numbers', {'id': n['id'], 'active': n['active'] != true}, tr('اتحفظ ✅'))),
+            dirBtn(isDark, tr('حذف'), Icons.delete_outline_rounded, () => _delete(n), color: Ar.red),
           ]),
         ]),
       );
