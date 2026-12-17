@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db, Q } from '../db.ts';
@@ -427,6 +427,23 @@ async function requireIdentities(targets: Targets): Promise<void> {
     const id = await identity(targets[d]);
     if (id !== d) throw new Error(`split: the ${d} connection points at ${id ? `the ${id} database` : 'a database that is not prepared'}`);
   }
+}
+
+/** what migrateSplit would apply to each database: READ ONLY transactions, nothing is written */
+export async function pendingMigrations(targets: Targets): Promise<Record<Domain, { version: string; pending: string[] }>> {
+  const files = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{3}_.+\.sql$/.test(f)).sort();
+  const out = {} as Record<Domain, { version: string; pending: string[] }>;
+  for (const d of DOMAINS) {
+    out[d] = await targets[d].tx(async (q) => {
+      await q.query('SET TRANSACTION READ ONLY');
+      const id = await identity(q);
+      if (id !== d) throw new Error(`split: the ${d} connection points at ${id ? `the ${id} database` : 'a database that is not prepared'}`);
+      const done = new Set((await q.query<{ name: string }>('SELECT name FROM schema_migrations')).rows.map((r) => r.name));
+      const version = (await q.query<{ v: string }>(`SELECT current_setting('server_version') AS v`)).rows[0].v;
+      return { version, pending: files.filter((f) => !done.has(f)) };
+    });
+  }
+  return out;
 }
 
 /**

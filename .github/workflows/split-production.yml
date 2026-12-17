@@ -1,0 +1,72 @@
+name: DB split — PRODUCTION cutover (4 databases)
+# The official transfer (docs/db-split/cutover-runbook-2026-12-14.md, stages 5–9). Runs only on the branch
+# ops/split-production, by its trigger file (first line = modes) or by hand. Environment «split-production» holds
+# SPLIT_SOURCE_URL (production neondb, owner — opened READ-ONLY by split.mts) and SPLIT_URL_CORE/_CRM/_FINANCE/_REALESTATE
+# (the four new production databases, owner). Pinned to .github/split-production.targets.json. Never «reverse».
+# Output: aggregate figures only — never a row or a connection string.
+on:
+  workflow_dispatch:
+    inputs:
+      modes: { description: 'modes in order, e.g. "targets schema prepare copy verify orphans"', required: false, default: '' }
+  push:
+    branches: [ops/split-production]
+    paths: ['.github/split-production.trigger']
+concurrency: { group: db-split-production, cancel-in-progress: false }
+permissions: { contents: read }
+jobs:
+  neon:
+    if: github.repository == 'peterbakheetuae-svg/value-attendance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: split-production
+    defaults: { run: { working-directory: api } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Which modes (and are the secrets there?)
+        id: plan
+        working-directory: .
+        env:
+          INPUT_MODES: ${{ github.event.inputs.modes }}
+          HAS_SOURCE: ${{ secrets.SPLIT_SOURCE_URL != '' }}
+        run: |
+          modes="$INPUT_MODES"
+          if [ -z "$modes" ] && [ -f .github/split-production.trigger ]; then modes="$(head -1 .github/split-production.trigger)"; fi
+          for m in $modes; do
+            case "$m" in targets|schema|prepare|copy|verify|verify-after-switch|orphans|reverse-dry|verify-reverse|migrate-dry|migrate) ;;
+              *) echo "::error::mode «$m» is not allowed here (reverse is never run from a workflow)"; exit 1 ;; esac
+          done
+          if [ "$HAS_SOURCE" != "true" ] || [ -z "$modes" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "Neon: not configured or no modes asked — nothing to do"; exit 0; fi
+          echo "run=true" >> "$GITHUB_OUTPUT"; echo "modes=$modes" >> "$GITHUB_OUTPUT"; echo "Neon modes: $modes"
+      - if: steps.plan.outputs.run == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '22' }
+      - if: steps.plan.outputs.run == 'true'
+        name: PostgreSQL client 18
+        working-directory: .
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18 >/dev/null
+          { echo "PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump"; echo "PSQL=/usr/lib/postgresql/18/bin/psql"; echo "PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore"; } >> "$GITHUB_ENV"
+      - if: steps.plan.outputs.run == 'true'
+        run: npm ci --include=dev
+      - if: steps.plan.outputs.run == 'true'
+        name: Run the modes in order (stops at the first failure)
+        env:
+          SPLIT_SOURCE_URL: ${{ secrets.SPLIT_SOURCE_URL }}
+          SPLIT_URL_CORE: ${{ secrets.SPLIT_URL_CORE }}
+          SPLIT_URL_CRM: ${{ secrets.SPLIT_URL_CRM }}
+          SPLIT_URL_FINANCE: ${{ secrets.SPLIT_URL_FINANCE }}
+          SPLIT_URL_REALESTATE: ${{ secrets.SPLIT_URL_REALESTATE }}
+          SPLIT_CONFIRM: 'yes'
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt   # libpq (pg_dump/psql): the runner CA bundle (verify-full URLs); ignored by sslmode=require
+          SPLIT_PIN_FILE: ${{ github.workspace }}/.github/split-production.targets.json
+          MODES: ${{ steps.plan.outputs.modes }}
+        run: |
+          test -f "$SPLIT_PIN_FILE" || { echo "::error::pin file missing"; exit 1; }
+          for m in $MODES; do
+            echo "== $m"
+            npx tsx ../tools/split/split.mts "$m"
+          done
