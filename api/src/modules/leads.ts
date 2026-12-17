@@ -1019,7 +1019,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
         projectName: c.project_name, startsOn: iso(c.starts_on)?.slice(0, 10) ?? null, endsOn: iso(c.ends_on)?.slice(0, 10) ?? null,
         cost: pc ? 0 : n(c.cost), active: c.active, leads: c.leads, formToken: pc ? null : c.form_token ?? null, formAssignees: pc ? [] : c.form_assignees ?? [],
         formTitle: c.form_title ?? '', companyId: c.marketing_company_id ?? null, companyName: c.company_name ?? null,
-        metaCampaignIds: c.meta_campaign_ids ?? [] })),
+        metaCampaignIds: c.meta_campaign_ids ?? [], metaAdIds: pc ? [] : c.meta_ad_ids ?? [] })),
       readOnly: !!pc,
       companies: (await db.query(`SELECT id, name, status FROM marketing_companies WHERE $1::uuid IS NULL OR id = $1 ORDER BY status, name`, [pc])).rows
         .map((m) => ({ id: m.id, name: m.name, active: m.status === 'active' })),
@@ -1145,6 +1145,26 @@ export const leadsModule: Module = (r, { db, clock }) => {
     await q.query(`UPDATE lead_campaigns SET meta_campaign_ids = $2,
                      meta_synced_at = CASE WHEN $2::text[] <@ meta_campaign_ids THEN meta_synced_at END WHERE id = $1`, [id, ids]);
   };
+  /** 133: the Meta ads whose Click-to-WhatsApp messages come to it (when Meta cannot be asked which campaign an ad belongs to).
+   *  metaAdIds in the body; absent = unchanged. One ad feeds one campaign: an ad another campaign holds is refused, never moved. */
+  const campaignAdIds = (b: Record<string, unknown>) => {
+    if (b.metaAdIds === undefined) return undefined;
+    if (!Array.isArray(b.metaAdIds) || b.metaAdIds.length > 200) throw invalid('أرقام الإعلانات مش صحيحة', { field: 'metaAdIds' });
+    const ids = [...new Set(b.metaAdIds.map((x) => String(x).trim()).filter((x) => x))];
+    if (ids.some((x) => !/^[0-9]{3,30}$/.test(x))) throw invalid('رقم الإعلان لازم يكون أرقام بس', { field: 'metaAdIds' });
+    return ids;
+  };
+  const campaignAds = async (q: Q, ids: string[] | undefined, id: string) => {
+    if (ids === undefined) return;
+    if (!await hasColumn(q, 'lead_campaigns', 'meta_ad_ids')) {
+      if (ids.length) throw new AppError('conflict', 'ربط الإعلانات محتاج تحديث قاعدة البيانات (133) الأول', { reason: 'migration_133_missing' });
+      return;
+    }
+    const other = ids.length ? await one(q, `SELECT name, ARRAY(SELECT x FROM unnest(meta_ad_ids) x WHERE x = ANY($2::text[])) AS ads
+        FROM lead_campaigns WHERE id <> $1 AND meta_ad_ids && $2::text[] LIMIT 1`, [id, ids]) : null;
+    if (other) throw new AppError('conflict', `الإعلان ${other.ads[0]} مربوط بحملة «${other.name}»`, { field: 'metaAdIds', reason: 'ad_in_other_campaign' });
+    await q.query(`UPDATE lead_campaigns SET meta_ad_ids = $2 WHERE id = $1`, [id, ids]);
+  };
   const pullMeta = async (ids: string[] | undefined, id: string) => {
     if (!ids?.length) return;
     const { syncMeta } = await import('./meta_sync.ts');
@@ -1156,11 +1176,13 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const c = await readCampaign(db, obj(req.body));
     const company = await campaignCompany(obj(req.body), null);
     const ids = campaignMetaIds(obj(req.body));
+    const ads = campaignAdIds(obj(req.body));
     const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
       await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
       const x = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
       await campaignMeta(q, ids, x.id, company, []);
+      await campaignAds(q, ads, x.id);
       await saveChannels(q, x.id, c.channelIds);
       await audit(q, a.id, 'lead.campaign.create', 'lead_campaign', x.id, undefined, x);
       return x;
@@ -1177,6 +1199,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const c = await readCampaign(db, obj(req.body), pre);
     const company = await campaignCompany(obj(req.body), pre.marketing_company_id);
     const ids = campaignMetaIds(obj(req.body));
+    const ads = campaignAdIds(obj(req.body));
     const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
       await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
       const old = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
@@ -1186,6 +1209,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       const x = await one(q, `UPDATE lead_campaigns SET name = $2, channel_id = $3, project_id = $4, starts_on = $5, ends_on = $6, cost = $7, active = $8,
           marketing_company_id = $9 WHERE id = $1 RETURNING *`, [old.id, c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, company]);
       await campaignMeta(q, ids, old.id, company, old.meta_campaign_ids ?? []);
+      await campaignAds(q, ads, old.id);
       await saveChannels(q, old.id, c.channelIds);
       await audit(q, a.id, 'lead.campaign.update', 'lead_campaign', old.id, old, x);
       return x;

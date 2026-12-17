@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
-import { hasTable, one, type Db, type Q } from '../db.ts';
+import { hasColumn, hasTable, one, type Db, type Q } from '../db.ts';
 import { AppError, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, obj, oneOf, str } from '../http/validate.ts';
 import type { Req } from '../http/router.ts';
@@ -109,12 +109,15 @@ interface Ad { platform: 'facebook' | 'instagram' | 'meta'; adId: string | null;
 async function readAd(db: Db, number: any, r: Record<string, unknown>, lastTry: boolean): Promise<Ad> {
   const x: Ad = { platform: platformOf(r.source_url), adId: metaId(r.ad_id) ?? (String(r.source_type ?? '') === 'ad' ? metaId(r.source_id) : null),
     adsetId: metaId(r.adset_id), metaCampaignId: metaId(r.campaign_id), campaign: null };
+  // 133: the ad written on one of our campaigns by the office (its ad account is not shared with us): that campaign, without asking Meta
+  if (x.adId && await hasColumn(db, 'lead_campaigns', 'meta_ad_ids'))
+    x.campaign = await one(db, `SELECT * FROM lead_campaigns WHERE $1 = ANY(meta_ad_ids) AND active LIMIT 1`, [x.adId]);
   if (x.adId && !x.metaCampaignId) {
     // an ad the marketing companies' sync already knows, else Meta itself
     const known = await one(db, `SELECT s.meta_adset_id, c.meta_campaign_id FROM meta_ads d JOIN meta_ad_sets s ON s.id = d.ad_set_id
         JOIN meta_ad_campaigns c ON c.id = s.campaign_id WHERE d.meta_ad_id = $1`, [x.adId]);
     x.adsetId ??= metaId(known?.meta_adset_id); x.metaCampaignId = metaId(known?.meta_campaign_id);
-    if (!x.metaCampaignId) {
+    if (!x.metaCampaignId && !x.campaign) {
       const office = unseal((await one(db, `SELECT access_token FROM integrations WHERE source = 'meta'`))?.access_token);
       let failed: unknown = null;
       for (const token of [...new Set([office, tokenOf(number)])].filter((t): t is string => !!t)) {
@@ -128,7 +131,7 @@ async function readAd(db: Db, number: any, r: Record<string, unknown>, lastTry: 
       if (failed && !lastTry) throw failed;
     }
   }
-  if (x.metaCampaignId) x.campaign = await one(db, `SELECT * FROM lead_campaigns WHERE $1 = ANY(meta_campaign_ids) AND active`, [x.metaCampaignId]);
+  if (x.metaCampaignId && !x.campaign) x.campaign = await one(db, `SELECT * FROM lead_campaigns WHERE $1 = ANY(meta_campaign_ids) AND active`, [x.metaCampaignId]);
   return x;
 }
 

@@ -3738,7 +3738,10 @@ const Map<String, String> uiEn = {
   'أرباح السنة اللي لسه متسحبتش (جوه الرصيد)': 'The year\'s profit not withdrawn yet (inside the balance)',
   'أرصدة الشركاء': 'Partners\' balances',
   'أرض': 'Land',
-  'أرقام السنة مش متاحة': 'The year\'s figures are not available',
+  'أرقام إعلانات واتساب (Ad ID) — رقم في كل سطر': 'WhatsApp ad numbers (Ad ID), one per line',
+  'العميل اللي يبعت واتساب من إعلان من دول ينزل على الحملة دي، حتى لو حساب الإعلانات مش متشارك معانا. الإعلان بيتربط بحملة واحدة بس.':
+      'A client who writes on WhatsApp from one of these ads comes to this campaign, even when the ad account is not shared with us. An ad belongs to one campaign only.',
+  'أرقام السنة مش متاحة':'The year\'s figures are not available',
   'أصل / عهدة': 'Asset / custody',
   'أقساط سلف اتخصمت': 'Advance installments deducted',
   'أقساط مستحقة': 'Installments due',
