@@ -63,11 +63,12 @@ attribute) and give it CONNECT on the database and USAGE on `public` BEFORE `sch
 A foreign key that would point into another database (e.g. `ex_units.lead_id → leads`) is removed as a constraint and kept
 in `split_soft_refs` with its full definition: the API checks the row before writing and `orphans` finds any left.
 
-## Backups — `backup.mts` (daily, `.github/workflows/db-backup-r2.yml`)
+## Backups — `backup.mts` + `restore-drill.mts` (daily, `.github/workflows/db-backup-drive.yml`)
 
-`pg_dump` of each configured database → AES-256-GCM (`BACKUP_ENCRYPTION_KEY`) → R2 `backups/<database>/<yyyy>/<mm>/<time>-dump`
-plus a manifest; written only if the name is free, read back and checked. Nothing deletes or replaces a backup.
-To open one: `node tools/split/backup-open.mjs <downloaded> out.dump`, then `pg_restore --no-owner --dbname <EMPTY db> out.dump`.
+Each database every night: one snapshot (`pg_dump --snapshot` + every table's count and digest) → AES-256-GCM
+(`BACKUP_ENCRYPTION_KEY`) → the owner's Google Drive through `backup/drive-db-backup.gs`, written once, read back and
+checked; then read back from Drive and restored into an empty throw-away database, every table compared.
+Setup, retention and restore: `docs/db-split/backup-drive.md`.
 
 ## The drill on GitHub — `.github/workflows/db-split-drill.yml`
 

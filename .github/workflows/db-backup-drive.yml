@@ -1,0 +1,77 @@
+name: Database backup to Google Drive (daily)
+# The owner's decision (2026-12-17): the nightly database backups live in his Google Drive.
+# The four databases, each on its own (one failing never stops the others), every night:
+#   1. backup  — a READ-ONLY login per database, one consistent snapshot: pg_dump --snapshot plus the exact row count and
+#                content digest of every table taken in that same snapshot; AES-256-GCM with BACKUP_ENCRYPTION_KEY; sent to
+#                the owner's Drive through his Apps Script (backup/drive-db-backup.gs), written once (never overwritten),
+#                read back and checked (SHA-256). Next to it a manifest: sizes, SHA-256, counts and digests — never a row.
+#   2. restore drill — the backup read back FROM DRIVE, opened, restored into an EMPTY throw-away PostgreSQL (this job's own
+#                service container, never production) and every table and sequence compared with the manifest.
+# The job is red unless BOTH succeed — and red when a database's secret is missing: a green run always means a backup.
+# Retention and the «no backup today» e-mail are the Drive script's (35 days daily, 400 days monthly, check at 12:00 Cairo).
+# Three start times: GitHub runs this repository's schedules late or not at all; a later run the same day reuses that day's
+# backup (no second dump) and only drills it again.
+# Setup and restore: docs/db-split/backup-drive.md. Prints keys, sizes, checksums and counts only — never a connection
+# string, a credential or a row.
+on:
+  schedule:
+    - cron: '17 1 * * *'     # 03:17 Cairo
+    - cron: '17 4 * * *'     # 06:17 Cairo (only if the first did not run)
+    - cron: '17 7 * * *'     # 09:17 Cairo
+  workflow_dispatch:
+concurrency: { group: db-backup-drive, cancel-in-progress: false }
+permissions: {}
+jobs:
+  backup:
+    if: github.repository == 'peterbakheetuae-svg/value-attendance'
+    name: backup + restore drill (${{ matrix.db }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 1          # one file at a time into the Drive script
+      matrix:
+        include:
+          - { db: core, url: BACKUP_DB_URL_CORE }
+          - { db: crm, url: BACKUP_DB_URL_CRM }
+          - { db: finance, url: BACKUP_DB_URL_FINANCE }
+          - { db: realestate, url: BACKUP_DB_URL_REALESTATE }
+    services:
+      drill:
+        # the official image, from Amazon's public mirror (Docker Hub refuses shared runners at times): an EMPTY database
+        # that exists only for this job — the restore drill's target, never production
+        image: public.ecr.aws/docker/library/postgres:18
+        env: { POSTGRES_PASSWORD: drill }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults: { run: { working-directory: api } }
+    env:
+      DRIVE_BACKUP_URL: ${{ secrets.DRIVE_BACKUP_URL }}
+      DRIVE_BACKUP_TOKEN: ${{ secrets.DRIVE_BACKUP_TOKEN }}
+      BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '22' }
+      - name: PostgreSQL client 18 (pg_dump must not be older than the server)
+        working-directory: .
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18 >/dev/null
+          { echo "PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump"; echo "PSQL=/usr/lib/postgresql/18/bin/psql"; echo "PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore"; } >> "$GITHUB_ENV"
+      - run: npm ci --include=dev
+      - name: Backup (${{ matrix.db }}) → Google Drive
+        id: backup
+        env:
+          BACKUP_LABEL: ${{ matrix.db }}
+          BACKUP_DB_URL: ${{ secrets[matrix.url] }}
+        run: npx tsx ../tools/split/backup.mts
+      - name: Restore drill (${{ matrix.db }}) — read back from Drive, every table and sequence equal to the manifest
+        env:
+          BACKUP_OBJECT_KEY: ${{ steps.backup.outputs.key }}
+          RESTORE_TARGET_URL: postgres://postgres:drill@localhost:5432/postgres
+        run: npx tsx ../tools/split/restore-drill.mts
