@@ -125,10 +125,19 @@ Future<bool> leadCheckIn(BuildContext context, bool isDark, Map<String, dynamic>
 }
 
 // ==================================================================== WhatsApp templates
-/// pick a ready message, fill the client's name / project / salesman / company, open WhatsApp with it
-Future<void> whatsAppWithTemplate(BuildContext context, bool isDark, Map<String, dynamic> lead) async {
-  final r = await lget('/leads/templates');
+/// the company's WhatsApp number can answer this client now (GET /leads/:id/whatsapp → replies)
+bool canReplyHere(List<Map<String, dynamic>> replies) => replies.any((x) =>
+    x['open'] == true && (DateTime.tryParse('${x['openUntil'] ?? ''}')?.isAfter(DateTime.now()) ?? false));
+
+/// pick a ready message, fill the client's name / project / salesman / company, open WhatsApp with it.
+/// While the company's number can answer him, nothing opens on the salesman's own WhatsApp: [onReplyHere] shows the reply box.
+Future<void> whatsAppWithTemplate(BuildContext context, bool isDark, Map<String, dynamic> lead, {required VoidCallback onReplyHere}) async {
+  final (r, chat) = await (lget('/leads/templates'), lget('/leads/${lead['id']}/whatsapp')).wait;
   if (!context.mounted) return;
+  final replies = ll(chat['replies']);
+  if (canReplyHere(replies)) return onReplyHere();
+  // the company he wrote to (the latest number first), else the office's own name
+  final wroteTo = replies.isEmpty ? '' : '${replies.first['company'] ?? ''}';
   final list = ll(r['templates']);
   final pick = await JphUi.sheet<String>(context, isDark, tr('رسالة واتساب'), [
     ('', tr('رسالة فاضية'), Icons.chat_bubble_outline_rounded),
@@ -142,7 +151,7 @@ Future<void> whatsAppWithTemplate(BuildContext context, bool isDark, Map<String,
         .replaceAll('{الاسم}', '${lead['fullName'] ?? ''}')
         .replaceAll('{المشروع}', '${lm(lead['project'])['name'] ?? ''}')
         .replaceAll('{السيلز}', '${lm(lead['assignedTo'])['name'] ?? ''}')
-        .replaceAll('{الشركة}', '${r['companyName'] ?? ''}');
+        .replaceAll('{الشركة}', wroteTo.isNotEmpty ? wroteTo : '${r['companyName'] ?? ''}');
   }
   // kept in the lead's WhatsApp tab (and counted on the sales board)
   lpost('/leads/${lead['id']}/whatsapp', {'body': text, if (pick.isNotEmpty) 'templateId': pick}).ignore();
@@ -186,14 +195,16 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
   Widget build(BuildContext context) {
     final isDark = widget.isDark;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Row(children: [
-        Expanded(
-          child: leadBtn(isDark, tr('رسالة واتساب'), Icons.chat_rounded, () async {
-            await whatsAppWithTemplate(context, isDark, widget.lead);
-            await Future<void>.delayed(const Duration(milliseconds: 600));
-            _load();
-          }, color: const Color(0xFF1FA855)),
-        ),
+      Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+        // the reply box below answers from the company's number: no second way out from the salesman's own WhatsApp
+        if (!_loading && !canReplyHere(_replies))
+          Expanded(
+            child: leadBtn(isDark, tr('رسالة واتساب'), Icons.chat_rounded, () async {
+              await whatsAppWithTemplate(context, isDark, widget.lead, onReplyHere: _load);
+              await Future<void>.delayed(const Duration(milliseconds: 600));
+              _load();
+            }, color: const Color(0xFF1FA855)),
+          ),
         IconButton(tooltip: tr('تحديث'), icon: const Icon(Icons.refresh_rounded), onPressed: _load),
       ]),
       const SizedBox(height: 10),
