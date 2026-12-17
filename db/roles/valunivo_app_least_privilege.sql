@@ -20,7 +20,9 @@ DO $$ DECLARE t text; BEGIN
     -- after proposed migration 086 (release branch) is applied: rerun this script so this grant is added too
     'expense_group_categories',
     -- «إنجاز» a repeated lead (merge / remove one of the two copies of the same customer)
-    'leads','lead_actions','lead_checkins','lead_logs','lead_referrals','lead_requests','lead_whatsapp']
+    'leads','lead_actions','lead_checkins','lead_logs','lead_referrals','lead_requests','lead_whatsapp',
+    -- a stopped WhatsApp business number deleted from its card, with its conversations and media rows (migration 134)
+    'whatsapp_numbers','whatsapp_conversations','whatsapp_media']
   LOOP IF to_regclass('public.' || t) IS NOT NULL THEN EXECUTE format('GRANT DELETE ON %I TO valunivo_app', t); END IF; END LOOP;
   -- 124 (Meta read-only scope): the API no longer deletes from 122's project assets or draft ad sets — a DELETE granted
   -- by an earlier run of this script is taken back
