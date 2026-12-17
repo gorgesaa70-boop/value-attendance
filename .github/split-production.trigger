@@ -1,1 +1,1 @@
-targets
+migrate-dry
