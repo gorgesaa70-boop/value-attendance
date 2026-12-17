@@ -354,6 +354,10 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
 
   /// only a stopped number can go: its leads and messages stay on their leads
   Future<void> _delete(Map<String, dynamic> n) async {
+    if (n['active'] == true) {
+      JphUi.toast(context, {'success': false, 'message': tr('اوقف الرقم الأول (زرار إيقاف) وبعدين احذفه')});
+      return;
+    }
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -397,7 +401,7 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
             dirBtn(isDark, tr('تعديل'), Icons.edit_rounded, () => _edit(n)),
             dirBtn(isDark, n['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded,
                 () => _do('numbers', {'id': n['id'], 'active': n['active'] != true}, tr('اتحفظ ✅'))),
-            if (n['active'] != true) dirBtn(isDark, tr('حذف'), Icons.delete_outline_rounded, () => _delete(n), color: Ar.red),
+            dirBtn(isDark, tr('حذف'), Icons.delete_outline_rounded, () => _delete(n), color: Ar.red),
           ]),
         ]),
       );

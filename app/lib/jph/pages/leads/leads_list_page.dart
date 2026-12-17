@@ -348,6 +348,9 @@ class _LeadsListPageState extends State<LeadsListPage> {
                   Text('${l['fullName']}', maxLines: 1, overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
                   Text('${l['phone']}', style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
+                  if (lm(_meta['can'])['partner'] == true)
+                    Text('${tr('السيلز')}: ${lm(l['assignedTo'])['name'] ?? tr('مش متوزع')}', maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: JphUi.sub(isDark))),
                   if (lastMessageLine(isDark, l) case final wa?) wa,
                 ]),
               ),
@@ -357,9 +360,9 @@ class _LeadsListPageState extends State<LeadsListPage> {
             flex: 3,
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              child: lm(l['project'])['name'] == null
+              child: leadPlace(l) == null
                   ? (l['projectPending'] == true ? pill(tr('هيتحدد بعد المكالمة'), Ar.amber, icon: Icons.schedule_rounded) : const SizedBox())
-                  : pill('${lm(l['project'])['name']}', Ar.info, icon: Icons.apartment_rounded),
+                  : pill('${leadPlace(l)}', Ar.info, icon: Icons.apartment_rounded),
             ),
           ),
           Expanded(flex: 3, child: Align(alignment: AlignmentDirectional.centerStart, child: pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}')))),
@@ -402,10 +405,11 @@ class _LeadsListPageState extends State<LeadsListPage> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('${l['fullName']}', maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
-                Text([
-                  '${l['phone']}',
-                  if (manager && l['assignedTo'] != null) '${lm(l['assignedTo'])['name']}',
-                ].join(' • '), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+                Text('${l['phone']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+                // the salesman under the phone: the managers and a marketing company see who has the lead without opening it
+                if (manager || lm(_meta['can'])['partner'] == true)
+                  Text('${tr('السيلز')}: ${lm(l['assignedTo'])['name'] ?? tr('مش متوزع')}', maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: JphUi.sub(isDark))),
               ]),
             ),
             IconButton(visualDensity: VisualDensity.compact, tooltip: tr('اتصال'), onPressed: () => callPhone('${l['phone']}', leadId: l['id']),
@@ -415,9 +419,9 @@ class _LeadsListPageState extends State<LeadsListPage> {
           Padding(
             padding: const EdgeInsetsDirectional.only(start: 52),
             child: Row(children: [
-              if (lm(l['project'])['name'] != null)
-                Flexible(child: pill('${lm(l['project'])['name']}', Ar.info, icon: Icons.apartment_rounded)),
-              if (lm(l['project'])['name'] == null && l['projectPending'] == true)
+              if (leadPlace(l) != null)
+                Flexible(child: pill('${leadPlace(l)}', Ar.info, icon: Icons.apartment_rounded)),
+              if (leadPlace(l) == null && l['projectPending'] == true)
                 Flexible(child: pill(tr('هيتحدد بعد المكالمة'), Ar.amber, icon: Icons.schedule_rounded)),
               const Spacer(),
               pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}')),
@@ -468,7 +472,7 @@ class _LeadsListPageState extends State<LeadsListPage> {
       final got = ll(r['leads']);
       for (final l in got) {
         rows.add([
-          l['refNo'], l['fullName'], l['phone'], ((l['extraPhones'] as List?) ?? const []).join(' / '), lm(l['project'])['name'] ?? (l['projectPending'] == true ? 'هيتحدد بعد المكالمة' : null), lm(l['channel'])['name'],
+          l['refNo'], l['fullName'], l['phone'], ((l['extraPhones'] as List?) ?? const []).join(' / '), leadPlace(l) ?? (l['projectPending'] == true ? 'هيتحدد بعد المكالمة' : null), lm(l['channel'])['name'],
           lm(l['campaign'])['name'], l['kind'] == 'cold' ? tr('مكالمات باردة') : tr('جديد'), l['stageAr'], {'hot': tr('ساخن'), 'warm': tr('دافي'), 'cold': tr('بارد')}[l['rating']],
           lm(l['assignedTo'])['name'], whenAr(l['nextAt']), l['lastComment'], lm(l['cancelReason'])['name'], l['budget'], whenAr(l['createdAt']),
         ]);
