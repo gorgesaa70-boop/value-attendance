@@ -17,7 +17,8 @@ import { generalManagerOf, holdersOf, notify, suppressedFor } from './notify.ts'
 import { WORK_TRACKING_SQL } from './employees.ts';
 import { pushTo, type PushResult } from '../lib/fcm.ts';
 import { leadsSweep, nextLeadsDue } from './leads.ts';
-import { jobsInstalled, runDue } from '../split/jobs.ts';
+import { jobsInstalled, leadsWaiting, runDue } from '../split/jobs.ts';
+import { splitMark } from '../split/outbox.ts';
 import { quiet } from '../lib/bell.ts';
 import { leadsAutoReassign } from './leads2.ts';
 import { activeOuting, markReturned } from './outings.ts';
@@ -132,6 +133,39 @@ const pushSum = (rs: (PushResult | null)[]) => rs.reduce<PushSum>((t, x) => {
 
 const SWEEP_EVERY_MS = 60 * 1000;
 
+/** no phone is followed now (the company's switch, or «تتبع أثناء العمل» off for everybody who signs attendance) */
+export async function nobodyFollowed(q: Q): Promise<boolean> {
+  return !(await one(q, `SELECT 1 FROM company_settings s JOIN employees e ON s.tracking_enabled
+                          WHERE e.status = 'active' AND NOT e.attendance_exempt AND ${WORK_TRACKING_SQL('e')} LIMIT 1`));
+}
+
+/** the longest the heartbeat rests when nothing is known to be due */
+const REST_MINUTES = 120;
+/**
+ * After a sweep: when the next beat has something to do — a reminder of the attendance, a permission that ends, the leads'
+ * next deadline, work left to finish (an undelivered event, a Meta pass that goes on). null: every beat, as before (phones
+ * are followed, or one database). What changes meanwhile rings the heartbeat's bell (lib/bell.ts).
+ */
+export async function nextSweepDue(q: Q, now: Date): Promise<Date | null> {
+  if (!splitMark(q) || !(await jobsInstalled(q)) || !(await nobodyFollowed(q))) return null;
+  const l = local(now);
+  const r = (await one(q, `
+    SELECT (SELECT min(due_at) FROM job_runs WHERE name = 'crm' OR ((name = 'meta' OR name LIKE 'outbox:%') AND due_at <= $1)) AS job,
+           (SELECT min(expected_return_at) FROM outing_requests WHERE work_date = $2 AND status = 'approved' AND returned_at IS NULL
+               AND overdue_alerted_at IS NULL) AS outing,
+           (SELECT min(t.m) FROM employees e
+              JOIN work_schedules ws ON ws.id = COALESCE(e.schedule_id, (SELECT id FROM work_schedules WHERE is_default))
+              CROSS JOIN company_settings s
+              CROSS JOIN LATERAL (SELECT extract(epoch FROM COALESCE(e.work_start, ws.start_time))::int / 60 AS a, extract(epoch FROM COALESCE(e.work_end, ws.end_time))::int / 60 AS b) x
+              CROSS JOIN LATERAL (VALUES (x.a + s.checkin_reminder_minutes), (x.b), (x.b + s.checkin_reminder_minutes)) t(m)
+             WHERE e.status = 'active' AND NOT e.attendance_exempt AND t.m > $3) AS minute`, [now, l.date, l.minutes]))!;
+  const at = [now.getTime() + REST_MINUTES * 60_000];
+  // '-infinity' (marked due) is not a date: now
+  for (const v of [r.job, r.outing]) if (v !== null) { const t = new Date(v).getTime(); at.push(Number.isFinite(t) ? t : v === Infinity ? Infinity : now.getTime()); }
+  if (r.minute !== null) at.push(Math.floor(now.getTime() / 60_000) * 60_000 + (Number(r.minute) - l.minutes) * 60_000);
+  return new Date(Math.min(...at));
+}
+
 /**
  * Reminders and alerts: runs at most once a minute — called every minute by the owner's Google Apps Script
  * (POST /backup/sweep) and also triggered by normal traffic — tracking pings during shifts and managers opening boards.
@@ -152,8 +186,8 @@ export async function sweep(q: Q, now: Date) {
     await leadsSweep(q, now);
     await leadsAutoReassign(q, now);
     // a new lead that found no salesman online → the first chosen one who comes online
-    await assignWaiting(q, now);
-  }, () => nextLeadsDue(q, now));
+    await leadsWaiting(q, await assignWaiting(q, now) > 0);
+  }, () => nextLeadsDue(q));
   // unauthorized-exit incidents still open when the scheduled shift ended are closed at the shift end
   await closeEndedShifts(q, now);
   // المحفظة الداخلية: due-date reminders (holidays too) — never allowed to stop the attendance reminders below

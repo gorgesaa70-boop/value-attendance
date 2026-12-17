@@ -10,6 +10,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'api.dart' show isNetworkFailure, kNetworkErrorMessage;
 import 'platform_info.dart';
+import 'self_restart.dart';
 import 'windows_updater.dart';
 import '../jph/widgets/glass_dialog.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
@@ -34,10 +35,11 @@ class AppUpdater with WidgetsBindingObserver {
 
   static bool get supported => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  /// [signedIn] is only used by the Windows updater (it restarts on its own only when nobody is signed in).
+  /// [signedIn] is only used by the Windows updater (signed out, it restarts after one idle minute).
   void start(GlobalKey<NavigatorState> nav, {bool Function()? signedIn}) {
     if (PlatformInfo.isWindows) return WindowsUpdater.instance.start(nav, signedIn: signedIn ?? () => true);
-    if (!supported) return; // the web version is always current
+    if (kIsWeb) return unawaited(WebRestart.start(nav)); // the page itself is the update: an old one left open reloads
+    if (!supported) return;
     _nav = nav;
     WidgetsBinding.instance.addObserver(this);
     Future.delayed(const Duration(seconds: 4), () => check());

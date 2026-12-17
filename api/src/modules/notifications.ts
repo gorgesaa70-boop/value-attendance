@@ -1,10 +1,10 @@
 import { ok, type Module } from '../ctx.ts';
-import { sweep } from './tracking.ts';
+import { nobodyFollowed, sweep } from './tracking.ts';
 import { notFound } from '../http/errors.ts';
 import { isUuid } from '../http/validate.ts';
 import { authenticate } from '../auth/context.ts';
 import { syncPartnerNotifications } from './partners.ts';
-import { bellFor } from '../lib/bell.ts';
+import { bellFor, PARTNERS } from '../lib/bell.ts';
 
 /** 105 — a company's media buyer never sees its money (payments waiting for its code, payments received) */
 const noMoney = (role: string | undefined) => (role === 'media_buyer' ? `AND entity IS DISTINCT FROM 'cash_expense' AND type NOT IN ('payment_otp', 'payment_received')` : '');
@@ -12,7 +12,7 @@ const noMoney = (role: string | undefined) => (role === 'media_buyer' ? `AND ent
 export const notificationsModule: Module = (r, { db, clock }) => {
   r.get('/notifications', async (req) => {
     const a = await authenticate(db, req);
-    const unreadOnly = req.query.get('unread') === '1';
+    const unreadOnly = req.query.get('unread') === '1', hours = req.query.get('bell') === '3' ? 3 : 1;
     if (a.partner) {
       // a marketing company: its own kept rows (filled from its campaigns' leads)
       await syncPartnerNotifications(db, a.partner, clock());
@@ -20,13 +20,13 @@ export const notificationsModule: Module = (r, { db, clock }) => {
       const rows = await db.query(`SELECT id, type, title, body, entity, entity_id, read_at, created_at FROM partner_notifications
         WHERE company_id = $1 AND NOT deleted ${money} ${unreadOnly ? 'AND read_at IS NULL' : ''} ORDER BY created_at DESC LIMIT 100`, [a.partner]);
       const unread = await db.query(`SELECT count(*)::int AS n FROM partner_notifications WHERE company_id = $1 AND NOT deleted ${money} AND read_at IS NULL`, [a.partner]);
-      return ok({ notifications: rows.rows, unread: unread.rows[0].n });
+      return ok({ notifications: rows.rows, unread: unread.rows[0].n, bell: bellFor(PARTNERS, clock(), hours, true) });
     }
     await sweep(db, clock()).catch(() => { /* reminders must never break the page */ });
     const rows = await db.query(`SELECT id, type, title, body, entity, entity_id, read_at, created_at FROM notifications
       WHERE recipient_id = $1 ${unreadOnly ? 'AND read_at IS NULL' : ''} ORDER BY created_at DESC LIMIT 100`, [a.id]);
     const unread = await db.query(`SELECT count(*)::int AS n FROM notifications WHERE recipient_id = $1 AND read_at IS NULL`, [a.id]);
-    return ok({ notifications: rows.rows, unread: unread.rows[0].n, bell: bellFor(a.id, clock(), req.query.get('bell') === '3' ? 3 : 1) });
+    return ok({ notifications: rows.rows, unread: unread.rows[0].n, bell: bellFor(a.id, clock(), hours, await nobodyFollowed(db)) });
   });
   r.post('/notifications/:id/read', async (req) => {
     const a = await authenticate(db, req);

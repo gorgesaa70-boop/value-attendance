@@ -14,6 +14,8 @@ const PUBLIC = new Set(['GET /healthz', 'GET /healthz/latency', 'GET /readyz', '
   // a campaign's public lead form: anonymous by nature, needs its secret token (tested in leads2.test.ts)
   'GET /f/:token', 'POST /public/leads/:token',
   // the integrations' webhooks: Value Aqar sends its secret key, Meta is read back with the office's token (integrations.test.ts)
+  // WhatsApp's verification (its verify token); the POST answers 401 without Meta's signature (whatsapp-cloud.test.ts)
+  'GET /public/whatsapp/webhook', 'GET /api/public/whatsapp/webhook',
   'POST /public/hooks/valueaqar', 'GET /public/hooks/meta', 'POST /public/hooks/meta',
   // Meta redirects the browser here (no session): protected by the signed, single-use OAuth state (lib/meta-oauth.ts)
   'GET /public/meta/oauth/callback',

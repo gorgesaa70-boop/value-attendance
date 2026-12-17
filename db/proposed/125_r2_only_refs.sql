@@ -37,7 +37,10 @@ ALTER TABLE file_objects ADD CONSTRAINT file_objects_category_check CHECK (categ
 ALTER TABLE file_objects DROP CONSTRAINT IF EXISTS file_objects_mime_check;
 ALTER TABLE file_objects ADD CONSTRAINT file_objects_mime_check CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp', 'image/gif',
   'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'));
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  -- migration 132 (WhatsApp files): listed here too, so applying this file after it never narrows the list
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint',
+  'text/plain', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/amr', 'video/mp4', 'video/3gpp'));
 
 -- access_class is a generated column (091); PostgreSQL 17+ can change its expression in place. On 16 the new
 -- categories read NULL there (nothing in the API reads access_class; authorization is by the business row).

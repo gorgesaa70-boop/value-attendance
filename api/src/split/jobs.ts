@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { hasTable, one, type Q } from '../db.ts';
 import { splitMark } from './outbox.ts';
+import { ringBeat } from '../lib/bell.ts';
 
 /**
  * Timed work under the 4-database split (2026-12-15): the free databases sleep after 5 idle minutes, so a timer may wake
@@ -48,12 +49,27 @@ export async function bringForward(q: Q, name: string, at: Date): Promise<void> 
   await q.query(`UPDATE job_runs SET due_at = LEAST(due_at, $2) WHERE name = $1`, [name, at]);
 }
 
-/** due at the next beat, whatever the clock */
-export async function markDue(core: Q, name: string): Promise<void> {
-  await core.query(`INSERT INTO job_runs (name, due_at) VALUES ($1, '-infinity') ON CONFLICT (name) DO UPDATE SET due_at = '-infinity'
+/** due at the next beat, whatever the clock; true when it was not already */
+export async function markDue(core: Q, name: string): Promise<boolean> {
+  const r = await core.query(`INSERT INTO job_runs (name, due_at) VALUES ($1, '-infinity') ON CONFLICT (name) DO UPDATE SET due_at = '-infinity'
                      WHERE job_runs.due_at > '-infinity'`, [name]);
+  return !!r.rowCount;
 }
 /** nothing waits any more: the safety look only */
 export async function settleDue(core: Q, name: string, at: Date): Promise<void> {
   await core.query(`UPDATE job_runs SET due_at = $2 WHERE name = $1`, [name, at]);
+}
+
+/** a lead waits for the first of its salesmen who comes online (lead_routing.ts): remembered in core, where they sign in */
+export async function leadsWaiting(q: Q, yes: boolean): Promise<void> {
+  if (!splitMark(q) || !(await jobsInstalled(q))) return;
+  await q.query(`INSERT INTO job_runs (name, due_at) VALUES ('leads-waiting', $1) ON CONFLICT (name) DO UPDATE SET due_at = $1
+                  WHERE job_runs.due_at <> $1`, [yes ? '-infinity' : 'infinity']);
+}
+/** someone came online: while a lead waits, the leads' pass looks at the next beat (core only; crm is not touched here) */
+export async function cameOnline(q: Q): Promise<void> {
+  if (!splitMark(q) || !(await jobsInstalled(q))) return;
+  const r = await q.query(`UPDATE job_runs SET due_at = '-infinity' WHERE name = 'crm' AND due_at > '-infinity'
+                  AND EXISTS (SELECT 1 FROM job_runs w WHERE w.name = 'leads-waiting' AND w.due_at = '-infinity')`);
+  if (r.rowCount) await ringBeat();
 }

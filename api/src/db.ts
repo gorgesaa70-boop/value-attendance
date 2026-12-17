@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { SUPABASE_CA } from './lib/supabase-ca.ts';
 
 // numeric -> JS number (all our numerics are small money/score values), date -> 'YYYY-MM-DD' string.
 pg.types.setTypeParser(1700, (v) => Number(v));
@@ -14,8 +15,21 @@ export interface Db extends Q {
   end(): Promise<void>;
 }
 
+/**
+ * How a connection string is handed to pg. Supabase (*.supabase.com / *.supabase.co): always TLS, checked against its own
+ * root certificate; the URL's ssl* parameters are dropped because pg lets them override the `ssl` option. Any other
+ * host (Neon, local) is passed on untouched.
+ */
+export function connectionOptions(connectionString: string): { connectionString: string; ssl?: { ca: string; rejectUnauthorized: true } } {
+  let u: URL;
+  try { u = new URL(connectionString); } catch { return { connectionString }; }
+  if (!/\.supabase\.(com|co)$/.test(u.hostname)) return { connectionString };
+  for (const k of ['ssl', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'uselibpqcompat']) u.searchParams.delete(k);
+  return { connectionString: u.toString(), ssl: { ca: SUPABASE_CA, rejectUnauthorized: true } };
+}
+
 export function createDb(connectionString: string, max = 10): Db {
-  const pool = new pg.Pool({ connectionString, max, idleTimeoutMillis: 10_000 });
+  const pool = new pg.Pool({ ...connectionOptions(connectionString), max, idleTimeoutMillis: 10_000 });
   pool.on('error', () => { /* idle client errors are surfaced on next query */ });
   return {
     query: (t, v) => pool.query(t, v),

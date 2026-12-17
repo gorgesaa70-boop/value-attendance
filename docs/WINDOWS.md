@@ -7,7 +7,7 @@ API (`API_BASE_URL`), roles, permissions and database. No WebView, no browser, n
 `.github/workflows/windows.yml` — **manual only** (Actions → Run workflow). `app.yml` (Web + Android) is not touched and never runs it.
 Version: `1.0.<windows.yml run number>` — the Windows app's own numbering.
 
-Every run (`windows-2022` / Visual Studio 2022, Flutter 3.38.10): tests → Windows smoke test → `VALUNIVO.exe` + `VALUNIVO-Updater.exe`
+Every run (`windows-2022` / Visual Studio 2022, Flutter 3.50.3): tests → Windows smoke test → `VALUNIVO.exe` + `VALUNIVO-Updater.exe`
 → package check → launch → installer → install / shortcuts / uninstall test → (default) the real in-app update end-to-end test.
 
 `publish` (main only, and only when the update test passed): signs the manifest with the pinned release key, copies **only**

@@ -129,7 +129,9 @@ test('a closed year\'s records by permission: reconciliations, notes, issues, th
     const r = (await h.call(tGm, 'GET', '/closing/2026')).body;
     const audit = (await h.call(tGm, 'GET', '/closing/2026/audit')).body.events;
     const item = (k: string) => r.checklist.flatMap((x: any) => x.items).find((i: any) => i.key === k);
-    return { r, audit, item, text: JSON.stringify({ r: { recs: r.reconciliations, issues: r.issues, checklist: r.checklist }, audit }) };
+    // without the random ids: a uuid may happen to hold «2500» / «7000», which says nothing about an amount
+    const text = JSON.stringify({ r: { recs: r.reconciliations, issues: r.issues, checklist: r.checklist }, audit }).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, 'id');
+    return { r, audit, item, text };
   };
 
   // 1) the main cashbox only: nothing of the partners or the salaries

@@ -33,7 +33,7 @@ jobs:
           modes="$INPUT_MODES"
           if [ -z "$modes" ] && [ -f .github/split-production.trigger ]; then modes="$(head -1 .github/split-production.trigger)"; fi
           for m in $modes; do
-            case "$m" in targets|schema|prepare|copy|verify|verify-after-switch|orphans|reverse-dry|verify-reverse|migrate) ;;
+            case "$m" in targets|schema|prepare|copy|verify|verify-after-switch|orphans|reverse-dry|verify-reverse|migrate-dry|migrate) ;;
               *) echo "::error::mode «$m» is not allowed here (reverse is never run from a workflow)"; exit 1 ;; esac
           done
           if [ "$HAS_SOURCE" != "true" ] || [ -z "$modes" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "Neon: not configured or no modes asked — nothing to do"; exit 0; fi

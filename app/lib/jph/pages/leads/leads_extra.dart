@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:geolocator/geolocator.dart';
 
@@ -11,6 +10,7 @@ import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../widgets/app_nav.dart';
 import 'leads_api.dart';
+import 'leads_whatsapp.dart';
 import 'quote_pdf.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
@@ -162,6 +162,7 @@ class LeadWhatsApp extends StatefulWidget {
 
 class _LeadWhatsAppState extends State<LeadWhatsApp> {
   List<Map<String, dynamic>> _m = [];
+  List<Map<String, dynamic>> _replies = []; // the WhatsApp Business conversations he can answer here
   bool _loading = true;
   final _reply = TextEditingController();
 
@@ -177,6 +178,7 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
     setState(() {
       _loading = false;
       _m = ll(r['messages']);
+      _replies = ll(r['replies']);
     });
   }
 
@@ -192,6 +194,7 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
             _load();
           }, color: const Color(0xFF1FA855)),
         ),
+        IconButton(tooltip: tr('تحديث'), icon: const Icon(Icons.refresh_rounded), onPressed: _load),
       ]),
       const SizedBox(height: 10),
       if (_loading) const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator())),
@@ -210,14 +213,33 @@ class _LeadWhatsAppState extends State<LeadWhatsApp> {
             ),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('${x['body']}'.isEmpty ? tr('(فتح محادثة من غير رسالة)') : '${x['body']}', style: TextStyle(color: JphUi.text(isDark))),
+              if (lm(x['file']).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: messageFile(context, isDark, lm(x['file']))),
+              if (lm(lm(x['extra'])['location'])['lat'] != null)
+                TextButton.icon(
+                  onPressed: () {
+                    final p = lm(lm(x['extra'])['location']);
+                    openUrl('https://www.google.com/maps/search/?api=1&query=${p['lat']},${p['lng']}');
+                  },
+                  icon: const Icon(Icons.map_rounded, size: 18),
+                  label: Text(tr('افتح الموقع')),
+                ),
               const SizedBox(height: 4),
-              Text('${x['direction'] == 'in' ? tr('رد العميل') : (x['by'] ?? '')} · ${whenAr(x['at'])}',
+              Text(
+                  [
+                    '${x['direction'] == 'in' ? tr('رد العميل') : (x['by'] ?? '')}',
+                    // several business numbers: which one he wrote to
+                    if (x['company'] != null) '${x['company']}',
+                    whenAr(x['at']),
+                    if (x['status'] != null) {'sent': tr('اتبعتت'), 'delivered': tr('وصلت'), 'read': tr('اتقرت'), 'failed': tr('فشلت')}['${x['status']}'] ?? '',
+                  ].join(' · '),
                   style: TextStyle(fontSize: 11, color: JphUi.sub(isDark))),
             ]),
           ),
         ),
       const SizedBox(height: 6),
-      if (!AppNav.partner) Row(children: [   // a marketing company reads the chat, writes nothing
+      if (_replies.isNotEmpty)
+        WhatsAppReplyBox(isDark: isDark, leadId: widget.lead['id'], replies: _replies, onSent: _load)
+      else if (!_loading && !AppNav.partner) Row(children: [   // a marketing company reads the chat, writes nothing
         Expanded(child: JphUi.input(isDark: isDark, label: tr('الصق رد العميل هنا'), controller: _reply, icon: Icons.reply_rounded, big: false)),
         IconButton(
           tooltip: tr('حفظ'),
@@ -302,25 +324,32 @@ class _LeadExtraState extends State<LeadExtra> {
       ];
 
   Future<void> _upload() async {
-    final f = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'xlsx'], withData: true);
-    final x = f?.files.firstOrNull;
-    if (x?.bytes == null) return;
-    if (x!.bytes!.length > 3000000) {
+    final PickedBytes? x;
+    try {
+      x = await pickFileBytes(const ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'xlsx']);
+    } catch (_) {
+      if (mounted) JphUi.toast(context, {'success': false, 'message': 'مقدرناش نفتح الملف'});
+      return;
+    }
+    if (x == null) return;
+    if (x.bytes.length > 3000000) {
       if (mounted) JphUi.toast(context, {'success': false, 'message': tr('الملف أكبر من 3 ميجا — صغّره وجرّب تاني')});
       return;
     }
-    final ext = (x.extension ?? '').toLowerCase();
+    final ext = x.name.contains('.') ? x.name.split('.').last.toLowerCase() : '';
     final mime = switch (ext) {
       'jpg' || 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'pdf' => 'application/pdf',
       'doc' => 'application/msword', 'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', _ => 'application/octet-stream',
     };
-    final r = await lpost('/leads/${widget.lead['id']}/attachments', {'fileName': x.name, 'mime': mime, 'data': base64Encode(x.bytes!)}, ok: tr('اترفع الملف ✅'));
+    final r = await lpost('/leads/${widget.lead['id']}/attachments', {'fileName': x.name, 'mime': mime, 'data': base64Encode(x.bytes)}, ok: tr('اترفع الملف ✅'));
     if (mounted) JphUi.toast(context, r);
     _load();
   }
 
   Future<void> _download(Map<String, dynamic> f) async {
+    // a big file (a WhatsApp video) does not fit in the server's answer: by its short link
+    if (((f['size'] as num?) ?? 0) > 3000000) return openLeadFile(context, f['id']);
     final r = await lget('/leads/attachments/${f['id']}');
     if (r['success'] != true) {
       if (mounted) JphUi.toast(context, r);

@@ -4,6 +4,8 @@ analyzer:
   # in-repo plugins are analysed with their own package (resolved through the app's pubspec)
   exclude:
     - packages/**
+    - build/**
+    - windows/**
   errors:
     # DropdownButtonFormField.value is kept for compatibility with Flutter < 3.33
     deprecated_member_use: ignore

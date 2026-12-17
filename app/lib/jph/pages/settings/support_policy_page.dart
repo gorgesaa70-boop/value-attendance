@@ -83,7 +83,7 @@ VALUNIVO Support:
 💬 WhatsApp: $whatsappNumber
 ''';
 
-    Share.share(shareText, subject: 'VALUNIVO Support Information');
+    SharePlus.instance.share(ShareParams(text: shareText, subject: 'VALUNIVO Support Information'));
   }
 
   @override

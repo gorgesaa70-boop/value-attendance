@@ -1,3 +1,4 @@
+import { ringPartners } from '../lib/bell.ts';
 import { createHash, randomInt } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
 import { hasColumn, one, type Q } from '../db.ts';
@@ -79,6 +80,7 @@ export const partnerNotify = defineCommand<{ companyId: string; key: string; typ
   await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, now()) ON CONFLICT (company_id, key) DO NOTHING`,
     [n.companyId, n.key, n.type, n.title, n.body, n.entity, n.entityId]);
+  await ringPartners();   // their open app looks now
 });
 
 /** a fixed company's fee for a month: due, paid (posted), waiting for the code, left */
