@@ -83,3 +83,23 @@ test('8. unauthorized roles cannot change a company campaign\'s state', async ()
   }
   assert.equal((await camp(mine)).active, false);
 });
+
+test('133: a company writes its WhatsApp ads (Ad ID) on its own campaign; another company cannot, nor take the same ad', async () => {
+  const r = await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['120200000901', ' 120200000901', '120200000902'] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.campaign.metaAdIds, ['120200000901', '120200000902']);
+  assert.deepEqual((await camp(officeCamp)).meta_ad_ids, ['120200000901', '120200000902']);
+  assert.deepEqual((await listed(tA)).find((x) => x.id === officeCamp).metaAdIds, ['120200000901', '120200000902']);
+  assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['ad-1'] })).status, 400);
+  // another company: not its campaign
+  assert.equal((await h.call(tB, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['120200000903'] })).status, 404);
+  // the same ad on its own campaign is refused, without the other campaign's name
+  const own = (await h.call(tB, 'POST', '/partner/campaigns', { name: 'حملة ب' })).body.campaign.id;
+  const taken = await h.call(tB, 'PATCH', `/leads/campaigns/${own}/partner`, { metaAdIds: ['120200000901'] });
+  assert.equal(taken.status, 409); assert.equal(taken.body.error.details.reason, 'ad_in_other_campaign');
+  assert.ok(!JSON.stringify(taken.body).includes('حملة الإدارة'));
+  assert.deepEqual((await camp(own)).meta_ad_ids, []);
+  // emptying it frees the ads
+  assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: [] })).status, 200);
+  assert.deepEqual((await camp(officeCamp)).meta_ad_ids, []);
+});
