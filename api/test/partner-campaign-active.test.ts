@@ -89,7 +89,6 @@ test('133: a company writes its WhatsApp ads (Ad ID) on its own campaign; anothe
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.campaign.metaAdIds, ['120200000901', '120200000902']);
   assert.deepEqual((await camp(officeCamp)).meta_ad_ids, ['120200000901', '120200000902']);
-  assert.deepEqual((await listed(tA)).find((x) => x.id === officeCamp).metaAdIds, ['120200000901', '120200000902']);
   assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['ad-1'] })).status, 400);
   // another company: not its campaign
   assert.equal((await h.call(tB, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['120200000903'] })).status, 404);
@@ -99,6 +98,9 @@ test('133: a company writes its WhatsApp ads (Ad ID) on its own campaign; anothe
   assert.equal(taken.status, 409); assert.equal(taken.body.error.details.reason, 'ad_in_other_campaign');
   assert.ok(!JSON.stringify(taken.body).includes('حملة الإدارة'));
   assert.deepEqual((await camp(own)).meta_ad_ids, []);
+  // a free ad on its own campaign, shown in its «الربط»
+  assert.equal((await h.call(tB, 'PATCH', `/leads/campaigns/${own}/partner`, { metaAdIds: ['120200000904'] })).status, 200);
+  assert.deepEqual((await listed(tB)).find((x) => x.id === own).metaAdIds, ['120200000904']);
   // emptying it frees the ads
   assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: [] })).status, 200);
   assert.deepEqual((await camp(officeCamp)).meta_ad_ids, []);
