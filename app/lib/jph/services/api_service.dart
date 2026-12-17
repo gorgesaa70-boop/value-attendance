@@ -511,7 +511,7 @@ class JphRouter {
         case 'cash_post':
           final cp = '${p['path'] ?? ''}';
           if (!const ['/brokerage/', '/campaigns/', '/cash/', '/sales', '/payroll-batches', '/advances/', '/payouts/', '/forms/', '/finance/adjustments', '/custody', '/exclusive/', '/marketing-companies', '/commissions/projects', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/wallet/'].any(cp.startsWith)) return _fail('bad path');
-          final cr2 = p['method'] == 'delete' && cp.startsWith('/forms/')
+          final cr2 = p['method'] == 'delete' && (cp.startsWith('/forms/') || cp.startsWith('/integrations/whatsapp/numbers/'))
               ? await _api.delete(cp)
               : p['method'] == 'patch'
               ? await _api.patch(cp, ((p['body'] as Map?) ?? const {}).cast<String, dynamic>())

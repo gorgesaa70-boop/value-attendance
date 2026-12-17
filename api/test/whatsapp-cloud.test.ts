@@ -179,6 +179,28 @@ test('a second business number: its messages wait until it is added, then its ow
   assert.deepEqual(conv.map((x: any) => x.company).sort(), ['الشركة التانية', 'فاليو جروب'].sort());
 });
 
+test('a number nobody uses is deleted: only a stopped one, by the settings\' holder; its leads and messages stay', async () => {
+  const [num] = await rows(`SELECT id FROM whatsapp_numbers WHERE phone_number_id = $1`, [B]);
+  const [l] = await leadOf('01000000007');
+  const before = (await rows(`SELECT count(*)::int AS n FROM lead_whatsapp WHERE lead_id = $1`, [l.id]))[0].n;
+  assert.ok(before > 0);
+  assert.equal((await h.call(c.t.e1, 'DELETE', `/integrations/whatsapp/numbers/${num.id}`)).status, 403);
+  const live = await h.call(c.t.owner, 'DELETE', `/integrations/whatsapp/numbers/${num.id}`);
+  assert.equal(live.status, 409); assert.equal(live.body.error.details.reason, 'number_active');
+  assert.equal((await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers', { id: num.id, active: false })).status, 200);
+  const r = await h.call(c.t.owner, 'DELETE', `/integrations/whatsapp/numbers/${num.id}`);
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.conversations, 2);
+  assert.equal((await rows(`SELECT 1 FROM whatsapp_numbers WHERE id = $1`, [num.id])).length, 0);
+  assert.equal((await rows(`SELECT 1 FROM whatsapp_conversations WHERE number_id = $1`, [num.id])).length, 0);
+  assert.equal((await leadOf('01000000007')).length, 1);
+  assert.equal((await rows(`SELECT count(*)::int AS n FROM lead_whatsapp WHERE lead_id = $1`, [l.id]))[0].n, before);
+  // the other company's conversation of the same client is untouched
+  const [both] = await leadOf('01000000001');
+  assert.deepEqual((await h.call(c.t.owner, 'GET', `/leads/${both.id}`)).body.whatsapp.conversations.map((x: any) => x.company), ['فاليو جروب']);
+  assert.ok(!(await h.call(c.t.owner, 'GET', '/integrations/whatsapp')).body.numbers.some((x: any) => x.id === num.id));
+  assert.equal((await h.call(c.t.owner, 'DELETE', `/integrations/whatsapp/numbers/${num.id}`)).status, 404);
+});
+
 test('status updates never make a lead; the welcome goes out once', async () => {
   assert.equal((await h.call(c.t.owner, 'POST', '/integrations/whatsapp/numbers', { id: numberA, welcomeOn: true, welcomeText: 'أهلًا بحضرتك' })).status, 200);
   const m = msg('201000000008');

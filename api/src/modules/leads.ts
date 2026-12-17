@@ -173,6 +173,8 @@ export function shape(l: any, now: Date, pendingMin: number, seesDup = false) {
     project: l.project_id ? { id: l.project_id, name: l.project_name } : null,
     // «هيتحدد بعد المكالمة» (108) — told apart from a lead that simply has no project (a form, a marketing company …)
     projectPending: l.project_pending === true,
+    // 134: a listed property (إعادة بيع / إيجار) instead of a project
+    listing: l.listing_id ? { id: l.listing_id, kind: l.listing_kind, name: l.listing_title ?? '' } : null,
     channel: l.channel_id ? { id: l.channel_id, name: l.channel_name } : null,
     campaign: l.campaign_id ? { id: l.campaign_id, name: l.campaign_name } : null,
     cancelReason: l.cancel_reason_id ? { id: l.cancel_reason_id, name: l.cancel_reason_name } : null,
@@ -202,6 +204,33 @@ export async function ref(q: Q, table: string, id: unknown, field: string, msg: 
   const active = table === 'commission_projects' ? `status = 'active'` : 'active';
   if (!await one(q, `SELECT 1 FROM ${table} WHERE id = $1 AND ${active}`, [id])) throw invalid(msg, { field });
   return id;
+}
+
+/**
+ * 134: a listed property (إعادة بيع / إيجار) instead of a project. The listings live in realestate — read there; an
+ * available one (or the one the lead already has). null: none asked. Before 134 a property cannot be stored → 409.
+ */
+export async function pickListing(q: Q, id: unknown, current: string | null = null): Promise<{ id: string; kind: string; title: string } | null> {
+  if (id === undefined || id === null || id === '') return null;
+  if (typeof id !== 'string' || !isUuid(id)) throw invalid('اختار العقار', { field: 'listingId' });
+  if (!await hasColumn(q, 'leads', 'listing_id')) throw new AppError('conflict', 'ربط الليد بعقار محتاج تحديث 134 للقاعدة', { reason: 'migration_134_missing' });
+  const { listingsInstalled } = await import('./brokerage.ts');
+  if (!await listingsInstalled(q)) throw invalid('عرض العقارات لسه مش متفعّل', { field: 'listingId' });
+  const l = await one(foreign(q, 'realestate'), `SELECT id, kind, title, status FROM brokerage_listings WHERE id = $1`, [id]);
+  if (!l || (l.status !== 'available' && l.id !== current) || !['resale', 'rental'].includes(l.kind)) {
+    throw invalid('العقار ده مش متاح', { field: 'listingId' });
+  }
+  return { id: l.id, kind: l.kind, title: String(l.title ?? '').slice(0, 200) };
+}
+
+/** 134: the available listed properties for the lead form's «إعادة بيع» / «إيجار» buttons ([] before 088 / 134) */
+async function availableListings(q: Q): Promise<{ id: string; kind: string; name: string }[]> {
+  if (!await hasColumn(q, 'leads', 'listing_id')) return [];
+  const { listingsInstalled } = await import('./brokerage.ts');
+  if (!await listingsInstalled(q)) return [];
+  const r = await foreign(q, 'realestate').query(
+    `SELECT id, kind, title, address FROM brokerage_listings WHERE status = 'available' AND kind IN ('resale','rental') ORDER BY created_at DESC LIMIT 500`);
+  return r.rows.map((l: any) => ({ id: l.id, kind: l.kind, name: [l.title, l.address].filter((x) => String(x ?? '').trim()).join(' — ') }));
 }
 
 export interface NewLead { fullName: string; phone: string; extraPhones: string[]; email: string; budget: number | null; kind: 'fresh' | 'cold';
@@ -346,6 +375,8 @@ export const leadsModule: Module = (r, { db, clock }) => {
     return ok({
       stages: (await stagesOf(db)).map(stageShape),
       channels: channels.rows, cancelReasons: reasons.rows, projects: projects.rows,
+      // 134: the lead form's «إعادة بيع» / «إيجار» (not for a marketing company)
+      listings: a.partner ? [] : await availableListings(db).catch(() => []),
       campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelIds: channelsOf(c), projectId: c.project_id, company: c.company_name ?? null })),
       assignees: (canDistribute(a) || canTeam(a)) ? people.map((e) => ({ id: e.id, name: e.full_name, code: e.code })) : [],
       // a marketing company: it adds leads (on its campaigns) and opens the settings to look — nothing else
@@ -480,9 +511,12 @@ export const leadsModule: Module = (r, { db, clock }) => {
       x.channelId = await ref(q, 'lead_channels', x.channelId, 'channelId', 'اختار القناة');
       x.campaignId = await ref(q, 'lead_campaigns', x.campaignId, 'campaignId', 'اختار الحملة');
       x.projectId = await ref(q, 'commission_projects', x.projectId, 'projectId', 'اختار المشروع');
+      // 134: a listed property (إعادة بيع / إيجار) instead of a project
+      const listing = await pickListing(q, b.listingId);
+      if (listing) x.projectId = null;
       // «هيتحدد بعد المكالمة»: the project is set later, from the lead
-      if (!x.projectId && b.projectLater !== true) throw invalid('اختار المشروع', { field: 'projectId' });
-      x.projectPending = !x.projectId && b.projectLater === true;
+      if (!x.projectId && !listing && b.projectLater !== true) throw invalid('اختار المشروع', { field: 'projectId' });
+      x.projectPending = !x.projectId && !listing && b.projectLater === true;
       // a number already in the leads is never added again by hand: «الليد ده موجود» — and with whom only for
       // المالك / المدير العام / المسؤول الإداري (the salesmen and the rest are not told who has it)
       const dup = await refuseExisting(q, a.id, [x.phone, ...x.extraPhones], b.confirmDuplicate === true);
@@ -495,6 +529,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
         else if (!canDistribute(a)) to = a.id;
       } else to = a.id;
       const res = await insertLead(q, a, x, to, now, 'create', pool, { confirmedRepeat: !!dup });
+      if (listing) {
+        await q.query(`UPDATE leads SET listing_id = $2, listing_kind = $3, listing_title = $4 WHERE id = $1`, [res.lead.id, listing.id, listing.kind, listing.title]);
+      }
       if (dup) {
         // the watchers learn it is now with two salesmen; the adder is not told with whom
         const names = await q.query(`SELECT id, full_name FROM employees WHERE id = ANY($1::uuid[])`, [[dup.assigned_to, res.to].filter(Boolean)]);
@@ -1307,12 +1344,25 @@ export const leadsModule: Module = (r, { db, clock }) => {
       if (b.kind !== undefined) put('kind', oneOf(b, 'kind', ['fresh', 'cold'] as const), 'kind');
       if (b.rating !== undefined) put('rating', b.rating === null || b.rating === '' ? null : oneOf(b, 'rating', ['hot', 'warm', 'cold'] as const), 'rating');
       if (b.notes !== undefined) put('notes', (str(b, 'notes', { optional: true, max: 2000 }) ?? '').trim(), 'notes');
-      if (b.projectLater === true) {
+      // 134: a listed property (إعادة بيع / إيجار) takes the project's place; a project / «هيتحدد بعد المكالمة» drops it
+      const listing = b.listingId ? await pickListing(q, b.listingId, l.listing_id ?? null) : null;
+      const dropListing = () => {
+        if (l.listing_id) { put('listing_id', null, 'listingId'); set.push('listing_kind = NULL', 'listing_title = NULL'); }
+      };
+      if (listing) {
+        put('listing_id', listing.id, 'listingId');
+        vals.push(listing.kind); set.push(`listing_kind = $${vals.length}`);
+        vals.push(listing.title); set.push(`listing_title = $${vals.length}`);
+        put('project_id', null, 'projectId'); set.push('project_pending = false');
+      } else if (b.projectLater === true) {
         // «هيتحدد بعد المكالمة» (108): no project yet, on purpose
         put('project_id', null, 'projectId'); vals.push(true); set.push(`project_pending = $${vals.length}`);
+        dropListing();
       } else if (b.projectId !== undefined) {
-        put('project_id', await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع'), 'projectId');
+        const p = await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع');
+        put('project_id', p, 'projectId');
         vals.push(false); set.push(`project_pending = $${vals.length}`);
+        if (p) dropListing();
       }
       if (b.extraPhones !== undefined) {
         const extras = Array.isArray(b.extraPhones) ? b.extraPhones.filter((x): x is string => typeof x === 'string' && phoneNorm(x).length >= 7).slice(0, 5) : [];

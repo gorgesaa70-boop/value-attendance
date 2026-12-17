@@ -320,12 +320,14 @@ class _LeadRow extends StatelessWidget {
                 [
                   '${l['phone']}',
                   if (lm(l['campaign'])['name'] != null) '${lm(l['campaign'])['name']}',
-                  if (l['salesman'] != null) '${tr('السيلز')}: ${l['salesman']}',
                   agoAr(l['createdAt']),
                 ].join(' · '),
                 style: TextStyle(fontSize: 12, color: JphUi.sub(isDark)),
                 overflow: TextOverflow.ellipsis,
               ),
+              // the salesman on a line of its own, under the phone: seen without opening the lead
+              Text('${tr('السيلز')}: ${l['salesman'] ?? tr('مش متوزع')}',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: JphUi.sub(isDark)), overflow: TextOverflow.ellipsis),
             ]),
           ),
           const SizedBox(width: 6),

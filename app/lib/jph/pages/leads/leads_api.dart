@@ -33,6 +33,15 @@ ui.TextDirection get leadsDir => LeadsTr.rtl ? ui.TextDirection.rtl : ui.TextDir
 Map<String, dynamic> lm(Object? v) => (v as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
 List<Map<String, dynamic>> ll(Object? v) => ((v as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
 
+/// 134: what a lead is about — its project, or its listed property («إعادة بيع: …» / «إيجار: …»); null: neither
+String? leadPlace(Map<String, dynamic> l) {
+  final p = lm(l['project'])['name'];
+  if (p != null) return '$p';
+  final s = lm(l['listing']);
+  if (s['id'] == null) return null;
+  return '${s['kind'] == 'rental' ? tr('إيجار') : tr('إعادة بيع')}: ${s['name'] ?? ''}';
+}
+
 Future<Map<String, dynamic>> lget(String path, [Map<String, String?>? q]) =>
     ApiService.post({'action': 'cash_get', 'path': path, if (q != null) 'query': q});
 Future<Map<String, dynamic>> lpost(String path, Map<String, dynamic> body, {String? ok, String? method}) =>
