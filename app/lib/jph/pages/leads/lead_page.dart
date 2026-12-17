@@ -158,6 +158,16 @@ class _LeadPageState extends State<LeadPage> {
 
   int _waTick = 0;
 
+  /// «واتساب» while the company's number can answer him: the follow-up's WhatsApp tab, with its reply box
+  void _openReply() {
+    setState(() {
+      _tab = 'whatsapp';
+      _waTick++;
+    });
+    final c = _tabKeys['whatsapp']?.currentContext;
+    if (c != null) Scrollable.ensureVisible(c, duration: const Duration(milliseconds: 250));
+  }
+
   Future<void> _stars(Map<String, dynamic> l, int v) async {
     final r = await lpost('/leads/${l['id']}/stars', {'stars': v}, ok: tr('اتحفظ ✅'));
     if (!mounted) return;
@@ -411,7 +421,7 @@ class _LeadPageState extends State<LeadPage> {
           Row(children: [
             Expanded(child: _wideBtn(isDark, tr('اتصال'), Icons.call_rounded, () => callPhone(phone, leadId: l['id']), color: Ar.green)),
             const SizedBox(width: 8),
-            Expanded(child: _wideBtn(isDark, tr('واتساب'), Icons.chat_rounded, () => whatsAppWithTemplate(context, isDark, l), color: const Color(0xFF1FA855))),
+            Expanded(child: _wideBtn(isDark, tr('واتساب'), Icons.chat_rounded, () => whatsAppWithTemplate(context, isDark, l, onReplyHere: _openReply), color: const Color(0xFF1FA855))),
           ]),
           if (can['act'] == true && const ['meeting', 'reschedule'].contains(l['stage']))
             _wideBtn(isDark, tr('تسجيل الحضور'), Icons.where_to_vote_rounded, () async => _after(await leadCheckIn(context, isDark, l)), color: Ar.green),
