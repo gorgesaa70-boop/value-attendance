@@ -69,6 +69,13 @@ void main() {
     expect([v['pt_residential'], v['pt_medical'], v['pt_commercial'], v['pt_other'], v['client_name'], v['sales_name']], ['☑', '☑', '☐', '☐', 'خالد', 'محمود']);
   });
 
+  test('confidentiality: the saved data, keyed as the registry\'s fields', () {
+    final v = confidentialityTemplateValues({'data': {'employeeName': 'أحمد', 'nationalId': '29001011234567', 'jobTitle': 'سيلز', 'department': 'المبيعات',
+      'startDate': '2026-01-15', 'employeeCode': 'E1', 'signEmployeeName': 'أحمد', 'signDate': '2026-12-19', 'officialName': 'مروة', 'officialTitle': 'HR'}});
+    expect(v, {'employee_name': 'أحمد', 'national_id': '29001011234567', 'job_title': 'سيلز', 'department': 'المبيعات', 'start_date': '2026-01-15',
+      'employee_code': 'E1', 'sign_employee_name': 'أحمد', 'sign_date': '2026-12-19', 'official_name': 'مروة', 'official_title': 'HR'});
+  });
+
   group('قوالب الاستمارات', () {
     setUp(() => SharedPreferences.setMockInitialValues({}));
     void as(Set<String> perms) {

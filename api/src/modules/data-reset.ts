@@ -296,7 +296,8 @@ export const dataResetModule: Module = (r, { db }) => {
       await q.query(`TRUNCATE ${all.map((t) => ids.get(t)).join(', ')}`);
       await q.query(`SELECT set_config('va.form_delete', '*', true)`);
       const forms = await q.query(`DELETE FROM employee_documents WHERE kind = 'other' AND employee_id IS NOT NULL
-        AND (file_name LIKE 'custody-receipt-%' OR file_name LIKE 'laptop-receipt-%' OR file_name LIKE 'client-intro-%')`);
+        AND (file_name LIKE 'custody-receipt-%' OR file_name LIKE 'laptop-receipt-%' OR file_name LIKE 'client-intro-%'
+          OR file_name LIKE 'confidentiality-%')`);
       await q.query(`SELECT set_config('va.form_delete', '', true)`);
       await q.query(`UPDATE form_counters SET last = 0`);
       let imported = 0;

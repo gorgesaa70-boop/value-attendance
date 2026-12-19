@@ -71,7 +71,8 @@ BEGIN
     IF OLD.employee_id IS NULL THEN RETURN OLD; END IF;  -- abandoned staged upload
     -- a form (استمارة), deleted through the API by someone allowed to (va.form_delete = that form's id, or '*' for the reset)
     IF OLD.kind = 'other' AND current_setting('va.form_delete', true) IN (OLD.id::text, '*')
-       AND (OLD.file_name LIKE 'custody-receipt-%' OR OLD.file_name LIKE 'laptop-receipt-%' OR OLD.file_name LIKE 'client-intro-%') THEN
+       AND (OLD.file_name LIKE 'custody-receipt-%' OR OLD.file_name LIKE 'laptop-receipt-%' OR OLD.file_name LIKE 'client-intro-%'
+            OR OLD.file_name LIKE 'confidentiality-%') THEN  -- 135
       RETURN OLD;
     END IF;
     RAISE EXCEPTION 'Employee documents are never deleted; replace them instead' USING ERRCODE = '42501';
