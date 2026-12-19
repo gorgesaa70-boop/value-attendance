@@ -1065,18 +1065,20 @@ class JphRouter {
   static DateTime? _wifiOfficesAt;
 
   /// On a permission / visit and the phone is on the office Wi-Fi → «تم العودة» by itself (and the check-in, if not
-  /// yet). Android only (the phone has to see the access point); never asks for a permission; quiet when nothing to do.
+  /// yet). Android: the phone sees the office access point; never asks for a permission; quiet when nothing to do.
+  /// Otherwise (the iPhone web app above all, which cannot read the Wi-Fi): the server checks that the request comes from
+  /// the office's own Internet line (the address the office DDNS name points at) — _officeIpReturn.
   static Future<Map<String, dynamic>> _wifiReturn() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return _ok({'returned': false});
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return _officeIpReturn();
     final wifi = await OfficeWifi.current();
-    if (wifi == null) return _ok({'returned': false});
+    if (wifi == null) return _officeIpReturn();
     if (_wifiOffices == null || DateTime.now().difference(_wifiOfficesAt!).inMinutes >= 10) {
       final t = await _api.get('/attendance/today');
       final policy = ((t['locationPolicy'] as Map?) ?? const {}).cast<String, dynamic>();
       _wifiOffices = [for (final o in (policy['offices'] as List? ?? const [])) if (o is Map) o.cast<String, dynamic>()];
       _wifiOfficesAt = DateTime.now();
     }
-    if (!OfficeWifi.onOffice(wifi.bssid, _wifiOffices!)) return _ok({'returned': false});
+    if (!OfficeWifi.onOffice(wifi.bssid, _wifiOffices!)) return _officeIpReturn();
     final o = await _api.get('/outings/today');
     if (o['active'] == null) return _ok({'returned': false});
     Map<String, dynamic> fix = const {};
@@ -1090,6 +1092,23 @@ class JphRouter {
     final r = await _api.postOrQueue('/outings/return', {...fix, 'via': 'wifi', 'wifiBssid': wifi.bssid}, label: 'رجوع تلقائي');
     AttendanceEvents.changed();
     return _ok({...returnReply(r), 'returned': true, 'checkedIn': r['checkedIn'] == true});
+  }
+
+  /// 2026-12-19 (136): on a permission / visit with the app open on the office's Internet line → «تم العودة» by itself.
+  /// Only the server can tell (it compares the request's address with the office DDNS name), so it is asked — never
+  /// queued (an address only means something now), no location asked for, and a «not the office line» answer is quiet.
+  static Future<Map<String, dynamic>> _officeIpReturn() async {
+    final o = await _api.get('/outings/today');
+    if (o['active'] == null) return _ok({'returned': false});
+    try {
+      final r = await _api.post('/outings/return', {'via': 'office_ip'});
+      AttendanceEvents.changed();
+      final checkedIn = r['checkedIn'] == true;
+      return _ok({'returned': true, 'checkedIn': checkedIn,
+        'message': checkedIn ? 'إنت على نت المكتب — تم تسجيل رجوعك وحضورك ✅' : 'إنت على نت المكتب — تم تسجيل رجوعك ✅'});
+    } on ApiException {
+      return _ok({'returned': false});
+    }
   }
 
   static Future<Map<String, dynamic>> _locationPolicy() async {
