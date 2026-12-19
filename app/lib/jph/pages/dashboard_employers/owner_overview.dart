@@ -228,10 +228,13 @@ class _OwnerOverviewState extends State<OwnerOverview> {
   }
 
   // ---------------------------------------------------------------- shared pieces
-  Widget _card({required Widget child, int i = 0, EdgeInsets padding = const EdgeInsets.all(20), Gradient? gradient, List<BoxShadow>? shadow,
-      Widget? overlay}) {
+  /// [name] keeps every card's key unique on the page: «الإجازات والأذونات» (latest), «الموظفين دلوقتي» (presence) and
+  /// «الحضور اليومي» (chart) all sit at i = 0 in the same list. With one shared key, a refresh while the page is open
+  /// (the ١٤ يوم / ٣٠ يوم / ١٣ أسبوع buttons) made the list hand one card's place to another and froze the site.
+  Widget _card({required String name, required Widget child, int i = 0, EdgeInsets padding = const EdgeInsets.all(20), Gradient? gradient,
+      List<BoxShadow>? shadow, Widget? overlay}) {
     return _Rise(
-      key: ValueKey('c$_gen-$i-$_view'),
+      key: ValueKey('c$_gen-$name-$i-$_view'),
       delay: 80 + i * 60,
       child: Container(
         margin: const EdgeInsets.only(bottom: 16),
@@ -501,6 +504,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     }
 
     return _card(
+      name: 'chart',
       i: i,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _head('${c['title']}', '${c['sub']}', link: c['route'] == null ? null : 'التفاصيل', route: c['route']?.toString()),
@@ -564,6 +568,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     final maxV = rows.fold<num>(1, (m, r) => math.max(m, _n(r['value'])));
     final f = _m(c['footer']);
     return _card(
+      name: 'pipeline',
       i: i,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _head('${c['title']}', '${c['sub']}', route: '${c['route']}', arrow: true),
@@ -618,6 +623,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     final rows = _l(c['rows']);
     final colors = [p.accent, p.bad, p.warn, p.good, p.data];
     return _card(
+      name: 'ranked',
       i: i,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _head('${c['title']}', '${c['sub']}', route: '${c['route']}', arrow: true),
@@ -719,6 +725,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     }
 
     return _card(
+      name: 'presence',
       i: 0,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _head('${c['title']}', '${c['sub']}', link: 'الحضور', route: c['route']?.toString()),
@@ -739,6 +746,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     final c = _m(_d!['latest']);
     final rows = _l(c['rows']);
     return _card(
+      name: 'latest',
       i: i,
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -813,6 +821,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     final warn = c['warn'] == null ? null : _m(c['warn']);
     final spark = ((c['spark'] as List?) ?? const []).map((x) => _n(x).toDouble()).toList();
     return _card(
+      name: 'wallet',
       i: i,
       overlay: IgnorePointer(
         child: Align(
@@ -901,6 +910,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     final stats = _l(c['stats']);
     final extra = _l(c['extra']);
     return _card(
+      name: 'ring',
       i: i,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _head('${c['title']}', '${c['sub']}', route: '${c['route']}', link: c['route'] == null ? null : 'التفاصيل'),
@@ -954,6 +964,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     final c = _m(_d!['coming']);
     final rows = _l(c['rows']);
     return _card(
+      name: 'coming',
       i: i,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _head('${c['title']}', '${c['sub']}', link: 'الكل', route: '${c['route']}'),
@@ -1006,6 +1017,7 @@ class _OwnerOverviewState extends State<OwnerOverview> {
     final last = _m(_d!['last']);
     const tints = [Color(0xFFB98A5E), Color(0xFF5E8AB9), Color(0xFFC07A3C), Color(0xFF7A5EB9)];
     return _card(
+      name: 'attention',
       i: i,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _head('${c['title']}', '${c['sub']}', link: 'الكل', route: '${c['route']}'),
