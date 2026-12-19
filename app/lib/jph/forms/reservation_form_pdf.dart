@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:jph_real_estate_hr/jph/widgets/app_pdf_preview.dart';
 import 'package:provider/provider.dart';
 
 import '../services/app_controller.dart';
@@ -201,7 +202,7 @@ class ReservationFormPage extends StatelessWidget {
             child: Column(children: [
               JphUi.header(context, isDark: isDark, isRTL: true, title: 'استمارة حجز وحدة'),
               Expanded(
-                child: PdfPreview(
+                child: AppPdfPreview(
                   build: (_) => ReservationForm.build(unit),
                   initialPageFormat: PdfPageFormat.a4,
                   canChangePageFormat: false,

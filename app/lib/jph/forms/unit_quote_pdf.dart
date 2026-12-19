@@ -7,6 +7,7 @@ import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:jph_real_estate_hr/jph/widgets/app_pdf_preview.dart';
 import 'package:provider/provider.dart';
 
 import '../services/app_controller.dart';
@@ -498,7 +499,7 @@ class UnitQuotePage extends StatelessWidget {
             child: Column(children: [
               JphUi.header(context, isDark: isDark, isRTL: true, title: 'عرض سعر'),
               Expanded(
-                child: PdfPreview(
+                child: AppPdfPreview(
                   build: (_) => UnitQuotePdf.build(quote),
                   initialPageFormat: PdfPageFormat.a4,
                   canChangePageFormat: false,

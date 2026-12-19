@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart' hide Text;
-import 'package:printing/printing.dart';
+import 'package:jph_real_estate_hr/jph/widgets/app_pdf_preview.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/api_service.dart';
@@ -204,7 +204,7 @@ class _MarketingCompanyFormPageState extends State<MarketingCompanyFormPage> {
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0, title: Text('${r['fileName']}')),
-        body: PdfPreview(build: (_) async => bytes, pdfFileName: '${r['fileName']}', canChangePageFormat: false, canChangeOrientation: false, canDebug: false),
+        body: AppPdfPreview(build: (_) async => bytes, pdfFileName: '${r['fileName']}', canChangePageFormat: false, canChangeOrientation: false, canDebug: false),
       ),
     )));
   }

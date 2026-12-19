@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import 'package:jph_real_estate_hr/jph/widgets/app_pdf_preview.dart';
 import 'package:provider/provider.dart';
 
 import '../services/app_controller.dart';
@@ -325,7 +326,7 @@ class _PaymentVoucherPageState extends State<PaymentVoucherPage> {
             child: Column(children: [
               JphUi.header(context, isDark: isDark, isRTL: true, title: '${expense['voucherTitle'] ?? 'إيصال صرف'}'),
               Expanded(
-                child: PdfPreview(
+                child: AppPdfPreview(
                   build: (_) => PaymentVoucher.build(expense),
                   initialPageFormat: PdfPageFormat.a4,
                   canChangePageFormat: false,

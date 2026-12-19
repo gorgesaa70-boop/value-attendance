@@ -3,7 +3,7 @@ import 'side_sheet.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart' hide Text;
-import 'package:printing/printing.dart';
+import 'package:jph_real_estate_hr/jph/widgets/app_pdf_preview.dart';
 import 'package:provider/provider.dart';
 import '../../core/save_file.dart';
 import '../services/api_service.dart';
@@ -88,7 +88,7 @@ Future<void> openDocument(BuildContext context, {required String id, required St
         child: Scaffold(
           backgroundColor: Colors.transparent,
           appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0, title: Text(name)),
-          body: PdfPreview(build: (_) async => bytes, pdfFileName: name, canChangePageFormat: false, canChangeOrientation: false, canDebug: false),
+          body: AppPdfPreview(build: (_) async => bytes, pdfFileName: name, canChangePageFormat: false, canChangeOrientation: false, canDebug: false),
         ),
       )));
     }

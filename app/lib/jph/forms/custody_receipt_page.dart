@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart' hide Text;
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
+import 'package:jph_real_estate_hr/jph/widgets/app_pdf_preview.dart';
 import 'package:provider/provider.dart';
 
 import '../pages/cash/cash_page.dart' show cashList;
@@ -458,7 +459,7 @@ class CustodyReceiptPreview extends StatelessWidget {
             child: Column(children: [
               JphUi.header(context, isDark: isDark, isRTL: true, title: '${receipt['title'] ?? 'استمارة استلام عهدة'}'),
               Expanded(
-                child: PdfPreview(
+                child: AppPdfPreview(
                   build: (_) => buildCustodyReceiptPdf(data, version: version,
                       template: '${receipt['template'] ?? 'custody_receipt'}' == 'laptop_receipt' ? 'laptop_receipt' : 'custody_receipt'),
                   initialPageFormat: PdfPageFormat.letter,
