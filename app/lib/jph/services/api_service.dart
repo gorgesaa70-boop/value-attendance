@@ -326,6 +326,14 @@ class JphRouter {
               return _fail('اتحفظ المكتب، لكن شبكات الواي فاي ماتحفظتش: ${_message(e)}');
             }
           }
+          // the office's DDNS name (136; owner / administrative officer only), on its own too — '' clears it
+          if (p['ddnsHost'] is String && id.isNotEmpty) {
+            try {
+              await _api.patch('/work-locations/$id', {'ddnsHost': p['ddnsHost']});
+            } on ApiException catch (e) {
+              return _fail('اتحفظ المكتب، لكن اسم الـ DDNS ماتحفظش: ${_message(e)}');
+            }
+          }
           return _ok({'message': p['polygon'] is List ? 'تم حفظ حدود المكتب ✅' : 'تم حفظ موقع المكتب'});
         case 'get_work_locations':
           final r = await _api.get('/work-locations');
