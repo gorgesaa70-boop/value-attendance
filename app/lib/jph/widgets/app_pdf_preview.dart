@@ -82,7 +82,7 @@ class _WebPdfPanel extends StatefulWidget {
 }
 
 class _WebPdfPanelState extends State<_WebPdfPanel> {
-  late final Future<Uint8List> _bytes = widget.build(widget.format);
+  late final Future<Uint8List> _bytes = Future<Uint8List>.sync(() => widget.build(widget.format));
   bool _saving = false;
 
   String get _name {
