@@ -107,6 +107,11 @@ flutter:
     - assets/forms/laptop_receipt/v1/template.png
     - assets/forms/client_intro/v1/fields.json
     - assets/forms/client_intro/v1/template.png
+    - assets/forms/confidentiality/v1/fields.json
+    - assets/forms/confidentiality/v1/page1.png
+    - assets/forms/confidentiality/v1/page2.png
+    - assets/forms/confidentiality/v1/page3.png
+    - assets/forms/confidentiality/v1/page4.png
     - assets/forms/reservation/value_group_logo.png
     - assets/fonts/forms/ValueFormNaskh-Regular.ttf
     - assets/fonts/forms/ArimoLatin-Regular.ttf

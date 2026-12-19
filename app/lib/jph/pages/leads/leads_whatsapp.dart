@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../../core/api.dart' show kApiBaseUrl;
 import '../../widgets/glass_ui.dart';
+import '../../widgets/filter_tab.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../services/uuid_v4.dart';
 import 'leads_api.dart';
@@ -396,12 +397,12 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
           if ('${n['lastError'] ?? ''}'.isNotEmpty) Text('${n['lastError']}', style: const TextStyle(color: Ar.red, fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
-            dirBtn(isDark, tr('فحص وتفعيل'), Icons.link_rounded, () => _do('numbers/${n['id']}/connect', {}, tr('الرقم متوصل ✅')), primary: true),
-            dirBtn(isDark, tr('التوزيع'), Icons.switch_account_rounded, () => _route(n)),
-            dirBtn(isDark, tr('تعديل'), Icons.edit_rounded, () => _edit(n)),
-            dirBtn(isDark, n['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded,
+            filterTabBtn(isDark, tr('فحص وتفعيل'), Icons.link_rounded, () => _do('numbers/${n['id']}/connect', {}, tr('الرقم متوصل ✅')), primary: true),
+            filterTabBtn(isDark, tr('التوزيع'), Icons.switch_account_rounded, () => _route(n)),
+            filterTabBtn(isDark, tr('تعديل'), Icons.edit_rounded, () => _edit(n)),
+            filterTabBtn(isDark, n['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded,
                 () => _do('numbers', {'id': n['id'], 'active': n['active'] != true}, tr('اتحفظ ✅'))),
-            dirBtn(isDark, tr('حذف'), Icons.delete_outline_rounded, () => _delete(n), color: Ar.red),
+            filterTabBtn(isDark, tr('حذف'), Icons.delete_outline_rounded, () => _delete(n), color: Ar.red),
           ]),
         ]),
       );
@@ -436,9 +437,9 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
       if (c('pending') + c('mediaPending') > 0) Text('${tr('في الانتظار')}: ${c('pending') + c('mediaPending')}', style: TextStyle(color: JphUi.sub(isDark))),
       const SizedBox(height: 8),
       Wrap(spacing: 8, runSpacing: 8, children: [
-        dirBtn(isDark, tr('ضيف رقم'), Icons.add_rounded, () => _edit(), primary: numbers.isEmpty),
+        filterTabBtn(isDark, tr('ضيف رقم'), Icons.add_rounded, () => _edit(), primary: numbers.isEmpty),
         if (c('dead') + c('mediaFailed') > 0)
-          dirBtn(isDark, '${tr('عيد اللي فشل')} (${c('dead') + c('mediaFailed')})', Icons.refresh_rounded, () => _do('retry', {}, tr('اتعادت المحاولة'))),
+          filterTabBtn(isDark, '${tr('عيد اللي فشل')} (${c('dead') + c('mediaFailed')})', Icons.refresh_rounded, () => _do('retry', {}, tr('اتعادت المحاولة'))),
       ]),
     ]);
   }

@@ -1,0 +1,39 @@
+{
+  "template": "confidentiality",
+  "version": 1,
+  "title": "إقرار وتعهد بالمحافظة على سرية المعلومات",
+  "source": "إقرار_تعهد_سرية_المعلومات_Value_Square_Real_Estate_Marketing-v2.docx (the original as sent, kept next to this file as original.docx)",
+  "eraseDots": true,
+  "align": "right",
+  "page": {
+    "size": "letter", "widthPt": 612, "heightPt": 792,
+    "backgrounds": [
+      "assets/forms/confidentiality/v1/page1.png",
+      "assets/forms/confidentiality/v1/page2.png",
+      "assets/forms/confidentiality/v1/page3.png",
+      "assets/forms/confidentiality/v1/page4.png"
+    ],
+    "coverColors": ["#fafafa", "#ffffff", "#ffffff", "#f8fafc"]
+  },
+  "font": { "sizePt": 10, "arabic": "assets/fonts/forms/ValueFormNaskh-Regular.ttf", "latin": "assets/fonts/forms/ArimoLatin-Regular.ttf" },
+  "note": "Four pages. Boxes are the dotted lines of the original, in points from the page's top-left corner: [x0, x1, top, bottom, page] (page counted from 0). alsoCover: more dots of the same field (a line that wrapped) to clear when it is filled.",
+  "text": {
+    "employeeName":     [312.0, 519.2, 206.1, 217.1, 0],
+    "nationalId":       [63.6, 270.8, 206.1, 217.1, 0],
+    "jobTitle":         [312.1, 510.1, 241.1, 252.1, 0],
+    "department":       [63.6, 270.8, 255.6, 266.6, 0],
+    "employeeCode":     [63.6, 270.8, 305.1, 316.1, 0],
+    "signEmployeeName": [312.1, 504.0, 207.4, 218.4, 3],
+    "officialName":     [63.6, 255.6, 207.4, 218.4, 3],
+    "officialTitle":    [63.6, 255.6, 240.4, 251.4, 3]
+  },
+  "alsoCover": {
+    "jobTitle": [[312.1, 321.2, 255.6, 266.6, 0]]
+  },
+  "dates": {
+    "startDate": { "day": [387.6, 399.8, 290.6, 301.6, 0], "month": [366.3, 378.4, 290.6, 301.6, 0], "year": [320.5, 357.1, 290.6, 301.6, 0] },
+    "signDate":  { "day": [387.6, 399.8, 262.9, 273.9, 3], "month": [366.3, 378.4, 262.9, 273.9, 3], "year": [320.5, 357.1, 262.9, 273.9, 3] }
+  },
+  "checks": {},
+  "handSigned": ["توقيع الموظف", "البصمة", "توقيع المسؤول المختص", "ختم الشركة الرسمي"]
+}

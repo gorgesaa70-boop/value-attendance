@@ -17,6 +17,7 @@
  */
 import { atEcho, attendanceState, type AttendanceState, gnssFixOf, officeEchoes, markFarSeen, officeByWifiEvidence, officeWifiPresence, parseSeen, scanReportOf, WIFI_MAX_AGE_S, wifiDisagreement } from '../lib/office-wifi.ts';
 import { one, type Q } from '../db.ts';
+import { officeByIp, type OfficeIpMatch } from '../lib/office-ip.ts';
 import { AppError, invalid, type ErrorCode } from '../http/errors.ts';
 import { num } from '../http/validate.ts';
 import {
@@ -57,12 +58,13 @@ export async function locationPolicy(q: Q): Promise<LocationPolicy & { installed
 }
 
 /** the active offices, each with its outline when one was saved (and 099 is installed), else its circle */
-export async function activeOffices(q: Q): Promise<(Office & { id: string; name: string; wifi_networks?: { bssid: string; ssid: string | null }[] })[]> {
+export async function activeOffices(q: Q): Promise<(Office & { id: string; name: string; wifi_networks?: { bssid: string; ssid: string | null }[]; ddns_host?: string | null })[]> {
   const cols = new Set((await q.query(`SELECT column_name FROM information_schema.columns
-                              WHERE table_schema = current_schema() AND table_name = 'work_locations' AND column_name IN ('polygon', 'wifi_networks')`)).rows
+                              WHERE table_schema = current_schema() AND table_name = 'work_locations' AND column_name IN ('polygon', 'wifi_networks', 'ddns_host')`)).rows
     .map((r) => r.column_name));
   return (await q.query(`SELECT id, name, lat, lng, radius_m${cols.has('polygon') ? ', polygon' : ', NULL::jsonb AS polygon'}
-                              ${cols.has('wifi_networks') ? ', wifi_networks' : ", '[]'::jsonb AS wifi_networks"} FROM work_locations WHERE active`)).rows;
+                              ${cols.has('wifi_networks') ? ', wifi_networks' : ", '[]'::jsonb AS wifi_networks"}
+                              ${cols.has('ddns_host') ? ', ddns_host' : ', NULL::text AS ddns_host'} FROM work_locations WHERE active`)).rows;
 }
 
 const timeOrNull = (v: unknown): Date | null => {
@@ -153,10 +155,12 @@ export interface LocationCheck {
   /** connected to this office's Wi-Fi at the punch (103), or hearing it loudly in a scan (2026-12-02) */
   wifiOffice?: string | null;
   wifiVia?: 'connected' | 'scan';
+  /** 2026-12-19 — the request came from this office's public address (its DDNS name, lib/office-ip.ts) */
+  officeIp?: string | null;
   /** 2026-12-05 — what the Wi-Fi side knew at this attempt (office access points' signal and counts only: never a
    *  neighbour network) and which evidence decided */
   wifi?: PunchWifiDiagnosis;
-  decision?: { source: 'wifi_connected' | 'wifi_scan' | 'gps' | 'not_checked'; reason: string;
+  decision?: { source: 'wifi_connected' | 'wifi_scan' | 'office_ip' | 'gps' | 'not_checked'; reason: string;
     /** 2026-12-05 — the Wi-Fi-first reading of the evidence (attendanceState): a label for review, it decides nothing */
     state?: AttendanceState; qualifiers?: AttendanceState[] };
   policy: { maxAccuracyM: number; boundaryToleranceM: number; maxAgeSeconds: number; maxClockSkewSeconds: number; maxNetworkDelaySeconds: number; requireFixTime: boolean };
@@ -193,6 +197,7 @@ export function locationFlags(c: LocationCheck | null): string[] {
   if (c.legacy !== c.strict) f.push('strict_differs');
   if (c.stable === false) f.push('location_unstable');
   if (c.wifiOffice) f.push('office_wifi');
+  if (c.officeIp) f.push('office_ip');
   if (c.wifi?.conflict === 'fused_unverified') f.push('wifi_gps_disagree');
   if (c.wifi?.conflict === 'gnss') f.push('wifi_gnss_conflict');
   if (c.approximate) f.push('location_approximate');
@@ -282,12 +287,13 @@ export function judgeReading(e: LocationEvidence, offices: (Office & { id?: stri
  * check for the evidence row; throws the refusal. The company switch «GPS required» off, or no office saved, keeps
  * today's 'not_required'.
  */
-export async function checkPunchLocation(q: Q, body: Record<string, unknown>, opts: { step: string; enforce: boolean; now: Date; employeeId?: string }) {
+export async function checkPunchLocation(q: Q, body: Record<string, unknown>,
+  opts: { step: string; enforce: boolean; now: Date; employeeId?: string; clientIp?: string | null }) {
   const s = await one(q, `SELECT gps_required FROM company_settings`);
   const lat = num(body, 'lat', { optional: true, min: -90, max: 90 });
   const lng = num(body, 'lng', { optional: true, min: -180, max: 180 });
   const acc = num(body, 'accuracyM', { optional: true, min: 0, max: 100000 });
-  const notRequired = { status: 'not_required' as const, lat: lat ?? null, lng: lng ?? null, acc: acc ?? null };
+  const notRequired = { status: 'not_required' as const, lat: lat ?? null, lng: lng ?? null, acc: acc ?? null, officeIp: null as string | null };
   if (!s.gps_required) return { ...notRequired, check: null as LocationCheck | null };
   const offices = await activeOffices(q);
   const policy = await locationPolicy(q);
@@ -331,13 +337,15 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
     gnss: gnss ? { acc: gnss.acc, distanceM: gnssFar } : null,
     gps: c.strict === 'inside' || c.strict === 'outside' ? c.strict : c.decidedBy === 'not_checked' && !reading ? null : 'uncertain',
   });
-  const decision = (c: LocationCheck, refused: AppError | null, wifiCovered: boolean): LocationCheck['decision'] => {
-    const d = decisionSource(c, refused, wifiCovered);
+  const decision = (c: LocationCheck, refused: AppError | null, wifiCovered: boolean, ipCovered: boolean): LocationCheck['decision'] => {
+    const d = decisionSource(c, refused, wifiCovered, ipCovered);
     const st = stateOf(c);
     return d && { ...d, state: st.state, qualifiers: st.qualifiers };
   };
-  const decisionSource = (c: LocationCheck, refused: AppError | null, wifiCovered: boolean): LocationCheck['decision'] => {
+  const decisionSource = (c: LocationCheck, refused: AppError | null, wifiCovered: boolean, ipCovered: boolean): LocationCheck['decision'] => {
     if (refused) return { source: 'gps', reason: String((refused as AppError & { details?: { reason?: string } }).details?.reason ?? 'refused') };
+    // 2026-12-19: the request came from the office's public address and that alone covered the GPS
+    if (ipCovered && !wifiCovered) return { source: 'office_ip', reason: 'office_ip_gps_insufficient' };
     // a check-out is never decided by the office (any place is accepted): the Wi-Fi is credited only where it stood in
     // for a GPS too weak indoors (review 2026-12-05: it was labelled «wifi_scan» on every check-out in the office's Wi-Fi)
     if (!opts.enforce && !wifiCovered) return c.decidedBy === 'not_checked' ? { source: 'not_checked', reason: 'not_checked' }
@@ -347,32 +355,56 @@ export async function checkPunchLocation(q: Q, body: Record<string, unknown>, op
     if (c.decidedBy === 'not_checked') return { source: 'not_checked', reason: 'not_checked' };
     return { source: 'gps', reason: conflict ? 'wifi_contradicted_by_gnss' : 'gps_inside' };
   };
-  const withWifi = (c: LocationCheck | null, refused: AppError | null = null, wifiDecided = false) => (c
-    ? { ...c, ...(wifiOffice ? { wifiOffice: wifiOffice.name, wifiVia: wifiOffice.via } : {}), wifi: wifiDiag, decision: decision(c, refused, wifiDecided) }
+  // 2026-12-19: the office's public address (its DDNS name, lib/office-ip.ts) — asked only when the punch would otherwise
+  // be refused or carries no location (a DNS look-up per punch is not needed when the GPS / Wi-Fi already decided)
+  let ipMemo: Promise<OfficeIpMatch | null> | undefined;
+  const ipOffice = () => (ipMemo ??= officeByIp(offices, opts.clientIp, opts.now.getTime()));
+  const reasonOf = (e: AppError | null) => String((e as AppError & { details?: { reason?: string } } | null)?.details?.reason ?? '');
+  const withWifi = (c: LocationCheck | null, refused: AppError | null = null, wifiDecided = false, ip: OfficeIpMatch | null = null) => (c
+    ? { ...c, ...(wifiOffice ? { wifiOffice: wifiOffice.name, wifiVia: wifiOffice.via } : {}), ...(ip ? { officeIp: ip.name } : {}),
+        wifi: wifiDiag, decision: decision(c, refused, wifiDecided, !!ip) }
     : c);
   if (!opts.enforce && offices.length && policy.installed && policy.mode === 'enforce') {
-    // check-out under «enforce»: a valid, fresh GPS reading is required (never the office itself)
+    // check-out under «enforce»: a valid, fresh GPS reading is required (never the office itself) — or the request comes
+    // from the office's own network (2026-12-19), which proves where the person is better than a GPS indoors
     if (lat === undefined || lng === undefined || acc === undefined) {
+      const ip = await ipOffice();
+      if (ip) return { ...notRequired, check: null as LocationCheck | null, officeIp: ip.name };
       throw invalid('لازم الموقع عشان تسجّل الانصراف — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
     }
     const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, 'evidence', prev);
     // in the office's Wi-Fi: a GPS too weak indoors does not block the check-out (a fake / stale / approximate one still does)
-    const wifiCoversOut = refusal && wifiOffice && String((refusal as AppError & { details?: { reason?: string } }).details?.reason ?? '') === 'accuracy_insufficient';
-    if (refusal && !wifiCoversOut) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = withWifi(check, refusal)!; throw refusal; }
-    return { ...notRequired, check: withWifi(check, null, !!wifiCoversOut) };
+    const wifiCoversOut = refusal && wifiOffice && reasonOf(refusal) === 'accuracy_insufficient';
+    const ipOut = refusal && !wifiCoversOut && IP_COVERS.has(reasonOf(refusal)) ? await ipOffice() : null;
+    if (refusal && !wifiCoversOut && !ipOut) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = withWifi(check, refusal)!; throw refusal; }
+    return { ...notRequired, check: withWifi(check, null, !!wifiCoversOut, ipOut), officeIp: ipOut?.name ?? null };
   }
   if (!offices.length || !opts.enforce) {
     // never blocks: the reading (if any) is still judged and recorded
     const check = reading && offices.length ? judgeReading(reading, offices, policy, opts.now, opts.step, false, prev).check : null;
     return { ...notRequired, check: policy.installed ? withWifi(check) : null };
   }
-  if (lat === undefined || lng === undefined || acc === undefined) throw invalid('لازم الموقع عشان تسجّل الحضور — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
+  if (lat === undefined || lng === undefined || acc === undefined) {
+    // no location at all (a browser that could not get one): the office's own network is enough on its own
+    const ip = await ipOffice();
+    if (ip) return { status: 'inside' as const, lat: null, lng: null, acc: null, check: null as LocationCheck | null, officeIp: ip.name };
+    throw invalid('لازم الموقع عشان تسجّل الحضور — شغّل الـ GPS وجرّب تاني', { field: 'lat', reason: 'location_required' });
+  }
   const { check, refusal } = judgeReading(reading!, offices, policy, opts.now, opts.step, true, prev);
-  const wifiCovers = refusal && wifiOffice && ['outside_office', 'location_uncertain', 'accuracy_insufficient']
-    .includes(String((refusal as AppError & { details?: { reason?: string } }).details?.reason ?? ''));
-  if (refusal && !wifiCovers) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = policy.installed ? withWifi(check, refusal)! : undefined; throw refusal; }
-  return { status: 'inside' as const, lat, lng, acc, check: policy.installed ? withWifi(check, null, !!wifiCovers) : null };
+  const wifiCovers = refusal && wifiOffice && ['outside_office', 'location_uncertain', 'accuracy_insufficient'].includes(reasonOf(refusal));
+  const ipCovers = refusal && !wifiCovers && IP_COVERS.has(reasonOf(refusal)) ? await ipOffice() : null;
+  if (refusal && !wifiCovers && !ipCovers) { (refusal as AppError & { locationCheck?: LocationCheck }).locationCheck = policy.installed ? withWifi(check, refusal)! : undefined; throw refusal; }
+  return { status: 'inside' as const, lat, lng, acc, check: policy.installed ? withWifi(check, null, !!wifiCovers, ipCovers) : null,
+    officeIp: ipCovers?.name ?? null };
 }
+
+/**
+ * 2026-12-19 — the refusals the office's public address covers: where the GPS cannot tell indoors (weak, on the edge,
+ * bounced outside, approximate as a browser gives it, too old, or an older client without fix times). Never a fake
+ * location, a frozen / impossible-jump one, a wrong phone clock or a delayed request.
+ */
+export const IP_COVERS = new Set(['outside_office', 'location_uncertain', 'accuracy_insufficient', 'approximate_location', 'location_stale',
+  'location_time_missing', 'app_update_required']);
 
 /** the outline an office row carries (for the settings screen and the phone) — null = circle */
 export { officePolygon };

@@ -58,4 +58,18 @@ void main() {
     File('${out.path}/client_intro_filled.pdf').writeAsBytesSync(filled);
     expect(String.fromCharCodes(filled.sublist(0, 5)), '%PDF-');
   });
+
+  test('confidentiality v1: blank and filled samples are the four pages of the original', () async {
+    final out = Directory('build/form-samples')..createSync(recursive: true);
+    final blank = await buildCustodyReceiptPdf({}, loader: _file, template: 'confidentiality');
+    File('${out.path}/confidentiality_blank.pdf').writeAsBytesSync(blank);
+    final filled = await buildCustodyReceiptPdf({
+      'employeeName': 'أحمد محمد عبد الرحمن', 'nationalId': '29001011234567', 'jobTitle': 'مستشار عقاري', 'department': 'المبيعات',
+      'startDate': '2026-01-15', 'employeeCode': 'VS-1024', 'signEmployeeName': 'أحمد محمد عبد الرحمن', 'signDate': '2026-12-19',
+      'officialName': 'مروة حسن', 'officialTitle': 'مدير الموارد البشرية',
+    }, loader: _file, template: 'confidentiality');
+    File('${out.path}/confidentiality_filled.pdf').writeAsBytesSync(filled);
+    expect(String.fromCharCodes(filled.sublist(0, 5)), '%PDF-');
+    expect(filled.length, greaterThan(blank.length));
+  });
 }
