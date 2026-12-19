@@ -11,7 +11,7 @@ import { defineCommand } from '../split/commands.ts';
 import { foreign, pinTo, splitMark } from '../split/outbox.ts';
 import { jobsInstalled, markDue } from '../split/jobs.ts';
 import { refreshClientInDrafts } from './project-forms.ts';
-import { guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
+import { guardAdIdsWrite, guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 
 /**
  * نظام الليدز — see db/migrations/055_leads.sql.
@@ -1191,7 +1191,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     if (ids.some((x) => !/^[0-9]{3,30}$/.test(x))) throw invalid('رقم الإعلان لازم يكون أرقام بس', { field: 'metaAdIds' });
     return ids;
   };
-  const campaignAds = async (q: Q, ids: string[] | undefined, id: string) => {
+  const campaignAds = async (q: Q, ids: string[] | undefined, id: string, company: string | null, prev: readonly string[]) => {
     if (ids === undefined) return;
     if (!await hasColumn(q, 'lead_campaigns', 'meta_ad_ids')) {
       if (ids.length) throw new AppError('conflict', 'ربط الإعلانات محتاج تحديث قاعدة البيانات (133) الأول', { reason: 'migration_133_missing' });
@@ -1200,6 +1200,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const other = ids.length ? await one(q, `SELECT name, ARRAY(SELECT x FROM unnest(meta_ad_ids) x WHERE x = ANY($2::text[])) AS ads
         FROM lead_campaigns WHERE id <> $1 AND meta_ad_ids && $2::text[] LIMIT 1`, [id, ids]) : null;
     if (other) throw new AppError('conflict', `الإعلان ${other.ads[0]} مربوط بحملة «${other.name}»`, { field: 'metaAdIds', reason: 'ad_in_other_campaign' });
+    await guardAdIdsWrite(q, { company, asPartner: false }, ids, prev);   // FZ-03: never an ad a company holds, for another owner
     await q.query(`UPDATE lead_campaigns SET meta_ad_ids = $2 WHERE id = $1`, [id, ids]);
   };
   const pullMeta = async (ids: string[] | undefined, id: string) => {
@@ -1219,7 +1220,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       const x = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
       await campaignMeta(q, ids, x.id, company, []);
-      await campaignAds(q, ads, x.id);
+      await campaignAds(q, ads, x.id, company, []);
       await saveChannels(q, x.id, c.channelIds);
       await audit(q, a.id, 'lead.campaign.create', 'lead_campaign', x.id, undefined, x);
       return x;
@@ -1246,7 +1247,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       const x = await one(q, `UPDATE lead_campaigns SET name = $2, channel_id = $3, project_id = $4, starts_on = $5, ends_on = $6, cost = $7, active = $8,
           marketing_company_id = $9 WHERE id = $1 RETURNING *`, [old.id, c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, company]);
       await campaignMeta(q, ids, old.id, company, old.meta_campaign_ids ?? []);
-      await campaignAds(q, ads, old.id);
+      await campaignAds(q, ads, old.id, company, old.meta_ad_ids ?? []);
       await saveChannels(q, old.id, c.channelIds);
       await audit(q, a.id, 'lead.campaign.update', 'lead_campaign', old.id, old, x);
       return x;

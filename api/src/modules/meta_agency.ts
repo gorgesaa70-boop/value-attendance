@@ -552,6 +552,30 @@ export async function guardMappingWrite(q: Q, target: { id: string; company: str
   }
 }
 
+/**
+ * FZ-03 (2026-12-19): the Ad IDs (133, lead_campaigns.meta_ad_ids) written on a campaign route that ad's Click-to-WhatsApp
+ * messages to it before Meta is even asked (whatsapp.ts readAd). An ad ADDED that a marketing company holds (synced from an
+ * ad account it selected) is refused on any other owner's campaign — a company's or the office's. An ad nobody holds stays
+ * free, as 133 intends (an ad account not shared with us): proving who owns such an ad needs Meta — an owner's decision.
+ * Inside the caller's transaction (crm), each ad under its own lock.
+ */
+export async function guardAdIdsWrite(q: Q, target: { company: string | null; asPartner: boolean }, nextIds: readonly string[],
+  prevIds: readonly string[]): Promise<void> {
+  const added = [...new Set(nextIds)].filter((x) => !prevIds.includes(x)).sort();
+  if (!added.length || !(await agencyInstalled(q))) return;
+  for (const ad of added) {
+    await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('meta_ad_link:' || $1, 0))`, [ad]);
+    const holder = await one(q, `SELECT c.company_id FROM meta_ads d JOIN meta_ad_sets s ON s.id = d.ad_set_id
+        JOIN meta_ad_campaigns c ON c.id = s.campaign_id WHERE d.meta_ad_id = $1 AND ${HELD} LIMIT 1`, [ad]);
+    if (holder && holder.company_id !== target.company) {
+      // a company is not told who holds it
+      throw new AppError('conflict', target.asPartner ? `الإعلان ${ad} على حساب إعلانات جهة تانية`
+        : `الإعلان ${ad} بتديره شركة تسويق على حساب إعلاناتها — ما ينفعش يتربط بحملة جهة تانية`,
+        { reason: 'meta_ad_held_by_company', field: 'metaAdIds', metaAdId: ad });
+    }
+  }
+}
+
 /** the office changes a VALUNIVO campaign's company: refused while it maps a Meta campaign another company holds */
 export async function guardCompanyChange(q: Q, leadCampaignId: string, ids: readonly string[], newCompany: string | null): Promise<void> {
   if (!ids.length || !(await agencyInstalled(q))) return;

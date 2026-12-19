@@ -344,6 +344,38 @@ test('5. the Meta campaigns built in Ads Manager are found and associated; misma
 });
 
 // ================================================================== 6, 7. leads
+test('FZ-03: an Ad ID is linked only by whoever holds it — a company its own synced ad, the office never an ad a company holds', async () => {
+  // the ads are synced in the agencies' accounts (43001 on A's 3001, 43101 on B's)
+  assert.equal(Number((await h.db.query(`SELECT count(DISTINCT meta_ad_id) FROM meta_ads WHERE meta_ad_id IN ('43001', '43101')`)).rows[0].count), 2);
+  const adsOf = async (lc: string) => (await h.db.query(`SELECT meta_ad_ids FROM lead_campaigns WHERE id = $1`, [lc])).rows[0].meta_ad_ids ?? [];
+  const beforeB = await adsOf(B.lc);
+  // B writes A's ad on its own campaign: its Click-to-WhatsApp leads would be routed to B
+  const stolen = await call(B.t, 'PATCH', `/leads/campaigns/${B.lc}/partner`, { metaAdIds: ['43001'] });
+  assert.equal(stolen.status, 409, JSON.stringify(stolen.body));
+  assert.equal(stolen.body.error.details.reason, 'meta_ad_held_by_company');
+  assert.ok(!JSON.stringify(stolen.body).includes(A.id), 'B is not told who holds it');
+  assert.deepEqual(await adsOf(B.lc), beforeB, 'a refusal writes nothing');
+  // B's own ad: accepted; A's own ad on A's campaign: accepted
+  const own = await call(B.t, 'PATCH', `/leads/campaigns/${B.lc}/partner`, { metaAdIds: ['43101'] });
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.deepEqual(await adsOf(B.lc), ['43101']);
+  const ownA = await call(A.t, 'PATCH', `/leads/campaigns/${A.lc}/partner`, { metaAdIds: ['43001'] });
+  assert.equal(ownA.status, 200, JSON.stringify(ownA.body));
+  // saving again what is already there is not a new link (the screens send the list with every save)
+  assert.equal((await call(B.t, 'PATCH', `/leads/campaigns/${B.lc}/partner`, { metaAdIds: ['43101'] })).status, 200);
+  // the companies unlink their ads (removing is never refused): what is left is the ownership rule alone
+  assert.equal((await call(A.t, 'PATCH', `/leads/campaigns/${A.lc}/partner`, { metaAdIds: [] })).status, 200);
+  assert.equal((await call(B.t, 'PATCH', `/leads/campaigns/${B.lc}/partner`, { metaAdIds: [] })).status, 200);
+  // the office: an ad a company holds — even linked nowhere — is refused on an office campaign; an ad nobody holds (its own account) is free
+  const lc = (await h.db.query(`SELECT project_id, channel_id FROM lead_campaigns WHERE id = $1`, [A.lc])).rows[0];
+  const held = await call(c.t.acc, 'POST', '/leads/campaigns', { name: 'حملة مكتب FZ-03', channelId: lc.channel_id, projectId: lc.project_id, metaAdIds: ['43101'] });
+  assert.equal(held.status, 409, JSON.stringify(held.body));
+  assert.equal(held.body.error.details.reason, 'meta_ad_held_by_company');
+  assert.equal((await h.db.query(`SELECT count(*)::int AS n FROM lead_campaigns WHERE name = 'حملة مكتب FZ-03'`)).rows[0].n, 0, 'refused = not created');
+  const free = await call(c.t.acc, 'POST', '/leads/campaigns', { name: 'حملة مكتب FZ-03', channelId: lc.channel_id, projectId: lc.project_id, metaAdIds: ['49998'] });
+  assert.equal(free.status, 201, JSON.stringify(free.body));
+});
+
 test('6/7. leads of each Meta campaign reach the right CRM campaign, project and channel with full attribution — once', async () => {
   const la = metaLead('43001', '01012345601', 'عميل أ1');
   const la2 = metaLead('43001', '01012345602', 'عميل أ2');

@@ -14,7 +14,7 @@ import { duplicateWatchers, insertLead, phoneNorm, readLead, refuseExisting, sta
 import { notify } from './notify.ts';
 import { deliverLead, type RouteMode } from './lead_routing.ts';
 import { canOffice } from './cash.ts';
-import { agencyInstalled, guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
+import { agencyInstalled, guardAdIdsWrite, guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
 import { pinTo } from '../split/outbox.ts';
 
@@ -186,6 +186,8 @@ export const partnersModule: Module = (r, { db, clock }) => {
       // refused (and, for a company, recorded for the office); a company may add only a Meta campaign it holds on an ad
       // account it selected; the office may not take one a company holds
       if (set.meta_campaign_ids) await guardMappingWrite(q, { id: before.id, company: owner, asPartner: !!a.partner }, nextIds, before.meta_campaign_ids ?? []);
+      // FZ-03: an Ad ID ADDED is held to the same ownership rule (a company: only an ad on an ad account it selected)
+      if (set.meta_ad_ids) await guardAdIdsWrite(q, { company: owner, asPartner: !!a.partner }, set.meta_ad_ids as string[], before.meta_ad_ids ?? []);
       if (set.marketing_company_id !== undefined && owner !== before.marketing_company_id) await guardCompanyChange(q, before.id, nextIds, owner);
       // a Meta campaign feeds one of our campaigns only (a company cannot take one another owner's campaign already has)
       if (set.meta_campaign_ids && a.partner && await one(q, `SELECT 1 FROM lead_campaigns WHERE id <> $1 AND meta_campaign_ids && $2::text[]
