@@ -1,1 +1,1 @@
-migrate-dry
+migrate migrate-dry
