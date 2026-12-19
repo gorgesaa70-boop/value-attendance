@@ -251,7 +251,7 @@ export const outingsModule: Module = (r, { db, clock }) => {
       const x = await activeOuting(q, a.id, l.date, now);
       if (!x) throw new AppError('conflict', 'You are not out on a permission or visit');
       // "I'm back" counts only from inside the office (when the company uses GPS) — the same location policy as check-in
-      const loc = await geofence(q, body, { step: 'return', now, employeeId: a.id });
+      const loc = await geofence(q, body, { step: 'return', now, employeeId: a.id, req });
       await markReturned(q, x, now, a.id, viaWifi ? 'wifi' : 'button');
       // not checked in yet today (a permission at the start of the day, a visit before coming in): the return is the
       // check-in, with the location just checked (2026-12-01)

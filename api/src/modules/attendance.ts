@@ -12,6 +12,7 @@ import { classifyDay } from './attendance-day.ts';
 import { notify } from './notify.ts';
 import { effectiveSql } from '../auth/permission-admin.ts';
 import type { Req } from '../http/router.ts';
+import { clientIp } from '../auth/ratelimit.ts';
 import { devicePolicy, isBrowserRequest, punchRefusal, PUNCH_REFUSAL_AR, type PunchRefusal } from '../lib/client-platform.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
 
@@ -98,8 +99,11 @@ async function phoneLocationPolicy(q: Q, gpsRequired: boolean) {
       wifi: trustedBssids(l.wifi_networks) })) };
 }
 
-export async function geofence(q: Q, body: Record<string, unknown>, opts: { enforce?: boolean; step?: string; now?: Date; employeeId?: string } = {}) {
-  return checkPunchLocation(q, body, { step: opts.step ?? 'check_in', enforce: opts.enforce !== false, now: opts.now ?? new Date(), employeeId: opts.employeeId });
+export async function geofence(q: Q, body: Record<string, unknown>,
+  opts: { enforce?: boolean; step?: string; now?: Date; employeeId?: string; req?: Req } = {}) {
+  // the request's own address (platform header / signed mirror header only) for the office DDNS check (lib/office-ip.ts)
+  return checkPunchLocation(q, body, { step: opts.step ?? 'check_in', enforce: opts.enforce !== false, now: opts.now ?? new Date(),
+    employeeId: opts.employeeId, clientIp: opts.req ? clientIp(opts.req) : null });
 }
 
 export async function scheduleFor(q: Q, employeeId: string) {
@@ -240,7 +244,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       if (dup) throw conflict('You already checked in today');
       const s = await scheduleFor(q, a.id);
       if (s.attendance_exempt) throw new AppError('unprocessable', 'This account does not use check-in / check-out', { reason: 'attendance_exempt' });
-      const g = await geofence(q, b, { step: 'check_in', now, employeeId: a.id });
+      const g = await geofence(q, b, { step: 'check_in', now, employeeId: a.id, req });
       const cfg = await one(q, `SELECT selfie_required, selfie_retention_days FROM company_settings`);
       if (s.emp_selfie_required && !selfie) throw new AppError('unprocessable', 'A selfie is required to check in', { reason: 'selfie_required' });
       const inserted = await one(q, `
@@ -256,7 +260,8 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       }
       // retention: old selfies are removed as part of normal use (no scheduler needed on the free plan)
       await q.query(`DELETE FROM attendance_selfies WHERE taken_at < $1::timestamptz - make_interval(days => $2)`, [clock(), cfg.selfie_retention_days]);
-      await audit(q, a.id, 'attendance.check_in', 'attendance', inserted.id, undefined, { at: now, geofence: g.status, selfie: !!selfie, offline });
+      await audit(q, a.id, 'attendance.check_in', 'attendance', inserted.id, undefined, { at: now, geofence: g.status, selfie: !!selfie, offline,
+        ...(g.officeIp ? { officeIp: g.officeIp } : {}) });
       return { ...inserted, _locationCheck: g.check };
     });
     const { _locationCheck, ...att } = row;
@@ -319,7 +324,7 @@ export const attendanceModule: Module = (r, { db, clock }) => {
       if (onBreak) throw conflict('End your break before checking out');
       if (now <= new Date(open.check_in_at)) throw conflict('Check-out must be after check-in');
       // check-out never depends on the office; under «enforce» it needs a valid, fresh GPS reading (attendance-location.ts)
-      const g = await geofence(q, b, { enforce: false, step: 'check_out', now, employeeId: a.id });
+      const g = await geofence(q, b, { enforce: false, step: 'check_out', now, employeeId: a.id, req });
       const updated = await one(q, `UPDATE attendance SET check_out_at = $2, original_check_out_at = $2,
           check_out_lat = $3, check_out_lng = $4, check_out_accuracy_m = $5, check_out_offline = $6 WHERE id = $1 RETURNING *`,
         [open.id, now, g.lat, g.lng, g.acc, offline]);
