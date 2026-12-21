@@ -301,6 +301,14 @@ class _CashOverviewState extends State<CashOverview> {
       if (full && av['afterTrust'] != null)
         _two(_piece('أمانات المشاريع', av['trust'], icon: Icons.real_estate_agent_rounded),
             _piece('المتاح بعد الأمانة', av['afterTrust'], icon: Icons.verified_rounded)),
+      // audit 2026-12-11 (F-03 / F-04): the sale clients' money, what the office owes, and what is left to distribute
+      if (full && av['distributable'] != null)
+        _two(_piece('أمانات عملاء البيع', av['clientFunds'], icon: Icons.handshake_rounded, sub: 'فلوس بيوع مشاريع التسويق'),
+            _piece('التزامات مستحقة', _m(av['obligations'])['total'], icon: Icons.pending_actions_rounded,
+                sub: 'عمولات وصرف منتظر وشركات تسويق')),
+      if (full && av['distributable'] != null)
+        _piece('المتاح للتوزيع على الملاك', av['distributable'], icon: Icons.savings_rounded, size: 22,
+            sub: 'بعد الأمانات والالتزامات والسحوبات المنتظرة'),
       if (full)
         _two(_piece('خزنة المكتب', office['cash'], icon: Icons.business_center_rounded),
             _piece('خزنة المحاسب', hr['cash'], icon: Icons.badge_rounded)),
