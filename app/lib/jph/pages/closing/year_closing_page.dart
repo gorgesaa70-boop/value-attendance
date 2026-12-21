@@ -16,6 +16,7 @@ import '../../widgets/jph_form_ui.dart';
 import '../../widgets/swipe_tabs.dart';
 import '../attendance/attendance_widgets.dart';
 import '../cash/cash_page.dart';
+import '../doc_templates/doc_print.dart';
 import '../leads/leads_extra.dart' show writeXlsx;
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
@@ -1338,7 +1339,7 @@ class _ReportTabState extends State<_ReportTab> {
     return ListView(padding: const EdgeInsets.fromLTRB(16, 6, 16, 100), children: [
       if (d['status'] != 'closed') _note(isDark, 'التقرير ده من الحركات الحالية (السنة لسه مش مقفولة). بعد التقفيل بيتعرض من اللقطة المحفوظة.'),
       Row(children: [
-        Expanded(child: _btn(isDark, 'PDF', Icons.picture_as_pdf_rounded, () => _ReportExport.pdf(d), color: Ar.red.shade400)),
+        Expanded(child: _btn(isDark, 'PDF', Icons.picture_as_pdf_rounded, () => _ReportExport.pdf(context, d), color: Ar.red.shade400)),
         const SizedBox(width: 8),
         Expanded(child: _btn(isDark, 'Excel', Icons.grid_on_rounded, () async {
           final saved = await _ReportExport.xlsx(d);
@@ -1675,7 +1676,15 @@ class _ReportExport {
     return saveXlsx('year-closing-${d['year']}', writeXlsx('التقرير السنوي', ['القسم', 'البند', 'القيمة (جنيه)'], rs));
   }
 
-  static Future<void> pdf(Map<String, dynamic> d) async {
+  static Future<void> pdf(BuildContext context, Map<String, dynamic> d) async {
+    // a published template (قوالب الاستمارات ← التقرير السنوي) → printed with it; otherwise the built-in PDF below
+    if (docTemplatesPrintHere) {
+      try {
+        final st0 = (_yearStatus['${d['status']}'] ?? ('${d['status']}', Ar.grey)).$1;
+        if (await printWithTemplate(context, 'year_closing_report', sourceKey: 'year_closing:${d['year']}:${d['status']}',
+            title: 'التقرير السنوي ${d['year']}', values: {'year': '${d['year']}', 'status': st0, 'rows': rows(d)})) return;
+      } catch (_) {}
+    }
     final regular = pw.Font.ttf(await rootBundle.load('assets/fonts/Cairo-Regular.ttf'));
     final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Cairo-Bold.ttf'));
     final rs = rows(d);

@@ -13,7 +13,9 @@
  * screens do; the commission figures are not offered at all.
  */
 
-export type FieldFormat = 'text' | 'money' | 'words' | 'date' | 'number' | 'percent' | 'phone' | 'image';
+/** 'table': rows of text (string[][]) written as a bordered table under the field's own column headings — a list whose
+ *  length varies (an installment schedule, a report's lines); application documents only (app-doc-types.ts). */
+export type FieldFormat = 'text' | 'money' | 'words' | 'date' | 'number' | 'percent' | 'phone' | 'image' | 'table';
 export interface FieldDef {
   key: string;
   group: string;
@@ -22,6 +24,8 @@ export interface FieldDef {
   /** where the value comes from (shown in the «إدراج حقل» menu) */
   source: string;
   restricted?: 'client';
+  /** a 'table' field: its column headings, in order */
+  columns?: string[];
 }
 
 export const FIELD_GROUPS: { key: string; nameAr: string }[] = [

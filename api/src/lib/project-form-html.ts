@@ -127,6 +127,17 @@ export function cleanPage(v: unknown, cat: FieldCatalog = PROJECT_CATALOG): Page
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const TD = 'border:0.6px solid #888;padding:5px 6px;text-align:center';
+/** a 'table' field's value (JSON string[][], app-doc-types.ts valuesOf) as a table: every cell escaped, never HTML */
+export function tableHtml(def: FieldDef, v: string | number | null): string {
+  let rows: unknown;
+  try { rows = JSON.parse(String(v ?? '[]')); } catch { rows = []; }
+  const list = Array.isArray(rows) ? rows.filter(Array.isArray) as unknown[][] : [];
+  const cols = def.columns ?? [];
+  const head = cols.length ? `<thead><tr>${cols.map((c) => `<th style="${TD};background-color:#f1f5f9;font-weight:bold">${esc(c)}</th>`).join('')}</tr></thead>` : '';
+  const body = list.map((r) => `<tr>${(cols.length ? cols.map((_, i) => r[i]) : r).map((c) => `<td style="${TD}">${esc(String(c ?? ''))}</td>`).join('')}</tr>`).join('');
+  return `<table class="va-table" style="width:100%;border-collapse:collapse;margin:6px 0">${head}<tbody>${body}</tbody></table>`;
+}
 const unesc = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 /**
@@ -166,6 +177,11 @@ export function resolveHtml(html: string, values: Record<string, string | number
         if (!k) return { tagName: tag, attribs };
         const blank = attribs['data-blank'] ? unesc(attribs['data-blank']) : undefined;
         const { 'data-blank': _b, ...rest } = attribs;
+        // a table field: a marker here, the table itself written in below (every cell escaped there)
+        if (FIELD_BY_KEY.get(k)?.format === 'table' && present(k)) {
+          written[k] = String(values[k]);
+          return { tagName: 'span', attribs: { class: 'va-table-at' }, text: `[[va-table:${k}]]` };
+        }
         return { tagName: 'span', attribs: { ...rest, class: 'va-field va-resolved' }, text: text(k, blank) };
       },
       img: (tag, attribs) => {
@@ -178,5 +194,9 @@ export function resolveHtml(html: string, values: Record<string, string | number
     // plain {{key}} typed as text (the editor's span is the usual way)
     textFilter: (t) => t.replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g, (_m, k: string) => (FIELD_BY_KEY.has(k) ? esc(text(k)) : _m)),
   }));
-  return { html: out, written };
+  const withTables = out.replace(/<span class="va-table-at">\[\[va-table:([a-z0-9_]+)\]\]<\/span>/g, (m, k: string) => {
+    const def = FIELD_BY_KEY.get(k);
+    return def?.format === 'table' && present(k) ? tableHtml(def, values[k]) : m;
+  });
+  return { html: withTables, written };
 }
