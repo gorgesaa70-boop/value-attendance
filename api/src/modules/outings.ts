@@ -9,6 +9,9 @@ import { available } from './presence.ts';
 import { escalateUnrouted } from './routing.ts';
 import { assertPunchClient, checkInAtReturn, geofence, trustedTime } from './attendance.ts';
 import { officeByWifi } from '../lib/office-wifi.ts';
+import { officeByIp } from '../lib/office-ip.ts';
+import { clientIp } from '../auth/ratelimit.ts';
+import { activeOffices } from './attendance-location.ts';
 import { withPunchEvidence } from './attendance-evidence.ts';
 
 const KIND_AR: Record<string, string> = { permission: 'إذن ساعات', visit: 'معاينة' };
@@ -247,19 +250,27 @@ export const outingsModule: Module = (r, { db, clock }) => {
     // via «wifi»: the app saw the phone join the office Wi-Fi during the permission / visit and returns by itself
     const viaWifi = body.via === 'wifi';
     if (viaWifi && !(await officeByWifi(db, body.wifiBssid))) throw new AppError('unprocessable', 'Not on the office Wi-Fi', { reason: 'not_office_wifi' });
+    // via «office_ip» (2026-12-19, 136): the app (the iPhone web app above all, which cannot read the Wi-Fi) is open on the
+    // office's own Internet line — its address is the one the office DDNS name points at — and returns by itself.
+    // Never from a queued request: trustedTime above refuses a return registered with no internet, so the address is now's.
+    const viaIp = body.via === 'office_ip';
+    if (viaIp && !(await officeByIp(await activeOffices(db), clientIp(req), clock().getTime()))) {
+      throw new AppError('unprocessable', 'Not on the office Internet line', { reason: 'not_office_ip' });
+    }
+    const how = viaWifi ? 'wifi' : viaIp ? 'office_ip' : 'button';
     const g = await db.tx(async (q) => {
       const x = await activeOuting(q, a.id, l.date, now);
       if (!x) throw new AppError('conflict', 'You are not out on a permission or visit');
       // "I'm back" counts only from inside the office (when the company uses GPS) — the same location policy as check-in
       const loc = await geofence(q, body, { step: 'return', now, employeeId: a.id, req });
-      await markReturned(q, x, now, a.id, viaWifi ? 'wifi' : 'button');
+      await markReturned(q, x, now, a.id, how);
       // not checked in yet today (a permission at the start of the day, a visit before coming in): the return is the
       // check-in, with the location just checked (2026-12-01)
-      const ci = await checkInAtReturn(q, a, l.date, now, loc, viaWifi ? 'outing_return_wifi' : 'outing_return');
+      const ci = await checkInAtReturn(q, a, l.date, now, loc, viaWifi ? 'outing_return_wifi' : viaIp ? 'outing_return_office_ip' : 'outing_return');
       return { loc, ci };
     });
     const checkedIn = 'attendance' in g.ci;
-    return { reply: ok({ ok: true, returnedAt: now, via: viaWifi ? 'wifi' : 'button',
+    return { reply: ok({ ok: true, returnedAt: now, via: how,
       checkedIn, ...(checkedIn ? { attendance: (g.ci as { attendance: any }).attendance } : { checkIn: (g.ci as { skipped: string }).skipped }) }),
       usedTime: now, overridden, locationCheck: g.loc.check };
     });
