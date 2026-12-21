@@ -6,7 +6,7 @@ import { isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { createHash } from 'node:crypto';
 import { audit, authenticate, can, has, teamMemberIds, type Actor } from '../auth/context.ts';
 import { canHrOperate, canOffice, parseReceipt, priorByClientRef, sameAmount, recordReceipt, RECEIPT_SELECT, receiptListSelect, shapeReceipt } from './cash.ts';
-import { createCommissionRequest, parseCommissionRequest } from './commissions.ts';
+import { createCommissionRequest, parseCommissionRequest, payrollCoverage } from './commissions.ts';
 import { holdersOf, notify } from './notify.ts';
 import { leadForReservation } from './leads.ts';
 import { pinTo } from '../split/outbox.ts';
@@ -632,18 +632,48 @@ export const salesModule: Module = (r, { db, clock }) => {
   });
 
   /** Cancel a sale (approved policy: full refund). Collections stay recorded; the remaining lines stop. */
+  /**
+   * F-05 (audit 2026-12-11): a cancelled sale's commission stops with it. A request still waiting → rejected; an
+   * approved one not paid yet (no payout, not settled in a payroll sheet) → voided and its entitlements cancelled,
+   * exactly as «إلغاء عمولة معتمدة» does. One already paid stays as it is (the money is out — its recovery is a
+   * decision of the management), and the cancellation says so ('paid') in its audit and its answer.
+   */
+  async function stopSaleCommission(q: Q, a: { id: string }, s: any, reason: string): Promise<string | null> {
+    if (!s.commission_request_id) return null;
+    const x = await one(q, `SELECT * FROM commission_requests WHERE id = $1 FOR UPDATE`, [s.commission_request_id]);
+    if (!x) return null;
+    if (x.status === 'pending') {
+      await q.query(`UPDATE commission_requests SET status = 'rejected', decided_by = $2, decided_at = now(), reject_reason = $3 WHERE id = $1`,
+        [x.id, a.id, `البيعة اتلغت: ${reason}`]);
+      await audit(q, a.id, 'commission.request.reject', 'commission_request', x.id, { status: 'pending' }, { status: 'rejected', reason: 'sale cancelled' });
+      return 'rejected';
+    }
+    if (x.status !== 'approved') return x.status;
+    const paid = await one(q, `SELECT 1 FROM commission_entitlements ce JOIN payouts po ON po.commission_entitlement_id = ce.id
+                                WHERE ce.request_id = $1 AND po.status <> 'cancelled'`, [x.id]);
+    const ents = (await q.query(`SELECT id, employee_id, period, status, included_at FROM commission_entitlements WHERE request_id = $1`, [x.id])).rows;
+    if (paid || (await payrollCoverage(q, ents)).size) return 'paid';
+    await q.query(`UPDATE commission_requests SET status = 'voided', voided_by = $2, voided_at = now(), void_reason = $3 WHERE id = $1`,
+      [x.id, a.id, `البيعة اتلغت: ${reason}`]);
+    await q.query(`UPDATE commission_entitlements SET status = 'cancelled', cancelled_at = now() WHERE request_id = $1 AND status = 'active'`, [x.id]);
+    await audit(q, a.id, 'commission.request.void', 'commission_request', x.id, { status: 'approved' }, { status: 'voided', reason: 'sale cancelled' });
+    return 'voided';
+  }
+
   r.post('/sales/:id/cancel', async (req) => {
     const a = await authenticate(db, req);
     if (!has(a, 'sales.cancel')) throw forbidden();
     const reason = str(obj(req.body), 'reason', { min: 3, max: 500 })!;
+    let commission: string | null = null;
     await db.tx(async (q) => {
       const s = await loadSale(q, req.params.id, true);
       if (s.status !== 'active') throw conflict('Already cancelled');
       await q.query(`UPDATE unit_sales SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3 WHERE id = $1`, [s.id, a.id, reason]);
       const c = await one(q, `SELECT COALESCE(sum(amount_egp),0) AS s FROM cash_receipts WHERE sale_id = $1 AND status = 'posted'`, [s.id]);
-      await audit(q, a.id, 'sales.cancel', 'unit_sale', s.id, { status: 'active' }, { status: 'cancelled', reason, refundDue: Number(c.s) });
+      commission = await stopSaleCommission(q, a, s, reason);
+      await audit(q, a.id, 'sales.cancel', 'unit_sale', s.id, { status: 'active' }, { status: 'cancelled', reason, refundDue: Number(c.s), commission });
     });
-    return ok(await saleDetails(db, req.params.id, a));
+    return ok({ ...(await saleDetails(db, req.params.id, a)), commissionOnCancel: commission });
   });
 
   /** Pay back (part of) what was collected on a cancelled sale — a posted expense linked to the sale. */
