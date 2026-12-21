@@ -334,8 +334,13 @@ describe('085: payout finality and ownership-share history', () => {
     await h.db.tx(async (q) => { await q.query(file('085_financial_integrity.sql')); });
   });
   after(async () => { await h.close(); });
-  const pay = async (status = 'pending') => (await h.db.query(`INSERT INTO payouts (employee_id, kind, amount_egp, period, note, created_by, status, received_at)
-    VALUES ($1,'advance',500,'2026-01-01','سلفة',$2,$3,$4) RETURNING id`, [c.ids.e1, c.ids.hr, status, status === 'received' ? '2026-01-05T10:00:00Z' : null])).rows[0].id as string;
+  // each payment rides on its own approved request (093: an advance is paid only against one)
+  const pay = async (status = 'pending') => {
+    const adv = (await h.db.query(`INSERT INTO advance_requests (employee_id, kind, period, amount_egp, status, created_by, decided_by, decided_at)
+      VALUES ($1,'advance','2026-01-01',500,'confirmed',$1,$2,now()) RETURNING id`, [c.ids.e1, c.ids.owner])).rows[0].id;
+    return (await h.db.query(`INSERT INTO payouts (employee_id, kind, amount_egp, period, note, created_by, status, received_at, advance_id)
+      VALUES ($1,'advance',500,'2026-01-01','سلفة',$2,$3,$4,$5) RETURNING id`, [c.ids.e1, c.ids.hr, status, status === 'received' ? '2026-01-05T10:00:00Z' : null, adv])).rows[0].id as string;
+  };
   const upd = (id: string, set: string, vals: unknown[] = []) => h.db.query(`UPDATE payouts SET ${set} WHERE id = $1`, [id, ...vals]);
 
   test('F9: a received payout — amount, recipient, source, note, received time and status are all fixed; it is never deleted', async () => {
