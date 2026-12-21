@@ -10,7 +10,7 @@ import { unseal } from '../lib/secretbox.ts';
 import { graph } from './meta_sync.ts';
 import { isClosed } from './kpi-periods.ts';
 import { Budget, eachWithin, passComplete, SCHEDULED_BUDGET_MS } from '../lib/meta-sync-limits.ts';
-import { grantedScopes, insightsGranted, isPermissionError, isRateLimited, safeMetaError } from '../lib/meta-oauth.ts';
+import { grantedScopes, insightsGranted, isPermissionError, isRateLimited, isUnreadableObject, safeMetaError } from '../lib/meta-oauth.ts';
 import { costPer, dayComplete, insightsPath, readInsightsPage, sumOrNull, type InsightDay } from '../lib/meta-insights.ts';
 
 /**
@@ -69,6 +69,7 @@ export async function syncInsights(db: Db, now: Date, opts: { deadlineMs?: numbe
   const since = through ? addDays(through, -REREAD_DAYS) : addDays(until, -(FIRST_DAYS - 1));
   let complete = true; let stored = 0; let kept = 0; let rateLimited = false;
   const errors: string[] = [];
+  const unreadable: string[] = [];
   for (const id of ids) {
     if (!budget.left()) { complete = false; break; }
     try {
@@ -85,6 +86,10 @@ export async function syncInsights(db: Db, now: Date, opts: { deadlineMs?: numbe
         next = pg.after ? `${insightsPath(id, since, until)}&after=${encodeURIComponent(pg.after)}` : null;
       }
     } catch (e) {
+      // 2026-12-21: a campaign whose Meta ID does not exist or is not visible to this connection (typed wrong, another
+      // ad account) is a setting a person fixes — skipped and named, never a failure of the other campaigns' pass.
+      // ponytail: once corrected, that campaign is read from the checkpoint − 3 days, not from its start.
+      if (isUnreadableObject(e)) { unreadable.push(id); continue; }
       complete = false;
       if (isPermissionError(e)) {
         // ads_read revoked (or never effective for this ad account): Insights is off until a reconnection grants it again
@@ -98,8 +103,14 @@ export async function syncInsights(db: Db, now: Date, opts: { deadlineMs?: numbe
   }
   complete = passComplete(complete, budget);
   if (complete) await db.query(`UPDATE integrations SET insights_synced_through = $1 WHERE source = 'meta'`, [until]);
+  const skipped: string[] = [];
+  for (const id of unreadable) {
+    const names = (await db.query(`SELECT name FROM lead_campaigns WHERE active AND $1 = ANY(meta_campaign_ids) ORDER BY name`, [id])).rows.map((x) => x.name);
+    skipped.push(`Insights ${id} (${names.join('، ')}): Meta has no campaign with this ID that this connection can read — correct the Meta campaign ID of that campaign`);
+  }
+  if (skipped.length && !errors.length) await db.query(`UPDATE integrations SET last_error = $1 WHERE source = 'meta'`, [skipped[0].slice(0, 300)]).catch(() => undefined);
   if (errors.length) await db.query(`UPDATE integrations SET last_error = $1 WHERE source = 'meta'`, [`Insights: ${errors.at(-1)}`]).catch(() => undefined);
-  return { ran: true as const, complete, stored, kept, rateLimited, since, until, errors: [...new Set(errors)].slice(0, 5) };
+  return { ran: true as const, complete, stored, kept, rateLimited, since, until, errors: [...new Set(errors)].slice(0, 5), skipped };
 }
 
 /**
