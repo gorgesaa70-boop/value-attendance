@@ -62,13 +62,16 @@ jobs:
             if ! jq -e 'type == "object" and (.ran | type == "boolean") and ((.errors // []) | type == "array")' out.json >/dev/null; then
               echo "::error title=Unexpected answer::$path did not answer with its result"; head -c 500 out.json || true; return 1
             fi
-            jq -c '{ran, reason, added, stored, complete, errors, rejected, runs}' out.json
+            jq -c '{ran, reason, added, stored, complete, errors, rejected, skipped, runs}' out.json
             if [ "$(jq -r '.ran' out.json)" = "true" ]; then
               n=$(jq '(.errors // []) | length' out.json)
               if [ "$n" -gt 0 ]; then echo "::error title=$path ran with errors::$(jq -r '(.errors // []) | join(" | ")' out.json | head -c 600)"; return 1; fi
               # leads Meta sent that can never be taken (no phone number): reported, not a failure of the run
               r=$(jq '(.rejected // []) | length' out.json)
               if [ "$r" -gt 0 ]; then echo "::warning title=$path rejected leads::$(jq -r '(.rejected // []) | join(" | ")' out.json | head -c 600)"; fi
+              # a campaign whose Meta ID this connection cannot read: a setting to correct, not a failure of the run
+              k=$(jq '(.skipped // []) | length' out.json)
+              if [ "$k" -gt 0 ]; then echo "::warning title=$path campaign ID to correct::$(jq -r '(.skipped // []) | join(" | ")' out.json | head -c 600)"; fi
               if [ "$(jq -r '.complete == false' out.json)" = "true" ]; then echo "::notice::$path incomplete (time budget): the next run continues from the same checkpoint"; else echo "::notice::$path done"; fi
             elif [ "$(jq -r '.reason' out.json)" = "insights_permission_missing" ]; then
               echo "::warning title=Ads Insights unavailable::the Meta token has no ads_read permission — spend / cost figures are not updated (leads are not affected). Reconnect Meta and grant ads_read."

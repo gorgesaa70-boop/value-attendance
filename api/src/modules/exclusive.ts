@@ -360,16 +360,18 @@ function shapeProject(p: any, stats?: any, a?: Actor) {
 }
 
 /** Installments: (price − down payment) split evenly; the last one takes the rounding. */
-function schedule(price: number, down: number, count: number, every: number, first: string) {
-  const rest = r2(price - down);
-  const each = Math.floor((rest / count) * 100) / 100;
+export function schedule(price: number, down: number, count: number, every: number, first: string) {
+  // F-11 (audit 2026-12-11): in whole piasters (as sales.ts buildSchedule) — 4.60 / 2 is 2.30 + 2.30, not 2.29 + 2.31
+  const restC = Math.round((price - down) * 100);
+  const eachC = Math.floor(restC / count);
+  const each = eachC / 100;
   const out: { seq: number; due: string; amount: number }[] = [];
   const [y, m, d] = first.split('-').map(Number);
   for (let i = 0; i < count; i++) {
     const dt = new Date(Date.UTC(y, m - 1 + i * every, 1));
     const last = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate();
     dt.setUTCDate(Math.min(d, last));
-    out.push({ seq: i + 1, due: dt.toISOString().slice(0, 10), amount: i === count - 1 ? r2(rest - each * (count - 1)) : each });
+    out.push({ seq: i + 1, due: dt.toISOString().slice(0, 10), amount: i === count - 1 ? (restC - eachC * (count - 1)) / 100 : each });
   }
   return out;
 }

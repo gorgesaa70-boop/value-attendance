@@ -380,6 +380,12 @@ class JphRouter {
         case 'kpi_period_reopen':
           await _api.post('/kpi/periods/${p['month']}/reopen', {'reason': p['reason']});
           return _ok({'message': 'تم فتح الشهر'});
+        // ---- KPI templates by position (proposed 100): the person gives every weight and target; the server checks the set
+        case 'kpi_templates':
+          return _ok((await _api.get('/kpi/templates')).cast<String, dynamic>());
+        case 'kpi_template_apply':
+          final set = await _api.post('/kpi/templates/${p['id']}/apply', {'items': p['items']});
+          return _ok({...set, 'message': 'تم تطبيق القالب على الوظيفة'});
 
         // ---- position-based KPIs + evaluations (Phase 4)
         case 'kpi_setup':
