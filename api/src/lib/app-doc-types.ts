@@ -35,13 +35,16 @@ export interface AppDocType {
   fields: (FieldDef & { description: string })[];
   /** fields computed on the server from another field (the words of an amount) */
   derived: Record<string, { from: string; how: 'words' }>;
-  sample: Record<string, string | number>;
+  sample: Record<string, string | number | string[][]>;
   html: string;
   page: PageSettings;
 }
 
 const D = (group: string, key: string, labelAr: string, format: FieldFormat, source: string, description: string) =>
   ({ key, group, labelAr, format, source, description });
+/** a 'table' field: rows of text under [columns] (a list whose length varies) */
+const T = (group: string, key: string, labelAr: string, columns: string[], source: string, description: string) =>
+  ({ key, group, labelAr, format: 'table' as FieldFormat, source, description, columns });
 // a merge-field image's placeholder src (html-images.ts FIELD_SRC): filled when printed; no image is ever embedded
 const PH = 'va-field:image';
 const f = (key: string, label: string) => `<span class="va-field" data-field="${key}" contenteditable="false">${label}</span>`;
@@ -378,6 +381,49 @@ const CONFIDENTIALITY_HTML =
   `<p class="va-signature" style="margin:2px 0">ختم الشركة الرسمي: [                         ]</p>`;
 
 
+// ------------------------------------------------------------------ the lead's price quote (app/lib/jph/pages/leads/quote_pdf.dart)
+// «عرض سعر» in orange with the day, the logo, an orange rule, «label | value» rows, the installment schedule (المقدم عند
+// الحجز, then every installment), the salesperson, and the footer. Every figure is computed on the phone (Quote) from
+// what was typed in the quote dialog and handed over written — the template places them.
+const LQ_ORANGE = '#F26A1B';
+const lqRow = (k: string, v: string, cond?: string) =>
+  `<tr${cond ? ` class="va-if" data-if="${cond}"` : ''}><td style="width:150px;padding:6px 8px;border-bottom:0.5px solid #bbb;font-weight:bold">${k}</td>` +
+  `<td style="padding:6px 8px;border-bottom:0.5px solid #bbb">${v}</td></tr>`;
+const LEAD_QUOTE_HTML =
+  `<table style="width:100%;border-collapse:collapse"><tbody><tr>` +
+  `<td style="vertical-align:top"><span style="font-size:20px;font-weight:bold;color:${LQ_ORANGE}">عرض سعر</span><br>${f('date', 'التاريخ')}</td>` +
+  `<td style="text-align:left;vertical-align:top"><img class="va-field-img" data-field="company_logo" alt="لوجو الشركة" style="width:110px;height:52px;object-fit:contain" src="${PH}"></td>` +
+  `</tr></tbody></table><hr style="border:0;border-top:1.2px solid ${LQ_ORANGE}">` +
+  `<table style="width:100%;border-collapse:collapse"><tbody>` +
+  lqRow('السيد / ة', f('client_name', 'اسم العميل')) + lqRow('المشروع', f('project_name', 'المشروع')) + lqRow('الوحدة', f('unit_desc', 'الوحدة')) +
+  lqRow('سعر الوحدة', `${f('price', 'سعر الوحدة')} جنيه`) + lqRow('الخصم', f('discount_line', 'الخصم'), 'discount_line') +
+  lqRow('المقدم', f('down_line', 'المقدم')) + lqRow('الأقساط', f('installments_line', 'الأقساط'), 'installments_line') +
+  `</tbody></table><div class="va-if" data-if="schedule" style="margin-top:14px">${f('schedule', 'جدول الأقساط')}</div>` +
+  `<p style="margin-top:16px;font-weight:bold">السيلز: ${f('sales_name', 'السيلز')}</p>` +
+  `<p style="font-size:8.5px;color:#757575;margin-top:18px">${f('company_name', 'اسم الشركة')} — العرض ده استرشادي وبيتأكد عند الحجز</p>`;
+
+// ------------------------------------------------------------------ the year's report (year_closing_page.dart → pdf)
+const YEAR_REPORT_HTML =
+  `<p style="font-size:15px;font-weight:bold;margin:0 0 8px 0">التقرير السنوي — السنة المالية ${f('year', 'السنة')} (${f('status', 'حالة السنة')})</p>` +
+  f('rows', 'بنود التقرير');
+
+// ------------------------------------------------------------------ an employee's monthly report (reports_page.dart printEmployeeReport)
+const mrSection = (title: string, key: string) =>
+  `<div class="va-if" data-if="${key}"><p style="margin:12px 0 4px 0;font-size:13px;font-weight:bold;color:#4F46E5">${title}</p>${f(key, title)}</div>`;
+const MONTHLY_REPORT_HTML =
+  `<p style="font-size:11px;color:#64748B;margin:0">${f('app_name', 'اسم التطبيق')}</p>` +
+  `<p style="font-size:20px;font-weight:bold;margin:0">التقرير الشهري — ${f('employee_name', 'اسم الموظف')}</p>` +
+  `<p style="margin:0">${f('month', 'الشهر')}<span class="va-if" data-if="incomplete_note"> — ${f('incomplete_note', 'الفترة لسه ما خلصتش')}</span></p>` +
+  `<hr style="border:0;border-top:1px solid #4F46E5">` +
+  `<table style="width:100%;border-collapse:collapse"><tbody>` +
+  `<tr><td style="width:150px;padding:4px 6px;font-weight:bold">كود الموظف</td><td style="padding:4px 6px">${f('employee_code', 'كود الموظف')}</td></tr>` +
+  `<tr><td style="padding:4px 6px;font-weight:bold">الوظيفة</td><td style="padding:4px 6px">${f('job_title', 'الوظيفة')}</td></tr>` +
+  `<tr><td style="padding:4px 6px;font-weight:bold">الفريق</td><td style="padding:4px 6px">${f('team', 'الفريق')}</td></tr>` +
+  `</tbody></table>` +
+  mrSection('الحضور', 'attendance') + mrSection('الطلبات', 'requests') + mrSection('مؤشرات الأداء', 'kpi') +
+  mrSection('التقييم', 'evaluation') + mrSection('الملخص', 'summary');
+const KV = ['البند', 'القيمة'];
+
 export const APP_DOC_TYPES: AppDocType[] = [
   {
     key: 'voucher_expense', nameAr: 'إيصال صرف نقدية (مصروف)', nameEn: 'Cash payment voucher (expense)',
@@ -573,6 +619,66 @@ export const APP_DOC_TYPES: AppDocType[] = [
       official_name: 'هبة محمود', official_title: 'مدير الموارد البشرية' },
     html: CONFIDENTIALITY_HTML, page: { ...PAGE(14, 16), fontSize: 10.5, lineHeight: 1.45 },
   },
+  {
+    key: 'lead_quote', nameAr: 'عرض سعر لعميل (جدول الأقساط)', nameEn: 'Lead price quote',
+    categoryAr: 'المبيعات', categoryEn: 'Sales',
+    printedFrom: 'العميل المحتمل ← عرض سعر', printPerm: null,
+    groups: [{ key: 'company', nameAr: 'الشركة' }, { key: 'quote', nameAr: 'العرض' }, { key: 'plan', nameAr: 'الدفع والأقساط' }],
+    fields: [...COMPANY,
+      D('quote', 'date', 'التاريخ', 'text', 'يوم عمل العرض', 'اليوم اللي اتعمل فيه العرض'),
+      D('quote', 'client_name', 'اسم العميل', 'text', 'العميل المحتمل', 'اسم العميل المحتمل'),
+      D('quote', 'project_name', 'المشروع', 'text', 'الوحدة ← المشروع', 'مشروع الوحدة'),
+      D('quote', 'unit_desc', 'الوحدة', 'text', 'الوحدة', 'رقم الوحدة — النوع — الدور — المساحة'),
+      D('quote', 'sales_name', 'السيلز', 'text', 'العميل المحتمل ← المسؤول', 'السيلز المسؤول عن العميل'),
+      D('plan', 'price', 'سعر الوحدة', 'text', 'الوحدة ← السعر', 'سعر الوحدة مكتوب بالأرقام'),
+      D('plan', 'discount_line', 'الخصم', 'text', 'نافذة عرض السعر', 'نسبة الخصم والسعر بعده (بيختفي لو مفيش خصم)'),
+      D('plan', 'down_line', 'المقدم', 'text', 'نافذة عرض السعر', 'نسبة المقدم = المبلغ'),
+      D('plan', 'installments_line', 'الأقساط', 'text', 'نافذة عرض السعر', 'عدد الأقساط وكل قد إيه وقيمة القسط (بيختفي لو كاش)'),
+      T('plan', 'schedule', 'جدول الأقساط', ['القسط', 'التاريخ', 'المبلغ'], 'بيتحسب في نافذة عرض السعر', 'المقدم عند الحجز وبعده كل قسط بتاريخه ومبلغه')],
+    derived: {},
+    sample: { company_name: 'فاليو جروب للتطوير العقاري', date: '1/12/2026', client_name: 'خالد إبراهيم', project_name: 'مشروع النخيل',
+      unit_desc: 'A12 — شقة — دور 3 — 120 م²', sales_name: 'محمود السيد', price: '5,400,000', discount_line: '5% — السعر بعد الخصم 5,130,000 جنيه',
+      down_line: '10% = 513,000 جنيه', installments_line: '4 قسط كل 3 شهور — القسط 1,154,250 جنيه على 1 سنين',
+      schedule: [['المقدم', 'عند الحجز', '513,000'], ['1', '3/2027', '1,154,250'], ['2', '6/2027', '1,154,250'], ['3', '9/2027', '1,154,250'], ['4', '12/2027', '1,154,250']] },
+    html: LEAD_QUOTE_HTML, page: PAGE(10, 11),
+  },
+  {
+    key: 'year_closing_report', nameAr: 'التقرير السنوي (تقفيل السنة)', nameEn: 'Year closing report',
+    categoryAr: 'الحسابات', categoryEn: 'Accounts',
+    printedFrom: 'الحسابات ← تقفيل السنة ← PDF', printPerm: null,
+    groups: [{ key: 'year', nameAr: 'السنة المالية' }, { key: 'report', nameAr: 'التقرير' }],
+    fields: [
+      D('year', 'year', 'السنة', 'text', 'تقفيل السنة', 'السنة المالية'),
+      D('year', 'status', 'حالة السنة', 'text', 'تقفيل السنة', 'مفتوحة / بتتقفل / مقفولة …'),
+      T('report', 'rows', 'بنود التقرير', ['القسم', 'البند', 'القيمة (جنيه)'], 'تقفيل السنة', 'كل بنود التقرير: الإيرادات والمصروفات والأرصدة والمشاكل والتسويات …')],
+    derived: {},
+    sample: { year: '2026', status: 'مقفولة', rows: [['الإيرادات', 'عمولات', '1250000'], ['المصروفات', 'إيجار', '240000'], ['الأرصدة المرحّلة', 'الخزنة الرئيسية', '85000']] },
+    html: YEAR_REPORT_HTML, page: PAGE(10, 11),
+  },
+  {
+    key: 'employee_monthly_report', nameAr: 'تقرير الموظف الشهري', nameEn: 'Employee monthly report',
+    categoryAr: 'الموارد البشرية والرواتب', categoryEn: 'HR & payroll',
+    printedFrom: 'التقارير ← تقرير موظف ← طباعة', printPerm: null,
+    groups: [{ key: 'employee', nameAr: 'الموظف والشهر' }, { key: 'report', nameAr: 'أقسام التقرير' }],
+    fields: [
+      D('employee', 'app_name', 'اسم التطبيق', 'text', 'التطبيق', 'اسم التطبيق فوق التقرير'),
+      D('employee', 'employee_name', 'اسم الموظف', 'text', 'التقرير ← الموظف', 'الموظف'),
+      D('employee', 'month', 'الشهر', 'text', 'التقرير ← الشهر', 'الشهر والسنة'),
+      D('employee', 'incomplete_note', 'الفترة لسه ما خلصتش', 'text', 'التقرير', 'بيظهر لو الشهر لسه ما خلصش'),
+      D('employee', 'employee_code', 'كود الموظف', 'text', 'التقرير ← الموظف', 'كود الموظف'),
+      D('employee', 'job_title', 'الوظيفة', 'text', 'التقرير ← الموظف', 'المسمى الوظيفي'),
+      D('employee', 'team', 'الفريق', 'text', 'التقرير ← الموظف', 'الفريق'),
+      T('report', 'attendance', 'الحضور', KV, 'التقرير ← الحضور', 'أيام العمل والحضور والغياب والتأخير والساعات'),
+      T('report', 'requests', 'الطلبات', KV, 'التقرير ← الطلبات', 'الطلبات المقبولة والمرفوضة والمعلقة'),
+      T('report', 'kpi', 'مؤشرات الأداء', KV, 'التقرير ← مؤشرات الأداء', 'الهدف والمحقق والنسبة وكل مؤشر'),
+      T('report', 'evaluation', 'التقييم', KV, 'التقرير ← التقييم', 'تقييم المدير والموارد البشرية والملاحظات'),
+      T('report', 'summary', 'الملخص', KV, 'التقرير ← الملخص', 'الأداء العام وحالة كل قسم')],
+    derived: {},
+    sample: { app_name: 'VALUNIVO', employee_name: 'أحمد عبد الله', month: 'نوفمبر 2026', employee_code: '1024', job_title: 'مستشار عقاري', team: 'المبيعات',
+      attendance: [['أيام العمل', '24'], ['أيام الحضور', '23'], ['التأخير', '2']], requests: [['الإجمالي', '3'], ['مقبول', '2']],
+      kpi: [['الإنجاز', '87%']], evaluation: [['تقييم المدير', '90%']], summary: [['الأداء العام', '88%']] },
+    html: MONTHLY_REPORT_HTML, page: PAGE(10, 11),
+  },
 ];
 
 export const APP_DOC_BY_KEY = new Map(APP_DOC_TYPES.map((t) => [t.key, t]));
@@ -580,16 +686,10 @@ export const APP_DOC_BY_KEY = new Map(APP_DOC_TYPES.map((t) => [t.key, t]));
 /**
  * Documents the app prints that are NOT in the library yet, and why (shown in the library, so nothing is hidden).
  */
-export const NOT_IN_LIBRARY: { nameAr: string; nameEn: string; categoryAr: string; printedFrom: string; reasonAr: string }[] = [
+export const NOT_IN_LIBRARY: { nameAr: string; nameEn: string; categoryAr: string; printedFrom: string; reasonAr: string; open?: string }[] = [
   { nameAr: 'استمارة حجز / استمارة تعاقد', nameEn: 'Booking / contract form', categoryAr: 'المشاريع', printedFrom: 'الوحدات الحصرية',
-    reasonAr: 'لها قوالب لكل مشروع في «استمارات مشاريع» (والطباعة القديمة للحجز باقية زي ما هي).' },
-  { nameAr: 'عرض سعر لعميل', nameEn: 'Lead price quote', categoryAr: 'المبيعات', printedFrom: 'العميل المحتمل ← عرض سعر',
-    reasonAr: 'جدول أقساط بيتحسب على الموبايل — لسه ماتحولش لحقول.' },
-  { nameAr: 'التقرير السنوي (تقفيل السنة)', nameEn: 'Year closing report', categoryAr: 'الحسابات', printedFrom: 'الحسابات ← تقفيل السنة',
-    reasonAr: 'تقرير جداول بيانات متغيرة الطول، مش مستند بقالب ثابت.' },
-  { nameAr: 'تقرير الموظف الشهري', nameEn: 'Employee monthly report', categoryAr: 'الموارد البشرية', printedFrom: 'التقارير',
-    reasonAr: 'تقرير جداول بيانات متغيرة الطول، مش مستند بقالب ثابت.' },
-];
+    reasonAr: 'قوالبها لكل مشروع في «استمارات مشاريع» — اضغط عشان تعدّلها هناك.', open: 'project_forms' },
+]
 
 // ------------------------------------------------------------------ writing the values
 const group = (n: number) => {
@@ -612,6 +712,7 @@ export function formatAppValue(def: FieldDef, v: string | number | null): string
     case 'money': return Number.isFinite(n) ? group(n) : String(v);
     case 'words': return Number.isFinite(n) ? arabicWords(n) : String(v);
     case 'date': return slashDay(String(v));
+    case 'table': { try { const r = JSON.parse(String(v)); return Array.isArray(r) ? `${r.length} صف` : BLANK; } catch { return BLANK; } }
     case 'number': case 'percent': return Number.isFinite(n) ? plainNum(n) : String(v);
     default: return String(v);
   }
@@ -622,12 +723,21 @@ export function catalogOf(t: AppDocType): FieldCatalog {
 }
 
 /** the values for a document: only the type's fields; the derived ones computed here (never taken from the client) */
+/** a table's rows as sent (string[][]) → JSON, at most 500 rows of [cols] cells of 300 characters; no row → null */
+function tableValue(v: unknown, cols: number): string | null {
+  if (!Array.isArray(v)) return null;
+  const rows = v.filter(Array.isArray).slice(0, 500)
+    .map((r) => Array.from({ length: cols || (r as unknown[]).length }, (_, i) => String((r as unknown[])[i] ?? '').slice(0, 300)));
+  return rows.length ? JSON.stringify(rows) : null;
+}
+
 export function valuesOf(t: AppDocType, raw: Record<string, unknown>): Record<string, string | number | null> {
   const out: Record<string, string | number | null> = {};
   for (const fd of t.fields) {
     if (t.derived[fd.key]) continue;
     const v = raw[fd.key];
     if (v === undefined || v === null || v === '') { out[fd.key] = null; continue; }
+    if (fd.format === 'table') { out[fd.key] = tableValue(v, fd.columns?.length ?? 0); continue; }
     if (fd.format === 'image') { out[fd.key] = typeof v === 'string' && /^data:image\/(png|jpeg|gif|webp);base64,/.test(v) && v.length < 2_000_000 ? v : null; continue; }
     if (fd.format === 'money' || fd.format === 'number' || fd.format === 'percent') {
       const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''));

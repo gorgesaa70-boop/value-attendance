@@ -12,6 +12,7 @@ import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../project_forms/pf_editor_page.dart';
 import '../project_forms/pf_preview.dart';
+import '../project_forms/project_forms_page.dart';
 import 'doc_templates_api.dart';
 
 /// «قوالب الاستمارات ← استمارات ومستندات التطبيق» (قوالب مستندات التطبيق): the documents the app prints (إيصالات الصرف / التحويل، بيان الراتب …) by category, each
@@ -235,8 +236,13 @@ class _DocTemplatesPageState extends State<DocTemplatesPage> {
                       if (notIn.isNotEmpty) ...[
                         formsSection(isDark, 'مستندات تانية في التطبيق (مش في المكتبة)'),
                         for (final n in notIn)
-                          FormsCard(isDark: isDark, icon: Icons.info_outline_rounded, color: Colors.grey, title: '${n['nameAr']}',
-                              subtitle: '${n['printedFrom']} — ${n['reasonAr']}'),
+                          FormsCard(isDark: isDark, icon: n['open'] == 'project_forms' ? Icons.apartment_rounded : Icons.info_outline_rounded,
+                              color: n['open'] == 'project_forms' ? JphUi.primary(isDark) : Colors.grey, title: '${n['nameAr']}',
+                              subtitle: '${n['printedFrom']} — ${n['reasonAr']}',
+                              trailing: n['open'] == 'project_forms' && ProjectFormsPage.canOpen ? Icon(Icons.chevron_left_rounded, color: JphUi.sub(isDark)) : null,
+                              onTap: n['open'] == 'project_forms' && ProjectFormsPage.canOpen
+                                  ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ProjectFormsPage()))
+                                  : null),
                       ],
                     ],
                   ]),
