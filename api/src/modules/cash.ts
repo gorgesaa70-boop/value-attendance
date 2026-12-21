@@ -3,13 +3,14 @@ import { ok, type Module } from '../ctx.ts';
 import { local } from '../lib/time.ts';
 import { one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
-import { imageAttachment, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
+import { imageAttachment, isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, has, type Actor, can, notSettled } from '../auth/context.ts';
 import { notify } from './notify.ts';
-import { signedReceipt, tellCompanyPaid } from './company-payouts.ts';
+import { commissionOf, companyOtpInstalled, feeOf, signedReceipt, tellCompanyPaid } from './company-payouts.ts';
 import { checkClassification, classificationInstalled } from './expense-classes.ts';
 import { onBrokerageReceiptReversed } from './brokerage.ts';
 import { computePayrollMany, loadRules } from './payroll-calc.ts';
+import { payrollCoverage } from './commissions.ts';
 import { readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
 import { pinTo } from '../split/outbox.ts';
 
@@ -202,15 +203,27 @@ export async function profitParts(q: Q, from: string | null, to: string | null, 
     return c.length ? ' AND ' + c.join(' AND ') : '';
   };
   const M = (col: string) => `date_trunc('month', ${col} AT TIME ZONE 'Africa/Cairo')::date`;
+  // F-01 (audit 2026-12-11): a reversal is its own movement ON THE REVERSAL DATE — the original stays in its month (the
+  // way cash_ledger and the year closing's treasury already read it). Dropping a reversed document from its own month
+  // rewrote the result of a closed year after the closing.
+  // F-07: a cash-count difference (cash_adjustments kind 'adjustment', not the opening balance) is a gain / loss of its month.
   const sql = `
     WITH parts AS (
       SELECT ${M('occurred_at')} AS m, amount_egp AS commissions, 0::numeric AS costs, 0::numeric AS adv_paid, 0::numeric AS adv_rec
-        FROM cash_receipts WHERE status = 'posted' AND kind = 'commission' ${range('occurred_at')}
+        FROM cash_receipts WHERE status IN ('posted', 'reversed') AND kind = 'commission' ${range('occurred_at')}
+      UNION ALL
+      SELECT ${M('reversed_at')}, -amount_egp, 0, 0, 0
+        FROM cash_receipts WHERE status = 'reversed' AND kind = 'commission' ${range('reversed_at')}
       UNION ALL
       SELECT ${M('created_at')}, amount_egp, 0, 0, 0 FROM ex_commission_transfers WHERE true ${range('created_at')}
       UNION ALL
       SELECT ${M('COALESCE(approved_at, occurred_at)')}, 0, amount_egp, 0, 0 FROM cash_expenses
-       WHERE status = 'posted' AND ex_kind IS NULL AND sale_id IS NULL AND owner_draw_id IS NULL ${range('COALESCE(approved_at, occurred_at)')}
+       WHERE status IN ('posted', 'reversed') AND ex_kind IS NULL AND sale_id IS NULL AND owner_draw_id IS NULL ${range('COALESCE(approved_at, occurred_at)')}
+      UNION ALL
+      SELECT ${M('reversed_at')}, 0, -amount_egp, 0, 0 FROM cash_expenses
+       WHERE status = 'reversed' AND ex_kind IS NULL AND sale_id IS NULL AND owner_draw_id IS NULL ${range('reversed_at')}
+      UNION ALL
+      SELECT ${M('created_at')}, 0, -amount_egp, 0, 0 FROM cash_adjustments WHERE kind = 'adjustment' ${range('created_at')}
       UNION ALL
       SELECT ${M('received_at')}, 0, amount_egp, 0, 0 FROM payouts WHERE status = 'received' AND kind <> 'fund' ${range('received_at')}
       UNION ALL
@@ -298,13 +311,13 @@ export async function cashOverview(q: Q, a: Actor, from: string | null, to: stri
     });
   }
   if (office) {
-    const held = await one(q, `SELECT
-        COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r JOIN ex_units u ON u.id = r.ex_unit_id JOIN commission_projects p ON p.id = u.project_id
-                   WHERE r.status = 'posted' AND p.kind = 'exclusive'), 0)
-      - COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE status = 'posted' AND ex_kind IS NOT NULL), 0)
-      - COALESCE((SELECT sum(amount_egp) FROM ex_commission_transfers), 0) AS s`);
-    const trust = r2(N(held.s));
-    Object.assign(available, { trust, afterTrust: r2(N(available.total) - trust) });
+    const trust = await exclusiveTrust(q);
+    // F-03: a marketing project's sale money (the client's / developer's) is held too — not the office's to spend
+    // F-04: and what the office already owes comes off before anything is distributable to the owners
+    const ff = await firmFunds(q);
+    const afterTrust = r2(N(available.total) - trust - ff.clientFunds);
+    Object.assign(available, { trust, clientFunds: ff.clientFunds, afterTrust, obligations: ff.obligations,
+      pendingDraws: ff.pendingDraws, distributable: r2(afterTrust - ff.obligations.total - ff.pendingDraws) });
   }
   // the period (Cairo days)
   const vals: unknown[] = [boxes];
@@ -315,18 +328,22 @@ export async function cashOverview(q: Q, a: Actor, from: string | null, to: stri
     return c.length ? ' AND ' + c.join(' AND ') : '';
   };
   vals.length = 1;
+  // F-01: a reversed receipt counts in its own month and comes off on the reversal date (never rewrites a past period)
   const rcpt = await q.query(`
-    SELECT r.kind, COALESCE(p.kind, '') AS project_kind, (r.ex_unit_id IS NOT NULL OR r.sale_id IS NOT NULL) AS unit, sum(r.amount_egp) AS s
+    SELECT r.kind, COALESCE(p.kind, '') AS project_kind, (r.ex_unit_id IS NOT NULL OR r.sale_id IS NOT NULL) AS unit, sum(r.amount_egp * x.sign) AS s
       FROM cash_receipts r LEFT JOIN ex_units u ON u.id = r.ex_unit_id LEFT JOIN commission_projects p ON p.id = u.project_id
-     WHERE r.status = 'posted' AND r.cashbox = ANY($1::text[]) ${range('r.occurred_at')}
+      CROSS JOIN LATERAL (SELECT 1 AS sign, r.occurred_at AS at UNION ALL SELECT -1, r.reversed_at WHERE r.status = 'reversed') x
+     WHERE r.status IN ('posted', 'reversed') AND r.cashbox = ANY($1::text[]) ${range('x.at')}
      GROUP BY 1, 2, 3`, vals);
   const sumR = (f: (x: any) => boolean) => r2(rcpt.rows.filter(f).reduce((t, x) => t + N(x.s), 0));
   const isSale = (x: any) => ['reservation', 'down_payment', 'installment'].includes(x.kind);
   vals.length = 1;
   const exp = await q.query(`
     SELECT x.category, x.ex_kind, x.marketing_company_id IS NOT NULL AS mk, x.sale_id IS NOT NULL AS refund, x.owner_draw_id IS NOT NULL AS draw,
-           x.fixed_expense_id IS NOT NULL AS fixed, sum(x.amount_egp) AS s, count(*)::int AS c
-      FROM cash_expenses x WHERE x.status = 'posted' AND x.cashbox = ANY($1::text[]) ${range('COALESCE(x.approved_at, x.occurred_at)')}
+           x.fixed_expense_id IS NOT NULL AS fixed, sum(x.amount_egp * d.sign) AS s, sum(d.sign)::int AS c
+      FROM cash_expenses x
+      CROSS JOIN LATERAL (SELECT 1 AS sign, COALESCE(x.approved_at, x.occurred_at) AS at UNION ALL SELECT -1, x.reversed_at WHERE x.status = 'reversed') d
+     WHERE x.status IN ('posted', 'reversed') AND x.cashbox = ANY($1::text[]) ${range('d.at')}
      GROUP BY 1, 2, 3, 4, 5, 6`, vals);
   vals.length = 1;
   const pay = await q.query(`SELECT kind, sum(amount_egp) AS s FROM payouts WHERE status = 'received' AND kind <> 'fund' AND 'hr' = ANY($1::text[])
@@ -425,6 +442,109 @@ async function officeParts(q: Q) {
       COALESCE((SELECT sum(amount) FROM cash_ledger WHERE cashbox = 'office'), 0) AS total`);
   const bank = r2(Number(s.bank));
   return { bank, cash: r2(Number(s.total) - bank) };
+}
+
+/**
+ * F-03 / F-04 (audit 2026-12-11): what of the office's cash is not the office's to hand out.
+ *  - clientFunds: money a marketing project's client paid on a sale (reservation / down payment / installment)
+ *    less what was refunded to him — the client's / developer's money held by the office, not its income.
+ *  - obligations: what the office already owes and has not paid out yet —
+ *      commissions: active, approved unit commissions with no payout and not settled in a payroll batch;
+ *      payouts: payouts created and not received yet (salary, commission, advance … — cash not left yet);
+ *      companies: a commission company's earned commission − what it was paid / is waiting for;
+ *      pendingExpenses: expenses waiting for approval / the company's code (owner draws apart).
+ *  - pendingDraws: owners' withdrawals waiting for the second owner.
+ * Read-only; the owner-draw cap and the treasury overview both read it (one definition).
+ */
+export async function firmFunds(q: Q) {
+  const N = (v: unknown) => Number(v ?? 0);
+  const s = await one(q, `SELECT
+      COALESCE((SELECT sum(amount_egp) FROM cash_receipts WHERE status = 'posted' AND sale_id IS NOT NULL
+                  AND kind IN ('reservation','down_payment','installment')), 0)
+    - COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE status = 'posted' AND sale_id IS NOT NULL AND ex_kind IS NULL), 0) AS client,
+      COALESCE((SELECT sum(amount_egp) FROM payouts WHERE status = 'pending' AND kind <> 'fund'), 0) AS payouts,
+      COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE status IN ('pending_approval','awaiting_otp') AND owner_draw_id IS NULL), 0) AS pending_x,
+      COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE status = 'pending_approval' AND owner_draw_id IS NOT NULL), 0) AS draws`);
+  const ents = (await q.query(`
+    SELECT ce.id, ce.employee_id, ce.period, ce.status, ce.amount_egp, NULL::uuid AS payout_id
+      FROM commission_entitlements ce
+     WHERE ce.status = 'active'
+       AND NOT EXISTS (SELECT 1 FROM payouts po WHERE po.commission_entitlement_id = ce.id AND po.status <> 'cancelled')`)).rows;
+  const covered = ents.length ? await payrollCoverage(q, ents) : new Map<string, number>();
+  const commissions = r2(ents.reduce((t, x) => t + Math.max(0, N(x.amount_egp) - (covered.get(x.id) ?? 0)), 0));
+  let companies = 0;
+  if (await companyOtpInstalled(q)) {
+    for (const c of (await q.query(`SELECT * FROM marketing_companies WHERE kind <> 'fixed'`)).rows) {
+      const f = await commissionOf(q, c);
+      companies += Math.max(0, r2(f.earned - f.paid - f.waiting));
+    }
+  }
+  const obligations = { commissions, payouts: r2(N(s.payouts)), companies: r2(companies), pendingExpenses: r2(N(s.pending_x)) };
+  const total = r2(obligations.commissions + obligations.payouts + obligations.companies + obligations.pendingExpenses);
+  return { clientFunds: r2(Math.max(0, N(s.client))), obligations: { ...obligations, total }, pendingDraws: r2(N(s.draws)) };
+}
+
+/**
+ * F-04: an owner's draw may not take the clients' money or what the office owes: the office's cash after the
+ * exclusive trust, the sale clients' money, the obligations and the other draws waiting must cover it.
+ * `self` = this draw's own amount when it is already counted among the waiting draws (its approval).
+ */
+async function drawWithinFirmCash(q: Q, amount: number, self: number) {
+  const total = Number((await one(q, `SELECT COALESCE(sum(amount), 0) AS t FROM cash_ledger`)).t);
+  const ff = await firmFunds(q);
+  const room = r2(total - (await exclusiveTrust(q)) - ff.clientFunds - ff.obligations.total - (ff.pendingDraws - self));
+  if (amount > room + 0.001) {
+    throw new AppError('unprocessable', `المتاح للتوزيع بعد أمانات العملاء والالتزامات ${fmt(Math.max(room, 0))} بس`,
+      { field: 'amount', reason: 'over_distributable', max: Math.max(room, 0), clientFunds: ff.clientFunds, obligations: ff.obligations });
+  }
+}
+
+/**
+ * F-09 (audit 2026-12-11): a receipt is not reversed once its money was already paid out against it — what was
+ * refunded to the client (a sale / an exclusive unit) or moved out of the project's trust (commission transfer,
+ * owner payout) may never exceed what is left collected; otherwise the books would show money paid that never came in.
+ * Called inside the reversal's transaction, after the receipt is marked reversed.
+ */
+async function refuseOverdrawnReversal(q: Q, x: any) {
+  const N = (v: unknown) => Number(v ?? 0);
+  if (x.sale_id) {
+    const s = await one(q, `SELECT
+        COALESCE((SELECT sum(amount_egp) FROM cash_receipts WHERE sale_id = $1 AND status = 'posted'), 0) AS c,
+        COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE sale_id = $1 AND status IN ('posted','pending_approval')), 0) AS r`, [x.sale_id]);
+    if (N(s.r) > N(s.c) + 0.009) {
+      throw new AppError('conflict', `اتردّ للعميل ${fmt(N(s.r))} من البيعة دي — إلغاء الإيصال يخلي المردود أكبر من المحصّل (${fmt(N(s.c))})`,
+        { reason: 'refunded_beyond_collected', collected: r2(N(s.c)), refunded: r2(N(s.r)) });
+    }
+  }
+  if (x.ex_unit_id) {
+    const s = await one(q, `SELECT u.project_id,
+        COALESCE((SELECT sum(amount_egp) FROM cash_receipts WHERE ex_unit_id = u.id AND status = 'posted'), 0) AS uc,
+        COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE ex_unit_id = u.id AND ex_kind = 'refund' AND status IN ('posted','pending_approval')), 0) AS ur,
+        COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r JOIN ex_units v ON v.id = r.ex_unit_id WHERE v.project_id = u.project_id AND r.status = 'posted'), 0) AS pc,
+        COALESCE((SELECT sum(e.amount_egp) FROM cash_expenses e JOIN ex_units v ON v.id = e.ex_unit_id WHERE v.project_id = u.project_id AND e.ex_kind = 'refund' AND e.status IN ('posted','pending_approval')), 0) AS pr,
+        COALESCE((SELECT sum(amount_egp) FROM ex_commission_transfers WHERE project_id = u.project_id), 0) AS pt,
+        COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE ex_project_id = u.project_id AND ex_kind = 'owner_payout' AND status IN ('posted','pending_approval')), 0) AS po
+      FROM ex_units u WHERE u.id = $1`, [x.ex_unit_id]);
+    if (s && N(s.ur) > N(s.uc) + 0.009) {
+      throw new AppError('conflict', `اتردّ للعميل ${fmt(N(s.ur))} من الوحدة دي — إلغاء الإيصال يخلي المردود أكبر من المحصّل (${fmt(N(s.uc))})`,
+        { reason: 'refunded_beyond_collected', collected: r2(N(s.uc)), refunded: r2(N(s.ur)) });
+    }
+    const left = s ? r2(N(s.pc) - N(s.pr) - N(s.pt) - N(s.po)) : 0;
+    if (s && left < -0.009) {
+      throw new AppError('conflict', `أمانة المشروع مش هتكفي: اتحوّل منها عمولة / اتصرف للمالك أكتر من اللي هيفضل محصّل (${fmt(left)})`,
+        { reason: 'trust_overdrawn', trustAfter: left });
+    }
+  }
+}
+
+/** the exclusive projects' clients' money still in the office (collected − refunded − transferred as commission) */
+async function exclusiveTrust(q: Q) {
+  const held = await one(q, `SELECT
+      COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r JOIN ex_units u ON u.id = r.ex_unit_id JOIN commission_projects p ON p.id = u.project_id
+                 WHERE r.status = 'posted' AND p.kind = 'exclusive'), 0)
+    - COALESCE((SELECT sum(amount_egp) FROM cash_expenses WHERE status = 'posted' AND ex_kind IS NOT NULL), 0)
+    - COALESCE((SELECT sum(amount_egp) FROM ex_commission_transfers), 0) AS s`);
+  return r2(Number(held.s ?? 0));
 }
 
 /**
@@ -778,6 +898,8 @@ export const cashModule: Module = (r, { db, clock }) => {
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const ref = clientRef(b);
     const out = await db.tx(async (q) => {
+      // concurrency: two draws (or a draw and its approval) never read the same balance — one at a time
+      await q.query(`SELECT pg_advisory_xact_lock(hashtext('cash:owner-draws'))`);
       if (ref) {
         const dup = await priorByClientRef(q, 'cash_expenses', ref, a.id, (r) => r.owner_draw_id === a.id && r.cashbox === 'office'
           && r.payment_method === method && sameAmount(r.amount_egp, amount));
@@ -792,6 +914,7 @@ export const cashModule: Module = (r, { db, clock }) => {
       const box = await officeParts(q);
       const part = method === 'bank' ? box.bank : box.cash;
       if (amount > part + 0.001) throw invalid(`${method === 'bank' ? 'رصيد البنك' : 'النقدي في خزنة المكتب'} ${fmt(Math.max(part, 0))} بس`, { field: 'amount' });
+      await drawWithinFirmCash(q, amount, 0);
       const x = await one(q, `
         INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, client_ref, occurred_at, recorded_by, status, payment_method, owner_draw_id)
         VALUES ('office',$1,'مسحوبات الملاك',$2,$3,$4,$5,$6,$7,'pending_approval',$8,$7) RETURNING id`,
@@ -904,10 +1027,13 @@ export const cashModule: Module = (r, { db, clock }) => {
         LEFT JOIN cash_attachments ca ON ca.entity = CASE l.source WHEN 'payouts' THEN 'payout' WHEN 'cash_transfers' THEN 'transfer' END
                                      AND ca.entity_id = l.source_id
        WHERE ${where.join(' AND ')} ORDER BY l.at DESC LIMIT 1000`, vals);
-    const totalIn = rows.rows.filter((x) => Number(x.amount) > 0).reduce((s, x) => s + Number(x.amount), 0);
-    const totalOut = rows.rows.filter((x) => Number(x.amount) < 0).reduce((s, x) => s - Number(x.amount), 0);
+    // F-08 (audit 2026-12-11): the totals are the whole period's, summed in the database with the same filters —
+    // never the sum of the 1000 rows shown (older rows past the limit used to drop out of «داخل / خارج»)
+    const t = await one(db, `SELECT COALESCE(sum(l.amount) FILTER (WHERE l.amount > 0), 0) AS i, COALESCE(-sum(l.amount) FILTER (WHERE l.amount < 0), 0) AS o,
+                                    count(*)::int AS n FROM cash_ledger l WHERE ${where.join(' AND ')}`, vals);
     return ok({
-      currency: 'EGP', cashbox: all ? 'all' : box, totals: { in: r2(totalIn), out: r2(totalOut) },
+      currency: 'EGP', cashbox: all ? 'all' : box, totals: { in: r2(Number(t.i)), out: r2(Number(t.o)) },
+      count: t.n, truncated: t.n > rows.rows.length,
       entries: rows.rows.map((x) => ({
         amount: Number(x.amount), at: x.at, type: x.type, refNo: x.ref_no == null ? null : Number(x.ref_no),
         sourceId: x.source_id, source: x.source, label: x.label, byName: x.by_name, cashbox: x.cashbox,
@@ -985,8 +1111,9 @@ export const cashModule: Module = (r, { db, clock }) => {
     if (k && (RECEIPT_KINDS as readonly string[]).includes(k)) { vals.push(k); where.push(`r.kind = $${vals.length}`); }
     const s = req.query.get('q');
     if (s) { vals.push(`%${s.trim().toLowerCase()}%`); where.push(`(lower(r.payer_name) LIKE $${vals.length} OR lower(r.purpose) LIKE $${vals.length} OR r.ref_no::text LIKE $${vals.length})`); }
-    const rows = await db.query(`${await receiptListSelect(db)} WHERE ${where.join(' AND ')} ORDER BY r.occurred_at DESC, r.id LIMIT 500`, vals);
-    return ok({ currency: 'EGP', receipts: rows.rows.map(shapeReceipt) });
+    const rows = await db.query(`${await receiptListSelect(db)} WHERE ${where.join(' AND ')} ORDER BY r.occurred_at DESC, r.id LIMIT 501`, vals);
+    // F-08: the list shows 500 at most — say so, so a total summed on the screen is never taken for the period's
+    return ok({ currency: 'EGP', receipts: rows.rows.slice(0, 500).map(shapeReceipt), truncated: rows.rows.length > 500 });
   });
 
   r.post('/cash/receipts/:id/reverse', async (req) => {
@@ -1001,6 +1128,7 @@ export const cashModule: Module = (r, { db, clock }) => {
       if (x.status !== 'posted') throw conflict('Already reversed');
       await q.query(`UPDATE cash_receipts SET status = 'reversed', reversed_by = $2, reversed_at = now(), reverse_reason = $3 WHERE id = $1`,
         [x.id, a.id, reason]);
+      await refuseOverdrawnReversal(q, x);
       // a resale / rental commission (087): re-open the deal and cancel its entitlements — or refuse if a share was paid
       if (x.brokerage_deal_id) await onBrokerageReceiptReversed(q, x, a);
       await audit(q, a.id, 'cash.receipt.reverse', 'cash_receipt', x.id, { status: 'posted', amount: Number(x.amount_egp) }, { status: 'reversed', reason });
@@ -1054,6 +1182,30 @@ export const cashModule: Module = (r, { db, clock }) => {
           && (r.marketing_company_id ?? null) === mkId);
         if (dup) return { id: dup.id, duplicate: true };
       }
+      // F-02 (audit 2026-12-11): a company's fee / commission paid through this generic route is held to the same
+      // cap as /marketing-companies/:id/pay (locked company row, what is left of the month's fee or of its earned
+      // commission). A commission company: every payment here counts as its commission (as commissionOf reads it).
+      // A fixed company: money given here is its ad / work money unless it is said to be the month's fee (`month`) —
+      // then it is that month's fee (mk_period), capped, and /pay sees it (before: paid here AND there, twice).
+      // A campaign's expenses (ad budget …) are never its fee (NOT_ADS).
+      let mkPeriod: string | null = null;
+      const feeMonth = typeof b.month === 'string' && b.month ? b.month : null;
+      if (mkId && !campaignId && await companyOtpInstalled(q)) {
+        const c = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [mkId]);
+        if (c.kind === 'fixed' && feeMonth) {
+          mkPeriod = monthParam(feeMonth);
+          const f = await feeOf(q, c, mkPeriod);
+          if (amount > f.left + 0.001) {
+            throw new AppError('unprocessable', `الباقي من راتب شركة التسويق لشهر ${mkPeriod.slice(0, 7)} ${Math.max(0, f.left)} جنيه بس`,
+              { reason: 'over_pay', remaining: Math.max(0, f.left), month: mkPeriod.slice(0, 7) });
+          }
+        } else if (c.kind !== 'fixed') {
+          const f = await commissionOf(q, c);
+          if (amount > f.left + 0.001) {
+            throw new AppError('unprocessable', `المستحق لشركة التسويق ${Math.max(0, f.left)} جنيه بس`, { reason: 'over_pay', remaining: Math.max(0, f.left) });
+          }
+        }
+      }
       // optional group / category (086): metadata only — it changes nothing of the amount, approval or payment below
       const cls = (b.groupId || b.categoryId) && await classificationInstalled(q) ? await checkClassification(q, b.groupId, b.categoryId) : null;
       const s = await one(q, `SELECT expense_approval_threshold FROM company_settings LIMIT 1`);
@@ -1071,6 +1223,7 @@ export const cashModule: Module = (r, { db, clock }) => {
         await q.query(`UPDATE cash_expenses SET expense_group_id = $2, expense_category_id = $3 WHERE id = $1`, [x.id, cls.groupId, cls.categoryId]);
       }
       if (campaignId) await q.query(`UPDATE cash_expenses SET campaign_id = $2, campaign_item = $3 WHERE id = $1`, [x.id, campaignId, campaignItem]);
+      if (mkPeriod) await q.query(`UPDATE cash_expenses SET mk_period = $2 WHERE id = $1`, [x.id, mkPeriod]);
       if (status === 'posted' && mkId) await tellCompanyPaid(q, x, category);
       await audit(q, a.id, 'cash.expense', 'cash_expense', x.id, undefined,
         { cashbox: box, amount, category, reason, beneficiary, status, threshold, ...(cls ? { groupId: cls.groupId, categoryId: cls.categoryId } : {}),
@@ -1102,8 +1255,8 @@ export const cashModule: Module = (r, { db, clock }) => {
       if (cId && isUuid(cId)) { vals.push(cId); where.push(`x.expense_category_id = $${vals.length}`); }
       if (req.query.get('unclassified') === '1') where.push(`x.expense_group_id IS NULL AND x.expense_category_id IS NULL AND x.ex_kind IS NULL AND x.sale_id IS NULL AND x.owner_draw_id IS NULL`);
     }
-    const rows = await db.query(`${await expenseListSelect(db)} WHERE ${where.join(' AND ')} ORDER BY x.occurred_at DESC, x.id LIMIT 500`, vals);
-    return ok({ currency: 'EGP', expenses: rows.rows.map(shapeExpense) });
+    const rows = await db.query(`${await expenseListSelect(db)} WHERE ${where.join(' AND ')} ORDER BY x.occurred_at DESC, x.id LIMIT 501`, vals);
+    return ok({ currency: 'EGP', expenses: rows.rows.slice(0, 500).map(shapeExpense), truncated: rows.rows.length > 500 });  // F-08
   });
 
   // ------------------------------------------------------------------ مصروفات ثابتة
@@ -1309,6 +1462,14 @@ export const cashModule: Module = (r, { db, clock }) => {
       if (x.status !== 'pending_approval') throw conflict('This expense is not waiting for approval');
       if (x.recorded_by === a.id) throw forbidden('You cannot approve your own expense');
       if (x.owner_draw_id && !(await ownerIds(q)).includes(a.id)) throw forbidden('سحب الأرباح يوافق عليه مالك تاني');
+      if (decision === 'approve' && x.owner_draw_id) {
+        // F-04: approving a draw re-checks it against today's cash and what is owed (the books moved since it was asked)
+        await q.query(`SELECT pg_advisory_xact_lock(hashtext('cash:owner-draws'))`);
+        const box = await officeParts(q);
+        const part = x.payment_method === 'bank' ? box.bank : box.cash;
+        if (Number(x.amount_egp) > part + 0.001) throw invalid(`${x.payment_method === 'bank' ? 'رصيد البنك' : 'النقدي في خزنة المكتب'} ${fmt(Math.max(part, 0))} بس`, { field: 'amount' });
+        await drawWithinFirmCash(q, Number(x.amount_egp), Number(x.amount_egp));
+      }
       if (decision === 'approve') {
         await q.query(`UPDATE cash_expenses SET status = 'posted', approved_by = $2, approved_at = now(), reviewed_by = $2, reviewed_at = now() WHERE id = $1`, [x.id, a.id]);
         // a marketing company's money (paid against its signed voucher) is out now: the company is told

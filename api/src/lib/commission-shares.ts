@@ -104,10 +104,19 @@ export async function unitShares(q: Q, p: any, lead: { channel_id?: string | nul
     // split: the channel (crm) read from the sale's (finance) transaction — a display/split input, never written back
     ? (await sideRead(q, `SELECT sales_adj, manager_adj FROM lead_channels WHERE id = $1`, [lead.channel_id])).rows[0] ?? null : null;
   const clamp = (v: number) => Math.min(Math.max(v, 0), 100);
-  const sales = clamp(sh.sales + n(ch?.sales_adj)), manager = clamp(sh.manager + n(ch?.manager_adj));
+  let sales = clamp(sh.sales + n(ch?.sales_adj)), manager = clamp(sh.manager + n(ch?.manager_adj));
   const mkKind = mk ? (mk.kind ?? (await one(q, `SELECT kind FROM marketing_companies WHERE id = $1`, [mk.id]))?.kind) : null;
   const partner = p.partner_company_id
     ? await one(q, `SELECT id FROM marketing_companies WHERE id = $1 AND kind = 'commission' AND status = 'active'`, [p.partner_company_id]) : null;
+  // F-06 (audit 2026-12-11): a channel's points never take the staff past the commission — the salesperson, the
+  // manager and the marketing companies together get at most 100% of it (the office never goes below zero).
+  // What is over comes off the channel's bonus: the salesperson's first, then the manager's (never below 0).
+  const room = Math.max(0, 100 - (mk && mkKind === 'commission' ? sh.mkCampaign : 0) - (partner ? sh.mkPartner : 0));
+  let over = sales + manager - room;
+  if (over > 1e-9) { const cut = Math.min(over, Math.max(0, sales - Math.min(sh.sales, sales))); sales -= cut; over -= cut; }
+  if (over > 1e-9) { const cut = Math.min(over, Math.max(0, manager - Math.min(sh.manager, manager))); manager -= cut; over -= cut; }
+  if (over > 1e-9) { const cut = Math.min(over, sales); sales -= cut; over -= cut; }
+  if (over > 1e-9) { manager = Math.max(0, manager - over); }
   return {
     salesPct: r4(base * sales / 100), managerPct: r4(base * manager / 100),
     // a project with no campaign share keeps the marketing company's own % of the price (as before 115)

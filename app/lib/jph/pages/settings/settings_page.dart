@@ -49,6 +49,7 @@ import '../multi_company/positions_page.dart';
 import 'late_rules_page.dart';
 import 'gps_policy_page.dart';
 import '../multi_company/kpi_periods_page.dart';
+import '../multi_company/kpi_templates_page.dart';
 import '../multi_company/kpi_page.dart';
 import '../multi_company/platform_dashboard_page.dart';
 import '../../widgets/app_nav.dart';
@@ -754,6 +755,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ('سياسة موقع الحضور', Icons.gps_fixed_rounded, () => const GpsPolicyPage()),
         if (ApiService.ownerOrAdminOfficer || ApiService.can('kpi.config') || ApiService.can('kpi.read_all') || ApiService.can('kpi.read_team'))
           ('قفل شهور الـ KPI', Icons.event_available_rounded, () => const KpiPeriodsPage()),
+        if (ApiService.can('kpi.config'))
+          ('قوالب الـ KPI حسب الوظيفة', Icons.view_list_rounded, () => const KpiTemplatesPage()),
         if (ApiService.can('settings.manage') || ApiService.can('attendance.config'))
           ('لوجو الشركة', Icons.verified_rounded, () => const CompanyLogoPage()),
         if (ApiService.can('attendance.config'))
