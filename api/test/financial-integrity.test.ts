@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { harness, cast, insertEmployee, PW, confirmPayout, type Harness, asLead } from './helpers.ts';
+import { harness, cast, insertEmployee, PW, confirmPayout, type Harness, asLead, legacySheet } from './helpers.ts';
 import { computePayroll, computePayrollMany, loadRules } from '../src/modules/payroll-calc.ts';
 import { profitParts } from '../src/modules/cash.ts';
 
@@ -76,9 +76,9 @@ test('F1 legacy: a month an older sheet paid in full (commission inside the sala
   const pr0: any = await computePayroll(h.db, c.ids.e3, '2026-02-01', '2026-03-10', await loadRules(h.db));
   // an old-style sheet line (before the salary-only rule): its snapshot holds the whole net, commission included, and
   // its payout pays that whole net as «salary», linked to the line
-  const bt = (await h.db.query(`INSERT INTO payroll_batches (period, status, prepared_by, submitted_at, decided_by, decided_at)
+  const bt = (await legacySheet(h, `INSERT INTO payroll_batches (period, status, prepared_by, submitted_at, decided_by, decided_at)
       VALUES ('2026-02-01','approved',$1,now(),$2,now()) RETURNING id`, [c.ids.hr, c.ids.owner])).rows[0];
-  const ln = (await h.db.query(`INSERT INTO payroll_batch_lines (batch_id, employee_id, snapshot, net_egp) VALUES ($1,$2,$3,$4) RETURNING id`,
+  const ln = (await legacySheet(h, `INSERT INTO payroll_batch_lines (batch_id, employee_id, snapshot, net_egp) VALUES ($1,$2,$3,$4) RETURNING id`,
     [bt.id, c.ids.e3, JSON.stringify({ net: pr0.net, commissions: pr0.commissions, workExpenses: pr0.workExpenses }), pr0.net])).rows[0];
   const old = (await h.db.query(`INSERT INTO payouts (employee_id, kind, amount_egp, period, note, created_by, batch_line_id) VALUES ($1,'salary',$2,'2026-02-01','مرتب (كشف قديم)',$3,$4) RETURNING id`,
     [c.ids.e3, pr0.net, c.ids.hr, ln.id])).rows[0];

@@ -236,6 +236,11 @@ export function isPermissionError(e: unknown): boolean {
   return c === 10 || (c >= 200 && c <= 299);
 }
 
+/** Meta: the object does not exist, or this token cannot see it (code 100, subcode 33) — a wrong or foreign ID */
+export function isUnreadableObject(e: unknown): boolean {
+  return Number((e as any)?.metaCode) === 100 && Number((e as any)?.metaSubcode) === 33;
+}
+
 export function isRateLimited(e: unknown): boolean {
   const c = Number((e as any)?.metaCode);
   return [4, 17, 32, 613].includes(c) || (c >= 80000 && c <= 80014) || (e as any)?.httpStatus === 429;

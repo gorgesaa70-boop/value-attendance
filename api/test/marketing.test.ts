@@ -61,6 +61,10 @@ before(async () => {
       permissionsCalls++;
       return j({ data: permsGranted.map((p) => ({ permission: p, status: 'granted' })) });
     }
+    // a campaign ID Meta does not know / this token cannot see (2026-12-21)
+    if (path === '888/insights') {
+      return j({ error: { code: 100, error_subcode: 33, message: "Unsupported get request. Object with ID '888' does not exist, cannot be loaded due to missing permissions, or does not support this operation." } }, 400);
+    }
     if (path === '777/insights') {
       insightsCalls++;
       if (insightsError) return j({ error: insightsError }, 400);
@@ -234,6 +238,23 @@ test('P2: malformed rows make the pass incomplete; the valid days are kept; abse
   const a = (await h.db.query(`SELECT spend, impressions, leads FROM meta_insights_daily WHERE meta_campaign_id = '777' AND day = '2026-11-22'`)).rows[0];
   assert.deepEqual([a.spend, a.impressions, a.leads], [null, null, null], 'unavailable is NULL, never 0');
   assert.equal(await checkpoint(), '2026-11-26', 'a valid complete pass moves it');
+});
+
+test('an unreadable Meta campaign ID (100/33) is skipped and named; the other campaigns are read; the pass completes', async () => {
+  await h.db.query(`UPDATE lead_campaigns SET meta_campaign_ids = '{777,888}' WHERE id = $1`, [campaign]);
+  insightsError = null; insightsBody = undefined;
+  insightsRows = [{ campaign_id: '777', date_start: '2026-11-26', date_stop: '2026-11-26', account_currency: 'EGP', impressions: '10', spend: '5' }];
+  try {
+    const r: any = await syncInsights(h.db, h.now.value, { deadlineMs: 10_000 });
+    assert.equal(r.complete, true, JSON.stringify(r));
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.skipped.length, 1);
+    assert.match(r.skipped[0], /^Insights 888 \(حملة الذكاء\)/);
+    assert.equal(await checkpoint(), new Date(h.now.value.getTime() - 86_400_000).toISOString().slice(0, 10), 'the checkpoint moves');
+    assert.equal((await h.db.query(`SELECT spend::float s FROM meta_insights_daily WHERE meta_campaign_id = '777' AND day = '2026-11-26'`)).rows[0].s, 5);
+  } finally {
+    await h.db.query(`UPDATE lead_campaigns SET meta_campaign_ids = '{777}' WHERE id = $1`, [campaign]);
+  }
 });
 
 test('P2: insights claim — a failure or an incomplete pass gives the claim back after 5 minutes, not 60; concurrent claims run once', async () => {
