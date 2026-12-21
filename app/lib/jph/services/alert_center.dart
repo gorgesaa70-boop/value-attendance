@@ -33,6 +33,8 @@ import '../pages/multi_company/kpi_page.dart';
 import '../pages/cash/cashbox_hub_page.dart';
 import '../pages/leads/leads_dashboard_page.dart';
 import '../pages/wallet/wallet_lists.dart' show openWalletNotification;
+import '../pages/custody/custody_assets_page.dart';
+import '../pages/projects/projects_hub.dart' show ProjectsPage;
 
 /// In-app notification center with an audible ring (no push service on the free plan):
 /// polls the API while the app runs (Android keeps running in the background during a shift),
@@ -110,6 +112,10 @@ class AlertCenter with WidgetsBindingObserver {
       return go(CashboxHubPage(uid: uid, name: name, role: role));
     }
     if (type.startsWith('lead_') && id == null) return go(const LeadsDashboardPage());
+    // 2026-12-21: kinds that used to fall through to the notifications page
+    if (type == 'custody_assigned' && CustodyAssetsPage.visible) return go(const CustodyAssetsPage());
+    if (type == 'brokerage_handover' || type == 'brokerage_sale') return go(const ProjectsPage());
+    if (_myAttendanceRecord.contains(type)) return go(AttendanceReportPage(uid: uid, name: name, role: role));
     if (await _openSpecial(ctx, type, id)) return;
     if (!ctx.mounted) return;
     final me = JphBridge.myId;
@@ -129,8 +135,10 @@ class AlertCenter with WidgetsBindingObserver {
 
   static const _employeeAlerts = {
     'unauthorized_exit', 'back_in_office', 'tracking_stopped', 'tracking_weak_gps', 'tracking_phone_off',
-    'outing_overdue_watch', 'not_checked_in', 'not_checked_out',
+    'outing_overdue_watch', 'not_checked_in', 'not_checked_out', 'offline_attendance',
   };
+  /// about my own attendance record (an automatic check-out, a deduction for an exit without permission or its reversal)
+  static const _myAttendanceRecord = {'auto_check_out', 'unauthorized_exit_deduction', 'unauthorized_exit_deduction_reversed'};
   static const _myAttendance = {
     'checkin_reminder', 'checkout_reminder', 'unauthorized_exit_self', 'tracking_stopped', 'tracking_weak_gps',
     'tracking_phone_off', 'not_checked_in', 'not_checked_out',
@@ -143,7 +151,7 @@ class AlertCenter with WidgetsBindingObserver {
       await pushSide(ctx, const TasksPage());
       return true;
     }
-    if (type.startsWith('lead_') && id != null) {
+    if ((type.startsWith('lead_') || type == 'valueaqar_lead') && id != null) {
       await openLead(ctx, id);
       return true;
     }
