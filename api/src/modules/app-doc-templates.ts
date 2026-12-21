@@ -79,7 +79,7 @@ function shape(t: AppDocType, r: any | null, full = false) {
 const fieldsOf = (t: AppDocType) => ({
   groups: t.groups,
   fields: t.fields.map((x) => ({ key: x.key, group: x.group, labelAr: x.labelAr, format: x.format, source: x.source, description: x.description,
-    computed: !!t.derived[x.key], allowed: true })),
+    ...(x.columns ? { columns: x.columns } : {}), computed: !!t.derived[x.key], allowed: true })),
 });
 
 const revConflict = (rev: number, at: unknown, by: unknown) =>

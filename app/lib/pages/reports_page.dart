@@ -14,6 +14,7 @@ import '../design/glass.dart';
 import '../design/glass_page.dart';
 import '../design/primary_button.dart';
 import 'common.dart';
+import '../jph/pages/doc_templates/doc_print.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// Monthly reports: filters (month · department · team · sales manager), per-employee
@@ -155,7 +156,7 @@ class EmployeeReportPage extends StatelessWidget {
         final e = r.obj('employee')!, a = r.obj('attendance')!, rq = r.obj('requests')!, k = r.obj('kpi'), ev = r.obj('evaluation')!, sm = r.obj('summary')!;
         return GlassPage(
           title: '${t('monthly_report')} — ${Fmt.monthLabel(month)}',
-          actions: [IconButton(tooltip: t('export_pdf'), icon: const Icon(Icons.picture_as_pdf_rounded), onPressed: () => printEmployeeReport(r, month))],
+          actions: [IconButton(tooltip: t('export_pdf'), icon: const Icon(Icons.picture_as_pdf_rounded), onPressed: () => printEmployeeReport(r, month, context: context))],
           body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             GlassCard(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(e.s('fullName'), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
@@ -212,7 +213,7 @@ class EmployeeReportPage extends StatelessWidget {
               InfoTile(title: t('evaluation_status'), value: t('status_${sm.s('evaluationStatus')}')),
             ])),
             const SizedBox(height: 16),
-            PrimaryButton(label: t('export_pdf'), icon: Icons.picture_as_pdf_rounded, onTap: () => printEmployeeReport(r, month)),
+            PrimaryButton(label: t('export_pdf'), icon: Icons.picture_as_pdf_rounded, onTap: () => printEmployeeReport(r, month, context: context)),
           ]),
         );
       },
@@ -325,9 +326,62 @@ pw.Widget _pdfHeader(String title, DateTime month, bool complete) => pw.Column(c
       pw.Divider(color: PdfColor.fromInt(0xFF4F46E5)),
     ]);
 
-Future<void> printEmployeeReport(Map<String, dynamic> r, DateTime month) async {
+/// An employee's monthly report: the sections as «label → value» lines — the built-in PDF and the published template
+/// (قوالب الاستمارات ← تقرير الموظف الشهري) print the same lines.
+Map<String, List<List<String>>> employeeReportSections(Map<String, dynamic> r) {
+  final a = r.obj('attendance')!, rq = r.obj('requests')!, k = r.obj('kpi'), ev = r.obj('evaluation')!, sm = r.obj('summary')!;
+  return {
+    'attendance': [
+      [t('working_days'), '${a['workingDays']}'], [t('days_attended'), '${a['attendedDays']}'],
+      [t('absence_days'), '${a['absenceDays']}'], [t('approved_absence'), '${a['approvedAbsenceDays']}'],
+      [t('unapproved_absence'), '${a['unapprovedAbsenceDays']}'], [t('late_arrivals'), '${a['lateArrivals']}'],
+      [t('early_departures'), '${a['earlyDepartures']}'], [t('working_hours'), Fmt.minutes(a['workedMinutes'])],
+      [t('overtime_hours'), Fmt.minutes(a['overtimeMinutes'])], [t('hourly_permissions'), '${a['hourlyPermissions']}'],
+      [t('attendance_percent'), Fmt.percent(a['attendancePercent'])],
+    ],
+    'requests': [
+      [t('total'), '${rq['total']}'], [t('status_approved'), '${rq['approved']}'], [t('status_rejected'), '${rq['rejected']}'],
+      [t('status_pending'), '${rq['pending']}'], [t('hourly_permissions'), '${rq['hourlyPermissions']}'], [t('absence_requests'), '${rq['absenceRequests']}'],
+    ],
+    'kpi': k == null ? [[t('no_kpis_assigned'), '']] : [
+      [t('kpi_status'), t('status_${sm.s('kpiStatus')}')],
+      [t('monthly_target'), k['target'] == null ? t('mixed_units') : Fmt.num1(k['target'])],
+      [t('actual'), k['actual'] == null ? '—' : Fmt.num1(k['actual'])],
+      [t('achievement'), Fmt.percent(k['achievementPercent'])], [t('weighted_score'), Fmt.num1(k['weightedScore'])],
+      [t('change_vs_previous'), k['change'] == null ? '—' : Fmt.num1(k['change'])],
+      for (final it in k.list('items')) ['  ${it.s('nameAr')}', '${it['actual'] == null ? t('status_not_evaluated') : Fmt.num1(it['actual'])} / ${Fmt.num1(it['target'])}'],
+    ],
+    'evaluation': [
+      [t('manager_score'), Fmt.percent(ev['managerScore'])], [t('hr_score'), Fmt.percent(ev['hrScore'])],
+      if (ev.s('strengths').isNotEmpty) [t('strengths'), ev.s('strengths')],
+      if (ev.s('improvements').isNotEmpty) [t('areas_for_improvement'), ev.s('improvements')],
+      if (ev.s('recommendations').isNotEmpty) [t('manager_recommendations'), ev.s('recommendations')],
+    ],
+    'summary': [
+      [t('overall_performance'), Fmt.percent(sm['overallPercent'])],
+      [t('attendance_status'), t('status_${sm.s('attendanceStatus')}')],
+      [t('kpi_status'), t('status_${sm.s('kpiStatus')}')],
+      [t('evaluation_status'), t('status_${sm.s('evaluationStatus')}')],
+    ],
+  };
+}
+
+Future<void> printEmployeeReport(Map<String, dynamic> r, DateTime month, {BuildContext? context}) async {
+  final e = r.obj('employee')!;
+  if (context != null && docTemplatesPrintHere) {
+    try {
+      final sec = employeeReportSections(r);
+      if (await printWithTemplate(context, 'employee_monthly_report', sourceKey: 'monthly_report:${e.s('id')}:${Fmt.month(month)}',
+          title: '${t('monthly_report')} — ${e.s('fullName')}', values: {
+            'app_name': t('app_name'), 'employee_name': e.s('fullName'), 'month': Fmt.monthLabel(month),
+            'incomplete_note': r['complete'] == true ? '' : t('period_incomplete'),
+            'employee_code': e.s('code'), 'job_title': e.s('jobTitle'), 'team': e['teamName']?.toString() ?? '—',
+            ...sec,
+          })) { return; }
+    } catch (_) {}
+  }
   final theme = await _pdfTheme();
-  final e = r.obj('employee')!, a = r.obj('attendance')!, rq = r.obj('requests')!, k = r.obj('kpi'), ev = r.obj('evaluation')!, sm = r.obj('summary')!;
+  final a = r.obj('attendance')!, rq = r.obj('requests')!, k = r.obj('kpi'), ev = r.obj('evaluation')!, sm = r.obj('summary')!;
   final doc = pw.Document(theme: theme);
   doc.addPage(pw.MultiPage(
     pageFormat: PdfPageFormat.a4,
