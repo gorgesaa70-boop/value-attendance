@@ -28,13 +28,12 @@ import '../../core/ring_alert.dart';
 import '../pages/leave_summary.dart';
 import '../pages/advance_request_page.dart';
 import '../pages/commissions/commissions_page.dart';
-import '../pages/exclusive/exclusive_projects_page.dart' show SalesHubPage;
+import '../pages/exclusive/exclusive_projects_page.dart' show SalesHubPage, ProjectsPage;
 import '../pages/multi_company/kpi_page.dart';
 import '../pages/cash/cashbox_hub_page.dart';
 import '../pages/leads/leads_dashboard_page.dart';
 import '../pages/wallet/wallet_lists.dart' show openWalletNotification;
 import '../pages/custody/custody_assets_page.dart';
-import '../pages/projects/projects_hub.dart' show ProjectsPage;
 
 /// In-app notification center with an audible ring (no push service on the free plan):
 /// polls the API while the app runs (Android keeps running in the background during a shift),
