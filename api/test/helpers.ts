@@ -204,6 +204,22 @@ export async function legacyRows<T>(h: { db: Db }, fn: (q: Q) => Promise<T>): Pr
   });
 }
 
+/**
+ * Test fixtures only: payroll sheets AS PRODUCTION HOLDS THEM from before 093 (an approved sheet and its lines written
+ * directly, as older versions did) — the 093 guards are lifted for this one statement on the admin connection, then
+ * put back. Never in the API.
+ */
+export async function legacySheet(h: { db: Db }, sql: string, params: unknown[] = []) {
+  return h.db.tx(async (q) => {
+    const trg = (await q.query(`SELECT g.tgname, c.relname FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+      WHERE NOT g.tgisinternal AND g.tgname IN ('payroll_batches_guard', 'payroll_batch_lines_guard')`)).rows as { tgname: string; relname: string }[];
+    for (const t of trg) await q.query(`ALTER TABLE "${t.relname}" DISABLE TRIGGER "${t.tgname}"`);
+    const out = await q.query(sql, params);
+    for (const t of trg) await q.query(`ALTER TABLE "${t.relname}" ENABLE TRIGGER "${t.tgname}"`);
+    return out;
+  });
+}
+
 export interface Harness {
   db: Db; base: string; now: { value: Date }; server: Server; dbName: string;
   /** the in-memory R2 the harness installed (null when the suite chose its own storage) */

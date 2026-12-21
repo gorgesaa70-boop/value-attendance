@@ -1,7 +1,7 @@
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { harness, cast, insertEmployee, PW, confirmPayout, type Harness, asLead, approvedRequest } from './helpers.ts';
+import { harness, cast, insertEmployee, PW, confirmPayout, type Harness, asLead, approvedRequest, legacySheet } from './helpers.ts';
 import { advanceRecoveries, profitParts } from '../src/modules/cash.ts';
 import { computePayroll, loadRules } from '../src/modules/payroll-calc.ts';
 
@@ -51,14 +51,14 @@ describe('payroll settlement and advances', () => {
   async function batch(period: string) {
     const x = (await h.db.query(`SELECT id FROM payroll_batches WHERE period = $1 AND status <> 'cancelled'`, [period])).rows[0];
     if (x) return x.id as string;
-    return (await h.db.query(`INSERT INTO payroll_batches (period, status, prepared_by, submitted_at, decided_by, decided_at)
+    return (await legacySheet(h, `INSERT INTO payroll_batches (period, status, prepared_by, submitted_at, decided_by, decided_at)
       VALUES ($1, 'approved', $2, $4, $3, $4) RETURNING id`, [period, c.ids.hr, c.ids.owner, h.now.value])).rows[0].id as string; // frozen on the app's clock
   }
   /** an OLD-rule sheet line (whole net incl. commissions / work expenses), paid `paid` (default: in full) */
   async function legacyLine(empId: string, period: string, paid?: number, status = 'received') {
     const p: any = await computePayroll(h.db, empId, period, '2026-12-31', await loadRules(h.db));
     const b = await batch(period);
-    const l = (await h.db.query(`INSERT INTO payroll_batch_lines (batch_id, employee_id, snapshot, net_egp) VALUES ($1,$2,$3,$4) RETURNING id`,
+    const l = (await legacySheet(h, `INSERT INTO payroll_batch_lines (batch_id, employee_id, snapshot, net_egp) VALUES ($1,$2,$3,$4) RETURNING id`,
       [b, empId, JSON.stringify({ net: p.net, commissions: p.commissions, workExpenses: p.workExpenses }), Math.max(0, p.net)])).rows[0];
     await h.db.query(`INSERT INTO payouts (employee_id, kind, amount_egp, period, note, created_by, batch_line_id, status, received_at)
       VALUES ($1,'salary',$2,$3,'مرتب',$4,$5,$6,$7)`, [empId, paid ?? Math.max(0, p.net), period, c.ids.hr, l.id, status, status === 'received' ? new Date() : null]);
@@ -118,7 +118,7 @@ describe('payroll settlement and advances', () => {
     const b = await batch('2026-01-01');
     const p: any = await computePayroll(h.db, e.id, '2026-01-01', '2026-12-31', await loadRules(h.db));
     const salaryPart = r2(N(p.net) - N(p.commissions) - N(p.workExpenses));
-    const l = (await h.db.query(`INSERT INTO payroll_batch_lines (batch_id, employee_id, snapshot, net_egp) VALUES ($1,$2,$3,$4) RETURNING id`,
+    const l = (await legacySheet(h, `INSERT INTO payroll_batch_lines (batch_id, employee_id, snapshot, net_egp) VALUES ($1,$2,$3,$4) RETURNING id`,
       [b, e.id, JSON.stringify({ net: p.net, commissions: p.commissions, workExpenses: p.workExpenses }), p.net])).rows[0];
     await h.db.query(`INSERT INTO payouts (employee_id, kind, amount_egp, period, note, created_by, batch_line_id, status, received_at)
       VALUES ($1,'salary',$2,'2026-01-01','مرتب',$3,$4,'received',now())`, [e.id, salaryPart + 4000, c.ids.hr, l.id]);
