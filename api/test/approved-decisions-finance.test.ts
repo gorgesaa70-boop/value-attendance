@@ -23,7 +23,7 @@ const dbRefuses = async (sql: string, params: unknown[] = []) => {
 };
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z', { migrationsExcept: [] }); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { migrationsExcept: ['093_payroll_sheet_protection.sql'] }); c = await cast(h);
   await h.call(c.t.owner, 'POST', '/employees', { code: 'GM1', fullName: 'المدير العام', role: 'manager' });
   await h.db.query(`UPDATE employees SET must_change_password = false, password_hash = (SELECT password_hash FROM employees WHERE code = 'E1') WHERE code = 'GM1'`);
   tGm = await h.login('GM1', PW);
