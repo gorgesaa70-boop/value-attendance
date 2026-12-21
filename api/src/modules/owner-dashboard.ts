@@ -260,7 +260,8 @@ async function financeView(db: Db, a: any, t: string, range: number, from: strin
       pct: costs > 0 ? Math.min(1, income / costs) : income > 0 ? 1 : 0, center: costs > 0 ? (income / costs > 9.99 ? '+999٪' : `${Math.round((income / costs) * 100)}٪`) : (income > 0 ? '100٪' : '0٪'),
       centerSub: `${short(income)} من ${short(costs)}`,
       stats: [
-        { label: net >= 0 ? 'الربح' : 'العجز', value: Math.abs(net), format: 'money', tone: net >= 0 ? 'good' : 'bad' },
+        // F-14 (audit 2026-12-11): the dial's figure is the month's OPERATING surplus (earned salaries count), not «صافي المكتب»
+        { label: net >= 0 ? 'فائض تشغيلي' : 'عجز تشغيلي', value: Math.abs(net), format: 'money', tone: net >= 0 ? 'good' : 'bad' },
         { label: 'المطلوب يتغطى', value: Math.max(costs - income, 0), format: 'money' },
         { label: 'في اليوم', value: r2(Math.max(costs - income, 0) / daysLeft), format: 'money' },
       ],
