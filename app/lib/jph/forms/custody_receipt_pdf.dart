@@ -15,10 +15,13 @@ import 'package:pdf/widgets.dart' as pw;
 class CustodyReceiptTemplate {
   final int version;
   final Map<String, dynamic> spec;
-  final Uint8List background;
+  /// one image per page of the original (a one-page form: one)
+  final List<Uint8List> backgrounds;
   final pw.Font arabic;
   final pw.Font latin;
-  CustodyReceiptTemplate._(this.version, this.spec, this.background, this.arabic, this.latin);
+  CustodyReceiptTemplate._(this.version, this.spec, this.backgrounds, this.arabic, this.latin);
+
+  Uint8List get background => backgrounds.first;
 
   /// Template versions shipped with the app, per form (موبايل / كمبيوتر محمول). Add a new folder (v2, …) for a new
   /// version; never edit an old one.
@@ -26,6 +29,7 @@ class CustodyReceiptTemplate {
     'custody_receipt': {1: 'assets/forms/custody_receipt/v1/fields.json'},
     'laptop_receipt': {1: 'assets/forms/laptop_receipt/v1/fields.json'},
     'client_intro': {1: 'assets/forms/client_intro/v1/fields.json'},
+    'confidentiality': {1: 'assets/forms/confidentiality/v1/fields.json'},
   };
   static const versions = {1: 'assets/forms/custody_receipt/v1/fields.json'};
   static const latestVersion = 1;
@@ -42,10 +46,12 @@ class CustodyReceiptTemplate {
     final spec = jsonDecode(utf8.decode((await ld(path)).buffer.asUint8List())) as Map<String, dynamic>;
     final page = spec['page'] as Map<String, dynamic>;
     final font = spec['font'] as Map<String, dynamic>;
+    // a form of several pages lists one image per page (page.backgrounds); a one-page form has page.background
+    final paths = page['backgrounds'] is List ? (page['backgrounds'] as List).map((e) => '$e').toList() : ['${page['background']}'];
     final t = CustodyReceiptTemplate._(
       version,
       spec,
-      (await ld(page['background'] as String)).buffer.asUint8List(),
+      [for (final p in paths) (await ld(p)).buffer.asUint8List()],
       pw.Font.ttf(await ld(font['arabic'] as String)),
       pw.Font.ttf(await ld(font['latin'] as String)),
     );
@@ -59,7 +65,9 @@ class CustodyReceiptTemplate {
 
 final _arabic = RegExp(r'[؀-ۿ]');
 
+/// [x0, x1, top, bottom] or, on a form of several pages, [x0, x1, top, bottom, page] (page counted from 0)
 List<double> _box(Object? v) => (v as List).map((e) => (e as num).toDouble()).toList();
+int _page(List<double> b) => b.length > 4 ? b[4].toInt() : 0;
 
 /// Builds the filled document. [data] holds exactly the fields of the original form.
 Future<Uint8List> buildCustodyReceiptPdf(Map<String, dynamic> data, {int version = CustodyReceiptTemplate.latestVersion,
@@ -109,15 +117,22 @@ Future<Uint8List> buildCustodyReceiptPdf(Map<String, dynamic> data, {int version
     );
   }
 
-  final children = <pw.Widget>[
-    pw.Positioned(left: 0, top: 0, child: pw.Image(pw.MemoryImage(t.background), width: t.width, height: t.height, fit: pw.BoxFit.fill)),
+  // one stack per page of the original; every box says its page (a one-page form: all on page 0)
+  final pages = [
+    for (final bg in t.backgrounds)
+      <pw.Widget>[pw.Positioned(left: 0, top: 0, child: pw.Image(pw.MemoryImage(bg), width: t.width, height: t.height, fit: pw.BoxFit.fill))],
   ];
+  void add(List<double> b, pw.Widget w) => pages[_page(b).clamp(0, pages.length - 1)].add(w);
   final text = (t.spec['text'] as Map<String, dynamic>);
   final dateText = ((t.spec['dateText'] as Map?) ?? const {});
   // the dots under a filled value are covered with paper first
+  // the paper's colour under the dots, per page (a shaded table cell is not white); white when not given
+  final coverColors = (((t.spec['page'] as Map)['coverColors'] as List?) ?? const []).map((e) => PdfColor.fromHex('$e')).toList();
   void cover(List<double> b) {
     if (!erase) return;
-    children.add(pw.Positioned(left: b[0] - 0.6, top: b[3] - 4.6, child: pw.Container(width: b[1] - b[0] + 1.2, height: 5.0, color: PdfColors.white)));
+    final p = _page(b);
+    final paper = p < coverColors.length ? coverColors[p] : PdfColors.white;
+    add(b, pw.Positioned(left: b[0] - 0.6, top: b[3] - 4.6, child: pw.Container(width: b[1] - b[0] + 1.2, height: 5.0, color: paper)));
     // (a new widget each time: a pdf widget remembers where it was laid out, so one instance cannot be reused)
   }
   for (final e in text.entries) {
@@ -128,7 +143,11 @@ Future<Uint8List> buildCustodyReceiptPdf(Map<String, dynamic> data, {int version
     }
     if (v.trim().isNotEmpty) {
       cover(_box(e.value));
-      children.add(field(_box(e.value), v));
+      // the rest of the same dotted line where it wrapped onto the next line
+      for (final extra in (((t.spec['alsoCover'] as Map?)?[e.key] as List?) ?? const [])) {
+        cover(_box(extra));
+      }
+      add(_box(e.value), field(_box(e.value), v));
     }
   }
   final dates = ((t.spec['dates'] as Map?) ?? const {}).cast<String, dynamic>();
@@ -139,12 +158,11 @@ Future<Uint8List> buildCustodyReceiptPdf(Map<String, dynamic> data, {int version
     for (final k in const ['day', 'month', 'year']) {
       cover(_box(parts[k]));
     }
-    children
-      ..add(field(_box(parts['day']), d.day.toString().padLeft(2, '0'), centred: true))
-      ..add(field(_box(parts['month']), d.month.toString().padLeft(2, '0'), centred: true))
-      ..add(field(_box(parts['year']), '${d.year}', centred: true));
+    add(_box(parts['day']), field(_box(parts['day']), d.day.toString().padLeft(2, '0'), centred: true));
+    add(_box(parts['month']), field(_box(parts['month']), d.month.toString().padLeft(2, '0'), centred: true));
+    add(_box(parts['year']), field(_box(parts['year']), '${d.year}', centred: true));
   }
-  final checks = (t.spec['checks'] as Map<String, dynamic>);
+  final checks = ((t.spec['checks'] as Map?) ?? const {}).cast<String, dynamic>();
   final accessories = ((data['accessories'] as List?) ?? const []).map((e) => '$e').toSet();
   for (final e in checks.entries) {
     final k = e.key.split(':');
@@ -155,14 +173,16 @@ Future<Uint8List> buildCustodyReceiptPdf(Map<String, dynamic> data, {int version
         : v is List
             ? v.map((e) => '$e').contains(k[1])
             : '${v ?? ''}' == k[1];
-    if (on) children.add(tick(_box(e.value)));
+    if (on) add(_box(e.value), tick(_box(e.value)));
   }
 
   final doc = pw.Document(title: '${t.spec['title'] ?? 'استمارة استلام عهدة'}', creator: 'VALUNIVO');
-  doc.addPage(pw.Page(
-    pageFormat: PdfPageFormat(t.width, t.height, marginAll: 0),
-    margin: pw.EdgeInsets.zero,
-    build: (_) => pw.SizedBox(width: t.width, height: t.height, child: pw.Stack(children: children)),
-  ));
+  for (final children in pages) {
+    doc.addPage(pw.Page(
+      pageFormat: PdfPageFormat(t.width, t.height, marginAll: 0),
+      margin: pw.EdgeInsets.zero,
+      build: (_) => pw.SizedBox(width: t.width, height: t.height, child: pw.Stack(children: children)),
+    ));
+  }
   return doc.save();
 }

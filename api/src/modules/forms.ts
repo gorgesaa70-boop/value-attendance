@@ -30,7 +30,11 @@ const canManage = (a: Actor) => has(a, 'documents.manage') || can(a, 'employee.e
 const canReadAll = (a: Actor) => canManage(a) || has(a, 'documents.read') || has(a, 'employee.read_all');
 /** HR / المدير / the owner may delete an earlier form. */
 const canDelete = (a: Actor) => has(a, 'forms.delete');
-const FORM_PREFIXES = [FILE_PREFIX, 'laptop-receipt-', 'client-intro-'];
+/** إقرار وتعهد بالمحافظة على سرية المعلومات — its own template, title and numbering. */
+const CONF_TEMPLATE = 'confidentiality';
+const CONF_PREFIX = 'confidentiality-';
+const CONF_TITLE = 'إقرار سرية المعلومات';
+const FORM_PREFIXES = [FILE_PREFIX, 'laptop-receipt-', 'client-intro-', CONF_PREFIX];
 
 /** Next number for a form kind — from a counter, so a deleted form's number is never given again. */
 async function nextNumber(q: Q, prefix: string): Promise<number> {
@@ -303,6 +307,75 @@ export const formsModule: Module = (r, { db }) => {
         FROM employee_documents d JOIN employees u ON u.id = d.uploaded_by
        WHERE ${where} ORDER BY d.created_at DESC LIMIT 500`, vals);
     return ok({ forms: rows.rows.map(shapeRecord), canPickSales: canManage(a), canDelete: canDelete(a), canFilterEmployees: canReadAll(a) });
+  });
+
+  // ------------------------------------------------------------------ استمارات ← سرية المعلومات
+  /**
+   * إقرار وتعهد بالمحافظة على سرية المعلومات: the employee's data is filled from the system (name, code, job, department,
+   * joining date — all still editable); the national ID number is not kept in the system, so it is typed (or left for the
+   * paper). Signatures, the fingerprint and the company's stamp are done by hand on the printed copy. Saved like the custody
+   * receipts: one permanent record, numbered, never overwritten.
+   */
+  r.get('/forms/confidentiality/prefill/:employeeId', async (req) => {
+    const a = await authenticate(db, req);
+    if (!canManage(a)) throw forbidden();
+    if (!isUuid(req.params.employeeId)) throw notFound();
+    const p = await one(db, `
+      SELECT e.full_name AS "employeeName", e.code AS "employeeCode", e.job_title AS "jobTitle",
+             COALESCE(d.name_ar, '') AS "department", to_char(e.joining_date, 'YYYY-MM-DD') AS "startDate"
+        FROM employees e LEFT JOIN departments d ON d.id = e.department_id
+       WHERE e.id = $1`, [req.params.employeeId]);
+    if (!p) throw notFound();
+    return ok({ prefill: p, template: CONF_TEMPLATE, templateVersion: 1 });
+  });
+
+  r.post('/forms/confidentiality', async (req) => {
+    const a = await authenticate(db, req);
+    if (!canManage(a)) throw forbidden();
+    const b = obj(req.body);
+    const employeeId = typeof b.employeeId === 'string' ? b.employeeId : '';
+    if (!isUuid(employeeId)) throw invalid('Choose the employee', { field: 'employeeId' });
+    const d = obj(b.data);
+    const nationalId = text(d, 'nationalId', 20).replace(/\s+/g, '').replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x660));
+    if (nationalId && !/^\d{14}$/.test(nationalId)) throw invalid('The national ID is 14 digits', { field: 'nationalId' });
+    // أولاً: بيانات الموظف · بيانات التوقيع والاعتماد — exactly the original's fields
+    const data = {
+      employeeName: text(d, 'employeeName', 80, true),
+      nationalId,
+      jobTitle: text(d, 'jobTitle', 60),
+      department: text(d, 'department', 60),
+      startDate: typeof d.startDate === 'string' && d.startDate.trim() ? isoDate(d, 'startDate') : '',
+      employeeCode: text(d, 'employeeCode', 20),
+      signEmployeeName: text(d, 'signEmployeeName', 80),
+      signDate: isoDate(d, 'signDate'),
+      officialName: text(d, 'officialName', 80),
+      officialTitle: text(d, 'officialTitle', 60),
+    };
+    if (!data.signEmployeeName) data.signEmployeeName = data.employeeName;
+    const row = await db.tx(async (q) => {
+      const emp = await one(q, `SELECT id FROM employees WHERE id = $1`, [employeeId]);
+      if (!emp) throw invalid('Choose the employee', { field: 'employeeId' });
+      await q.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`forms:${CONF_TEMPLATE}`]);
+      const number = await nextNumber(q, CONF_PREFIX);
+      const body = { template: CONF_TEMPLATE, templateVersion: 1, number, data, createdBy: a.id, createdAt: new Date().toISOString() };
+      const x = await insertForm(q, { employeeId, title: `${CONF_TITLE} رقم ${number}`, fileName: `${CONF_PREFIX}${number}.json`, body, by: a.id });
+      await audit(q, a.id, `forms.${CONF_TEMPLATE}.create`, 'employee_document', x.id, undefined, { employeeId, number, templateVersion: 1 });
+      return { ...x, created_by_name: a.fullName };
+    });
+    return ok({ form: shapeRecord(row) }, 201);
+  });
+
+  /** Earlier confidentiality forms, newest first. HR / the management see all; an employee sees his own. */
+  r.get('/forms/confidentiality', async (req) => {
+    const a = await authenticate(db, req);
+    const vals: unknown[] = [`${CONF_PREFIX}%`];
+    let where = `d.kind = 'other' AND d.file_name LIKE $1 AND d.employee_id IS NOT NULL`;
+    if (!canReadAll(a)) { vals.push(a.id); where += ` AND d.employee_id = $2`; }
+    const rows = await db.query(`
+      SELECT d.id, d.employee_id, d.title, d.content, ${FORM_DATA}, d.created_at, u.full_name AS created_by_name, e.full_name AS employee_name
+        FROM employee_documents d JOIN employees u ON u.id = d.uploaded_by JOIN employees e ON e.id = d.employee_id
+       WHERE ${where} ORDER BY d.created_at DESC LIMIT 500`, vals);
+    return ok({ forms: rows.rows.map((x) => ({ ...shapeRecord(x), employeeName: x.employee_name })), canDelete: canDelete(a) });
   });
 
   // ------------------------------------------------------------------ delete an earlier form

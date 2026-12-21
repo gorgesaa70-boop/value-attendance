@@ -67,3 +67,25 @@ Future<bool> printClientIntroWithTemplate(BuildContext context, Map<String, dyna
     return false;
   }
 }
+
+/// إقرار سرية المعلومات (confidentiality) for its template in قوالب مستندات التطبيق — the saved form's own data
+Map<String, dynamic> confidentialityTemplateValues(Map<String, dynamic> form) {
+  final d = ((form['data'] as Map?) ?? const {}).cast<String, dynamic>();
+  return {
+    'employee_name': _s(d['employeeName']), 'national_id': _s(d['nationalId']), 'job_title': _s(d['jobTitle']),
+    'department': _s(d['department']), 'start_date': _s(d['startDate']), 'employee_code': _s(d['employeeCode']),
+    'sign_employee_name': _s(d['signEmployeeName']), 'sign_date': _s(d['signDate']),
+    'official_name': _s(d['officialName']), 'official_title': _s(d['officialTitle']),
+  };
+}
+
+/// the confidentiality form with its published template → true; false: print the built-in original
+Future<bool> printConfidentialityWithTemplate(BuildContext context, Map<String, dynamic> form) async {
+  if (!docTemplatesPrintHere) return false;
+  try {
+    return await printWithTemplate(context, 'confidentiality', sourceKey: 'confidentiality:${form['id'] ?? form['number'] ?? ''}',
+        title: '${form['title'] ?? 'إقرار سرية المعلومات'}', values: confidentialityTemplateValues(form));
+  } catch (_) {
+    return false;
+  }
+}

@@ -327,7 +327,9 @@ export const RUNTIME_DELETE_TABLES = ['web_push_subscriptions', 'role_permission
   // proposed 086 (expense groups / categories): granted once the table exists — as db/roles/valunivo_app_least_privilege.sql
   'expense_group_categories',
   // «إنجاز» a repeated lead (leads.ts duplicate-resolve): the repeat — or the original — goes with its own records
-  'leads', 'lead_actions', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp'];
+  'leads', 'lead_actions', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp',
+  // a stopped WhatsApp business number deleted from its card (its conversations and media rows with it; 134 grants it)
+  'whatsapp_numbers', 'whatsapp_conversations', 'whatsapp_media'];
   // (122's meta_project_assets / meta_ad_sets: no longer deleted from since 124 — no campaign builder, no project assets)
 const APP_ROLE = 'va_app_test', APP_PW = 'app-role-test-only';
 /** DELETE on the runtime tables that exist now (idempotent) — like rerunning the role script after a migration */

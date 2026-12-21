@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../../core/api.dart' show kApiBaseUrl;
 import '../../widgets/glass_ui.dart';
+import '../../widgets/filter_tab.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../services/uuid_v4.dart';
 import 'leads_api.dart';
@@ -352,6 +353,29 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
     if (ok) _load();
   }
 
+  /// only a stopped number can go: its leads and messages stay on their leads
+  Future<void> _delete(Map<String, dynamic> n) async {
+    if (n['active'] == true) {
+      JphUi.toast(context, {'success': false, 'message': tr('اوقف الرقم الأول (زرار إيقاف) وبعدين احذفه')});
+      return;
+    }
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${tr('حذف الرقم')} ${n['companyName']}؟'),
+        content: Text(tr('الرقم هيتشال من البرنامج. الليدز ورسايلهم فاضلين زي ما هم، بس الرقم مش هيستقبل تاني لحد ما يتضاف من جديد.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('رجوع'))),
+          FilledButton(style: FilledButton.styleFrom(backgroundColor: Ar.red), onPressed: () => Navigator.pop(ctx, true), child: Text(tr('احذف'))),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    final r = await lpost('/integrations/whatsapp/numbers/${n['id']}', {}, ok: tr('اتحذف الرقم'), method: 'delete');
+    if (mounted) JphUi.toast(context, r);
+    _load();
+  }
+
   Widget _number(Map<String, dynamic> n) => Container(
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.all(10),
@@ -373,11 +397,12 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
           if ('${n['lastError'] ?? ''}'.isNotEmpty) Text('${n['lastError']}', style: const TextStyle(color: Ar.red, fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
-            dirBtn(isDark, tr('فحص وتفعيل'), Icons.link_rounded, () => _do('numbers/${n['id']}/connect', {}, tr('الرقم متوصل ✅')), primary: true),
-            dirBtn(isDark, tr('التوزيع'), Icons.switch_account_rounded, () => _route(n)),
-            dirBtn(isDark, tr('تعديل'), Icons.edit_rounded, () => _edit(n)),
-            dirBtn(isDark, n['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded,
+            filterTabBtn(isDark, tr('فحص وتفعيل'), Icons.link_rounded, () => _do('numbers/${n['id']}/connect', {}, tr('الرقم متوصل ✅')), primary: true),
+            filterTabBtn(isDark, tr('التوزيع'), Icons.switch_account_rounded, () => _route(n)),
+            filterTabBtn(isDark, tr('تعديل'), Icons.edit_rounded, () => _edit(n)),
+            filterTabBtn(isDark, n['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded,
                 () => _do('numbers', {'id': n['id'], 'active': n['active'] != true}, tr('اتحفظ ✅'))),
+            filterTabBtn(isDark, tr('حذف'), Icons.delete_outline_rounded, () => _delete(n), color: Ar.red),
           ]),
         ]),
       );
@@ -412,9 +437,9 @@ class _WhatsAppNumbersCardState extends State<WhatsAppNumbersCard> {
       if (c('pending') + c('mediaPending') > 0) Text('${tr('في الانتظار')}: ${c('pending') + c('mediaPending')}', style: TextStyle(color: JphUi.sub(isDark))),
       const SizedBox(height: 8),
       Wrap(spacing: 8, runSpacing: 8, children: [
-        dirBtn(isDark, tr('ضيف رقم'), Icons.add_rounded, () => _edit(), primary: numbers.isEmpty),
+        filterTabBtn(isDark, tr('ضيف رقم'), Icons.add_rounded, () => _edit(), primary: numbers.isEmpty),
         if (c('dead') + c('mediaFailed') > 0)
-          dirBtn(isDark, '${tr('عيد اللي فشل')} (${c('dead') + c('mediaFailed')})', Icons.refresh_rounded, () => _do('retry', {}, tr('اتعادت المحاولة'))),
+          filterTabBtn(isDark, '${tr('عيد اللي فشل')} (${c('dead') + c('mediaFailed')})', Icons.refresh_rounded, () => _do('retry', {}, tr('اتعادت المحاولة'))),
       ]),
     ]);
   }

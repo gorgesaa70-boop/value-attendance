@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
-import { hasTable, one, type Db, type Q } from '../db.ts';
+import { hasColumn, hasTable, one, type Db, type Q } from '../db.ts';
 import { AppError, forbidden, invalid, notFound } from '../http/errors.ts';
 import { isUuid, obj, oneOf, str } from '../http/validate.ts';
 import type { Req } from '../http/router.ts';
@@ -109,12 +109,15 @@ interface Ad { platform: 'facebook' | 'instagram' | 'meta'; adId: string | null;
 async function readAd(db: Db, number: any, r: Record<string, unknown>, lastTry: boolean): Promise<Ad> {
   const x: Ad = { platform: platformOf(r.source_url), adId: metaId(r.ad_id) ?? (String(r.source_type ?? '') === 'ad' ? metaId(r.source_id) : null),
     adsetId: metaId(r.adset_id), metaCampaignId: metaId(r.campaign_id), campaign: null };
+  // 133: the ad written on one of our campaigns by the office (its ad account is not shared with us): that campaign, without asking Meta
+  if (x.adId && await hasColumn(db, 'lead_campaigns', 'meta_ad_ids'))
+    x.campaign = await one(db, `SELECT * FROM lead_campaigns WHERE $1 = ANY(meta_ad_ids) AND active LIMIT 1`, [x.adId]);
   if (x.adId && !x.metaCampaignId) {
     // an ad the marketing companies' sync already knows, else Meta itself
     const known = await one(db, `SELECT s.meta_adset_id, c.meta_campaign_id FROM meta_ads d JOIN meta_ad_sets s ON s.id = d.ad_set_id
         JOIN meta_ad_campaigns c ON c.id = s.campaign_id WHERE d.meta_ad_id = $1`, [x.adId]);
     x.adsetId ??= metaId(known?.meta_adset_id); x.metaCampaignId = metaId(known?.meta_campaign_id);
-    if (!x.metaCampaignId) {
+    if (!x.metaCampaignId && !x.campaign) {
       const office = unseal((await one(db, `SELECT access_token FROM integrations WHERE source = 'meta'`))?.access_token);
       let failed: unknown = null;
       for (const token of [...new Set([office, tokenOf(number)])].filter((t): t is string => !!t)) {
@@ -128,7 +131,7 @@ async function readAd(db: Db, number: any, r: Record<string, unknown>, lastTry: 
       if (failed && !lastTry) throw failed;
     }
   }
-  if (x.metaCampaignId) x.campaign = await one(db, `SELECT * FROM lead_campaigns WHERE $1 = ANY(meta_campaign_ids) AND active`, [x.metaCampaignId]);
+  if (x.metaCampaignId && !x.campaign) x.campaign = await one(db, `SELECT * FROM lead_campaigns WHERE $1 = ANY(meta_campaign_ids) AND active`, [x.metaCampaignId]);
   return x;
 }
 
@@ -582,6 +585,29 @@ export const whatsappModule: Module = (r, { db, clock }) => {
       await db.query(`UPDATE whatsapp_numbers SET last_error = $2 WHERE id = $1`, [n.id, why]);
       throw new AppError('conflict', `Meta: ${why}`, { reason: 'meta_refused' });
     }
+  });
+
+  /** removes a number that is no longer used (a test number, one moved away). Only a stopped one: the live number is never one click away.
+   *  The leads and every message stay on their leads; only the number's conversations go (the messages lose which company they came to),
+   *  its touches keep the ad without the number, and the file records go (a stored file stays in the lead's attachments, on R2). */
+  r.delete('/integrations/whatsapp/numbers/:id', async (req) => {
+    const a = await admin(req);
+    const n = isUuid(req.params.id) ? await one(db, `SELECT * FROM whatsapp_numbers WHERE id = $1`, [req.params.id]) : null;
+    if (!n) throw notFound();
+    if (n.active) throw new AppError('conflict', 'وقّف الرقم الأول، وبعدين امسحه', { reason: 'number_active' });
+    const gone = await db.tx(async (q) => {
+      const conv = await q.query(`SELECT id FROM whatsapp_conversations WHERE number_id = $1`, [n.id]);
+      const ids = conv.rows.map((x) => x.id as string);
+      const messages = ids.length ? (await q.query(`UPDATE lead_whatsapp SET conversation_id = NULL WHERE conversation_id = ANY($1::uuid[])`, [ids])).rowCount ?? 0 : 0;
+      await q.query(`DELETE FROM whatsapp_media WHERE number_id = $1`, [n.id]);
+      await q.query(`UPDATE lead_touches SET number_id = NULL WHERE number_id = $1`, [n.id]);
+      await q.query(`DELETE FROM whatsapp_conversations WHERE number_id = $1`, [n.id]);
+      await q.query(`DELETE FROM whatsapp_numbers WHERE id = $1`, [n.id]);
+      await audit(q, a.id, 'integration.whatsapp_number_delete', 'whatsapp_number', n.id, undefined,
+        { phoneNumberId: n.phone_number_id, wabaId: n.waba_id, company: n.company_name, conversations: ids.length, messages } as any);
+      return { conversations: ids.length, messages };
+    });
+    return ok({ deleted: true, ...gone });
   });
 
   /** the dead letters and the failed files go back to the queue */
