@@ -1,8 +1,10 @@
 // The 4-database split tool (phase 3 of «خطة تقسيم فاليو نيفو على 4 قواعد بيانات»). See tools/split/README.md.
-//   cd api && npx tsx ../tools/split/split.mts <targets|schema|prepare|copy|verify|verify-after-switch|orphans|reverse-dry|reverse|verify-reverse|migrate>
+//   cd api && npx tsx ../tools/split/split.mts <targets|schema|prepare|copy|verify|verify-after-switch|orphans|reverse-dry|reverse|verify-reverse|migrate-dry|migrate>
 //   «targets»: read-only preflight — which endpoint / database / role / server each URL reaches (no secret printed).
+//   «migrate-dry»: read-only — the migrations «migrate» would apply to each database.
 // SPLIT_PIN_FILE (optional; the workflow always sets it): JSON naming the ONLY endpoint + database each URL may reach and the
-//   endpoints none may (production). Any other URL, or a pooled one, is refused before a connection is opened.
+//   endpoints none may (production), and optionally its user and port (a Supabase pooler host is shared by all projects;
+//   the user names the project). Any other URL, or a pooled one, is refused before a connection is opened.
 // The source is always opened read-only (default_transaction_read_only=on, for pg_dump too) and checked to be so.
 // Connections (owner / migration role; never printed):
 //   SPLIT_SOURCE_URL                     the single database (a Neon BRANCH of valunivo-attendance-eu while testing)
@@ -12,16 +14,16 @@
 import { readFileSync } from 'node:fs';
 import { createDb, type Db } from '../../api/src/db.ts';
 import { DOMAINS, type Domain } from '../../api/src/db-domains.ts';
-import { cloneSchema, prepare, copy, verify, orphans, reverse, verifyReverse, migrateSplit, type Targets } from '../../api/src/split/tool.ts';
+import { cloneSchema, prepare, copy, verify, orphans, reverse, verifyReverse, migrateSplit, pendingMigrations, type Targets } from '../../api/src/split/tool.ts';
 
 const mode = process.argv[2] ?? '';
 const flags = new Set(process.argv.slice(3));
-const MODES = ['targets', 'schema', 'prepare', 'copy', 'verify', 'verify-after-switch', 'orphans', 'reverse-dry', 'reverse', 'verify-reverse', 'migrate'];
+const MODES = ['targets', 'schema', 'prepare', 'copy', 'verify', 'verify-after-switch', 'orphans', 'reverse-dry', 'reverse', 'verify-reverse', 'migrate-dry', 'migrate'];
 if (!MODES.includes(mode)) { console.error(`usage: split.mts <${MODES.join('|')}> [--apply-deletes]`); process.exit(2); }
 
 const VAR: Record<Domain, string> = { core: 'SPLIT_URL_CORE', crm: 'SPLIT_URL_CRM', finance: 'SPLIT_URL_FINANCE', realestate: 'SPLIT_URL_REALESTATE' };
 const env = (k: string) => { const v = process.env[k]; if (!v) { console.error(`${k} is not set`); process.exit(2); } return v; };
-const needsSource = mode !== 'orphans' && mode !== 'migrate';
+const needsSource = !['orphans', 'migrate-dry', 'migrate'].includes(mode);
 const sourceUrl = needsSource ? env('SPLIT_SOURCE_URL') : '';
 const urls = Object.fromEntries(DOMAINS.map((d) => [d, env(VAR[d])])) as Record<Domain, string>;
 
@@ -36,14 +38,17 @@ for (const [k, u] of [['SPLIT_SOURCE_URL', sourceUrl] as const, ...DOMAINS.map((
 }
 // pinned endpoints: the URL's host (ep-…, never the -pooler host) and database must be exactly the pinned ones
 const endpointOf = (u: string) => new URL(u).hostname.split('.')[0];
+interface Pin { endpoint: string; database: string; user?: string; port?: string }
 if (process.env.SPLIT_PIN_FILE) {
-  const pin = JSON.parse(readFileSync(process.env.SPLIT_PIN_FILE, 'utf8')) as { forbidden: string[]; source: { endpoint: string; database: string } } & Record<Domain, { endpoint: string; database: string }>;
+  const pin = JSON.parse(readFileSync(process.env.SPLIT_PIN_FILE, 'utf8')) as { forbidden: string[]; source: Pin } & Record<Domain, Pin>;
   for (const [k, u, want] of [['SPLIT_SOURCE_URL', sourceUrl, pin.source] as const, ...DOMAINS.map((d) => [VAR[d], urls[d], pin[d]] as const)]) {
     if (!u) continue;
     const ep = endpointOf(u); const db = new URL(u).pathname.slice(1);
     if (ep.endsWith('-pooler')) { console.error(`${k}: a pooled host — use the direct (unpooled) one; refused`); process.exit(2); }
     if (pin.forbidden.some((f) => ep === f || ep.startsWith(`${f}-`))) { console.error(`${k} points at a FORBIDDEN endpoint (production) — refused`); process.exit(2); }
     if (ep !== want.endpoint || db !== want.database) { console.error(`${k} is ${ep}/${db}, not the pinned ${want.endpoint}/${want.database} — refused`); process.exit(2); }
+    if (want.user && decodeURIComponent(new URL(u).username) !== want.user) { console.error(`${k}: not the pinned user ${want.user} — refused`); process.exit(2); }
+    if (want.port && (new URL(u).port || '5432') !== want.port) { console.error(`${k}: not the pinned port ${want.port} — refused`); process.exit(2); }
   }
   console.log(`pinned targets: all ${needsSource ? 5 : 4} URLs match ${process.env.SPLIT_PIN_FILE}`);
 }
@@ -100,6 +105,7 @@ try {
       break;
     }
     case 'verify-reverse': { const r = await verifyReverse(source!, targets); print(r); failed = !r.ok; break; }
+    case 'migrate-dry': print(await pendingMigrations(targets)); break;
     case 'migrate': await migrateSplit(targets, log); break;
   }
 } catch (e: any) {
