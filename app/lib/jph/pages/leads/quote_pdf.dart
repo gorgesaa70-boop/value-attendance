@@ -12,6 +12,7 @@ import 'package:provider/provider.dart';
 import '../../services/app_controller.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/doc_logos.dart';
+import '../doc_templates/doc_print.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../widgets/side_sheet.dart';
 import 'leads_api.dart';
@@ -40,7 +41,45 @@ Future<void> showQuote(BuildContext context, bool isDark, Map<String, dynamic> l
     downPct: (double.tryParse(down.text.trim()) ?? 0).clamp(0, 100).toDouble(),
     years: (int.tryParse(years.text.trim()) ?? 0).clamp(0, 15), every: every,
   );
+  if (await printLeadQuoteWithTemplate(context, q) || !context.mounted) return;
   await pushSide(context, QuotePage(quote: q));
+}
+
+/// the quote with its published template (قوالب الاستمارات ← عرض سعر لعميل) → true; false: the built-in PDF.
+/// The values are exactly what the built-in quote writes, from the same [Quote].
+Future<bool> printLeadQuoteWithTemplate(BuildContext context, Quote q) async {
+  if (!docTemplatesPrintHere) return false;
+  try {
+    final logo = await companyLogoDataUrl();
+    final company = await DocLogos.companyName();
+    if (!context.mounted) return false;
+    final u = q.unit, now = DateTime.now(), sched = q.schedule();
+    final everyAr = {1: tr('شهري'), 3: tr('كل 3 شهور'), 6: tr('كل 6 شهور'), 12: tr('سنوي')}[q.every] ?? '';
+    return await printWithTemplate(context, 'lead_quote',
+        sourceKey: 'lead_quote:${q.lead['id'] ?? ''}:${u['id'] ?? u['unitNo'] ?? ''}',
+        title: 'عرض سعر - ${q.lead['fullName']} - ${u['unitNo']}',
+        values: {
+          'company_name': company, 'company_logo': logo, 'date': '${now.day}/${now.month}/${now.year}',
+          'client_name': '${q.lead['fullName'] ?? ''}', 'project_name': '${u['projectName'] ?? ''}',
+          'unit_desc': [
+            '${u['unitNo']}',
+            if ('${u['unitType'] ?? ''}'.isNotEmpty) '${u['unitType']}',
+            if ('${u['floor'] ?? ''}'.isNotEmpty) 'دور ${u['floor']}',
+            if (u['area'] != null) '${u['area']} م²',
+          ].join(' — '),
+          'sales_name': '${lm(q.lead['assignedTo'])['name'] ?? ''}',
+          'price': _group(q.price),
+          'discount_line': q.discountPct > 0 ? '${q.discountPct}% — السعر بعد الخصم ${_group(q.net)} جنيه' : '',
+          'down_line': '${q.downPct}% = ${_group(q.downAmount)} جنيه',
+          'installments_line': q.count > 0 ? '${q.count} قسط $everyAr — القسط ${_group(q.installment)} جنيه على ${q.years} سنين' : '',
+          'schedule': sched.isEmpty ? <List<String>>[] : [
+            [tr('المقدم'), tr('عند الحجز'), _group(q.downAmount)],
+            for (var i = 0; i < sched.length; i++) ['${i + 1}', '${sched[i].$1.month}/${sched[i].$1.year}', _group(sched[i].$2)],
+          ],
+        });
+  } catch (_) {
+    return false; // the built-in quote
+  }
 }
 
 class Quote {

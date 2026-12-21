@@ -22,6 +22,7 @@ npx tsx ../tools/split/split.mts <mode>
 | `reverse-dry` | after the switch: what the four hold that the single database does not (new / changed / deleted rows), counted | — |
 | `reverse` | writes those new and changed rows back into the single database (parents first, all four); deleted rows only listed, unless `--apply-deletes` (then 122 archives each one first; refused without the archive) | single database |
 | `verify-reverse` | after `reverse`: every row the four own is in the single database, unchanged | — |
+| `migrate-dry` | read-only: the migrations `migrate` would apply to each database | targets |
 | `migrate` | the split's migration runner: `db/migrations` in each database, then its layout again | targets |
 
 The same database given twice (e.g. one variable pasted in two places) is refused. pg_dump / psql must be at least the

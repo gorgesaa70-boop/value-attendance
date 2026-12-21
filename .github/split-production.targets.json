@@ -1,0 +1,9 @@
+{
+  "comment": "Since 2026-12-16 the live core is on Supabase (session pooler; its host is shared by every project, so the user, which names the project, and the port are pinned too); the old Neon core is refused. PRODUCTION cutover (2026-12-14). Source = production neondb, read-only (frozen during the maintenance window). Targets = the four new empty production databases. The test drill endpoints are forbidden here.",
+  "forbidden": ["ep-tiny-cloud-bh86tibv", "ep-gentle-union-bgnh3fab", "ep-green-leaf-bg2awob8", "ep-twilight-mountain-bgpqrr5j"],
+  "source":     { "endpoint": "ep-odd-cloud-bhz3q2he",    "database": "neondb" },
+  "core":       { "endpoint": "aws-0-eu-central-1",       "database": "valunivo_core", "user": "postgres.qutpgxvdkbynjnttaury", "port": "5432" },
+  "crm":        { "endpoint": "ep-wild-hall-bggjg2g5",    "database": "valunivo_crm" },
+  "finance":    { "endpoint": "ep-dawn-mountain-bgayi5j3", "database": "valunivo_finance" },
+  "realestate": { "endpoint": "ep-cool-wind-bgama24j",    "database": "valunivo_realestate" }
+}
