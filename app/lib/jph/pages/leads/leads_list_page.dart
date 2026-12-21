@@ -11,6 +11,7 @@ import 'lead_page.dart';
 import 'leads_api.dart';
 import 'leads_extra.dart';
 import 'leads_import.dart';
+import 'leads_whatsapp.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../../widgets/app_search_field.dart';
 
@@ -19,7 +20,9 @@ import '../../widgets/app_search_field.dart';
 class LeadsListPage extends StatefulWidget {
   final String tab;
   final String? stage, rating;
-  const LeadsListPage({super.key, this.tab = 'all', this.stage, this.rating});
+  /// one number of the dashboard's strip (calls / whatsapp / created / answered / noAnswer / responded) and its label
+  final String? activity, activityTitle;
+  const LeadsListPage({super.key, this.tab = 'all', this.stage, this.rating, this.activity, this.activityTitle});
 
   @override
   State<LeadsListPage> createState() => _LeadsListPageState();
@@ -28,8 +31,9 @@ class LeadsListPage extends StatefulWidget {
 class _LeadsListPageState extends State<LeadsListPage> {
   late String _tab = widget.tab;
   late String? _stage = widget.stage;
-  String? _project, _channel, _person;
+  String? _project, _channel, _campaign, _person, _source;
   late String? _rating = widget.rating;
+  late String? _activity = widget.activity;
   final _q = TextEditingController();
   Timer? _debounce;
   bool _loading = true;
@@ -59,7 +63,7 @@ class _LeadsListPageState extends State<LeadsListPage> {
     final seq = ++_seq;
     setState(() => _loading = true);
     final r = await lget('/leads', {
-      'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'assignedTo': _person, 'rating': _rating,
+      'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'campaignId': _campaign, 'assignedTo': _person, 'rating': _rating, 'activity': _activity, 'source': _source,
       'q': _q.text.trim(), 'page': '$_page', 'size': '30',
     });
     if (!mounted || seq != _seq) return; // a late answer for an older filter
@@ -216,11 +220,26 @@ class _LeadsListPageState extends State<LeadsListPage> {
                       }, count: (_stages[s.key] as num?)?.toInt() ?? 0, dot: stageColor(s.key)),
                   ]),
                 ),
-                if (_project != null || _channel != null || _person != null || _rating != null)
+                if (_source != null || _activity != null || _project != null || _channel != null || _campaign != null || _person != null || _rating != null)
                   Wrap(spacing: 6, children: [
                     if (_project != null)
                       InputChip(label: Text(_name('projects', _project)), onDeleted: () {
                         _project = null;
+                        _load();
+                      }),
+                    if (_activity != null)
+                      InputChip(label: Text(widget.activityTitle ?? _activity!), onDeleted: () {
+                        _activity = null;
+                        _load();
+                      }),
+                    if (_source != null)
+                      InputChip(label: Text(leadSources[_source] ?? ''), onDeleted: () {
+                        _source = null;
+                        _load();
+                      }),
+                    if (_campaign != null)
+                      InputChip(label: Text(_name('campaigns', _campaign)), onDeleted: () {
+                        _campaign = null;
                         _load();
                       }),
                     if (_channel != null)
@@ -329,6 +348,10 @@ class _LeadsListPageState extends State<LeadsListPage> {
                   Text('${l['fullName']}', maxLines: 1, overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
                   Text('${l['phone']}', style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
+                  if (lm(_meta['can'])['partner'] == true)
+                    Text('${tr('السيلز')}: ${lm(l['assignedTo'])['name'] ?? tr('مش متوزع')}', maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: JphUi.sub(isDark))),
+                  if (lastMessageLine(isDark, l) case final wa?) wa,
                 ]),
               ),
             ]),
@@ -337,9 +360,9 @@ class _LeadsListPageState extends State<LeadsListPage> {
             flex: 3,
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              child: lm(l['project'])['name'] == null
+              child: leadPlace(l) == null
                   ? (l['projectPending'] == true ? pill(tr('هيتحدد بعد المكالمة'), Ar.amber, icon: Icons.schedule_rounded) : const SizedBox())
-                  : pill('${lm(l['project'])['name']}', Ar.info, icon: Icons.apartment_rounded),
+                  : pill('${leadPlace(l)}', Ar.info, icon: Icons.apartment_rounded),
             ),
           ),
           Expanded(flex: 3, child: Align(alignment: AlignmentDirectional.centerStart, child: pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}')))),
@@ -382,10 +405,11 @@ class _LeadsListPageState extends State<LeadsListPage> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('${l['fullName']}', maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
-                Text([
-                  '${l['phone']}',
-                  if (manager && l['assignedTo'] != null) '${lm(l['assignedTo'])['name']}',
-                ].join(' • '), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+                Text('${l['phone']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+                // the salesman under the phone: the managers and a marketing company see who has the lead without opening it
+                if (manager || lm(_meta['can'])['partner'] == true)
+                  Text('${tr('السيلز')}: ${lm(l['assignedTo'])['name'] ?? tr('مش متوزع')}', maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: JphUi.sub(isDark))),
               ]),
             ),
             IconButton(visualDensity: VisualDensity.compact, tooltip: tr('اتصال'), onPressed: () => callPhone('${l['phone']}', leadId: l['id']),
@@ -395,14 +419,15 @@ class _LeadsListPageState extends State<LeadsListPage> {
           Padding(
             padding: const EdgeInsetsDirectional.only(start: 52),
             child: Row(children: [
-              if (lm(l['project'])['name'] != null)
-                Flexible(child: pill('${lm(l['project'])['name']}', Ar.info, icon: Icons.apartment_rounded)),
-              if (lm(l['project'])['name'] == null && l['projectPending'] == true)
+              if (leadPlace(l) != null)
+                Flexible(child: pill('${leadPlace(l)}', Ar.info, icon: Icons.apartment_rounded)),
+              if (leadPlace(l) == null && l['projectPending'] == true)
                 Flexible(child: pill(tr('هيتحدد بعد المكالمة'), Ar.amber, icon: Icons.schedule_rounded)),
               const Spacer(),
               pill('${stageNames[l['stage']] ?? l['stage']}', stageColor('${l['stage']}')),
             ]),
           ),
+          if (lastMessageLine(isDark, l) case final wa?) Padding(padding: const EdgeInsetsDirectional.only(start: 52, top: 6), child: wa),
           Padding(
             padding: const EdgeInsetsDirectional.only(start: 52, top: 6),
             child: Text(whenText, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: late ? Ar.red.shade700 : JphUi.sub(isDark))),
@@ -413,10 +438,13 @@ class _LeadsListPageState extends State<LeadsListPage> {
   }
 
   Future<void> _filters(bool isDark) async {
-    String? p = _project, ch = _channel, who = _person, rt = _rating;
+    String? p = _project, ch = _channel, cp = _campaign, who = _person, rt = _rating, src = _source;
     final ok = await leadForm(context, isDark, tr('فلتر'), (set) => [
           refPicker(context, isDark, tr('المشروع'), Icons.apartment_rounded, ll(_meta['projects']), p, (v) => set(() => p = v)),
+          refPicker(context, isDark, tr('المصدر'), Icons.chat_rounded, [for (final s in leadSources.entries) {'id': s.key, 'name': s.value}], src, (v) => set(() => src = v)),
           refPicker(context, isDark, tr('القناة'), Icons.campaign_rounded, ll(_meta['channels']), ch, (v) => set(() => ch = v)),
+          if (ll(_meta['campaigns']).isNotEmpty)
+            refPicker(context, isDark, tr('الحملة'), Icons.ads_click_rounded, ll(_meta['campaigns']), cp, (v) => set(() => cp = v)),
           if (ll(_meta['assignees']).isNotEmpty)
             refPicker(context, isDark, tr('مندوب المبيعات'), Icons.person_rounded, ll(_meta['assignees']), who, (v) => set(() => who = v)),
           refPicker(context, isDark, tr('تقييم العميل'), Icons.local_fire_department_rounded,
@@ -425,8 +453,10 @@ class _LeadsListPageState extends State<LeadsListPage> {
     if (!ok) return;
     _project = p;
     _channel = ch;
+    _campaign = cp;
     _person = who;
     _rating = rt;
+    _source = src;
     _load();
   }
 
@@ -436,13 +466,13 @@ class _LeadsListPageState extends State<LeadsListPage> {
     final rows = <List<Object?>>[];
     for (var page = 1; page <= 25; page++) {
       final r = await lget('/leads', {
-        'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'assignedTo': _person, 'rating': _rating,
+        'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'campaignId': _campaign, 'assignedTo': _person, 'rating': _rating, 'activity': _activity, 'source': _source,
         'q': _q.text.trim(), 'page': '$page', 'size': '200',
       });
       final got = ll(r['leads']);
       for (final l in got) {
         rows.add([
-          l['refNo'], l['fullName'], l['phone'], ((l['extraPhones'] as List?) ?? const []).join(' / '), lm(l['project'])['name'] ?? (l['projectPending'] == true ? 'هيتحدد بعد المكالمة' : null), lm(l['channel'])['name'],
+          l['refNo'], l['fullName'], l['phone'], ((l['extraPhones'] as List?) ?? const []).join(' / '), leadPlace(l) ?? (l['projectPending'] == true ? 'هيتحدد بعد المكالمة' : null), lm(l['channel'])['name'],
           lm(l['campaign'])['name'], l['kind'] == 'cold' ? tr('مكالمات باردة') : tr('جديد'), l['stageAr'], {'hot': tr('ساخن'), 'warm': tr('دافي'), 'cold': tr('بارد')}[l['rating']],
           lm(l['assignedTo'])['name'], whenAr(l['nextAt']), l['lastComment'], lm(l['cancelReason'])['name'], l['budget'], whenAr(l['createdAt']),
         ]);
@@ -453,6 +483,6 @@ class _LeadsListPageState extends State<LeadsListPage> {
     await exportTable(context, 'leads', 'ليدز ${DateTime.now().day}-${DateTime.now().month}', [
       tr('رقم'), tr('الاسم'), tr('الموبايل'), tr('أرقام تانية'), tr('المشروع'), tr('القناة'), tr('الحملة'), tr('النوع'), tr('المرحلة'), tr('التقييم'), tr('مندوب المبيعات'), tr('المتابعة الجاية'),
       tr('أحدث تعليق'), tr('سبب الإلغاء'), tr('الميزانية'), tr('اتضاف'),
-    ], rows, filters: {'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'assignedTo': _person, 'rating': _rating});
+    ], rows, filters: {'tab': _tab, 'stage': _stage, 'projectId': _project, 'channelId': _channel, 'campaignId': _campaign, 'assignedTo': _person, 'rating': _rating, 'source': _source});
   }
 }

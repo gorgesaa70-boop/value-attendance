@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../forms/client_intro_page.dart';
 import '../forms/custody_receipt_page.dart';
+import '../forms/confidentiality_page.dart';
 import '../pages/advance_request_page.dart';
 import '../pages/cash/cashbox_hub_page.dart';
 import '../pages/closing/year_closing_page.dart';
@@ -111,6 +112,7 @@ class AppMenu {
         if (CustodyReceiptPage.canUse || ApiService.can('documents.read') || ApiService.can('employee.read_all')) ...[
           MenuEntry('form_mobile', 'عهدة موبايل', Icons.phone_android_rounded, page: () => const CustodyReceiptPage()),
           MenuEntry('form_laptop', 'عهدة كمبيوتر محمول', Icons.laptop_rounded, page: () => const CustodyReceiptPage(device: 'laptop')),
+          MenuEntry('form_confidentiality', 'سرية المعلومات', Icons.shield_rounded, page: () => const ConfidentialityPage()),
         ],
         MenuEntry('form_intro', 'استمارة تعارف', Icons.person_search_rounded, page: () => const ClientIntroPage()),
       ];
@@ -153,7 +155,7 @@ class AppMenu {
         MenuEntry('wallet', 'المحفظة الداخلية', Icons.savings_rounded, page: () => const WalletPage()),
         if (projects.isNotEmpty) MenuEntry('g_projects', 'المشاريع', Icons.apartment_rounded, children: projects),
         MenuEntry('leave', 'طلبات الإجازة', Icons.beach_access_rounded, page: () => LeaveSummaryPage(uid: uid, name: name, role: role)),
-        if (ApiService.can('cash.office'))
+        if (ApiService.can('cash.office') || ApiService.can('marketing.companies'))
           MenuEntry('marketing', 'شركات التسويق', Icons.campaign_rounded, page: () => const MarketingCompaniesPage()),
         if (CustodyAssetsPage.visible) MenuEntry('custody', 'العهدة', Icons.inventory_2_rounded, page: () => const CustodyAssetsPage()),
         MenuEntry('g_forms', 'استمارات', Icons.description_rounded, children: formItems()),

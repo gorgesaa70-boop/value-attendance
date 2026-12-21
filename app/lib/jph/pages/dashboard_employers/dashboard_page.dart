@@ -32,6 +32,7 @@ import 'break_alert_dialog.dart';
 import 'break_page.dart';
 import 'fingerprint_config.dart';
 import 'top_tabs.dart';
+import '../../services/alert_center.dart';
 import '../../services/api_service.dart';
 import '../../widgets/new_leads_box.dart';
 import 'dash_mode.dart';
@@ -135,7 +136,7 @@ class _DashboardPageState extends State<DashboardPage>
     AttendanceEvents.tick.addListener(_onAttendanceChanged);
     // web app (iPhone / browsers): notifications even when closed — asks once, after the home has shown
     Future.delayed(const Duration(seconds: 3), WebPush.ensure);
-    _pendingTimer = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted) _loadPendingOutings(); });
+    _pendingTimer = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted && !AlertCenter.bell.asleep()) _loadPendingOutings(); });
     _updateTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && checkedIn && mode == DashMode.check) _workTick.value++;
     });

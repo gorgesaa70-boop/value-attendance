@@ -50,7 +50,7 @@ export const companyModule: Module = (r, { db }) => {
   r.get('/company/logo', async (req) => {
     await authenticate(db, req);
     const x = await one(db, `SELECT * FROM company_assets WHERE key = 'logo'`);
-    return ok({ image: x ? `data:${x.mime};base64,${x.data_file_id ? (await readFileBytes(db, null, x.data_file_id)).toString('base64') : x.data}` : null, at: x?.updated_at ?? null });
+    return ok({ image: x ? `data:${x.mime};base64,${x.data_file_id ? (await readFileBytes(db, null, x.data_file_id, 'company_logo')).toString('base64') : x.data}` : null, at: x?.updated_at ?? null });
   });
 
   r.put('/company/logo', async (req) => {
@@ -63,7 +63,7 @@ export const companyModule: Module = (r, { db }) => {
     const fileId = await storeFile(db, { category: 'company_logo', bytes: Buffer.from(data, 'base64'), mime, name: 'logo', createdBy: a.id });
     await db.query(...withFile(`INSERT INTO company_assets (key, mime, data, updated_at, updated_by) VALUES ('logo',$1,$2,now(),$3)
                     ON CONFLICT (key) DO UPDATE SET mime = EXCLUDED.mime, data = EXCLUDED.data, updated_at = now(), updated_by = EXCLUDED.updated_by`,
-      [mime, data, a.id], 'data', fileId));
+      [mime, null, a.id], 'data', fileId));
     await audit(db, a.id, 'company.logo', 'settings', null, undefined, { mime, bytes: data.length });
     return ok({ saved: true });
   });

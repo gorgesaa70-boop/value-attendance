@@ -3,10 +3,14 @@ import 'package:flutter/services.dart';
 
 import '../../../core/api.dart' show kApiBaseUrl;
 import '../../widgets/glass_ui.dart';
+import '../../widgets/filter_tab.dart';
 import '../../widgets/jph_form_ui.dart';
 import 'leads_api.dart';
 import 'leads_routing.dart';
+import 'leads_whatsapp.dart';
 import '../login/otp_page.dart';
+import '../partner/meta_ads_page.dart';
+import 'meta_agencies_office_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 
 /// إعدادات الليدز / الربط: Value Aqar (a direct channel: its inquiries come in as leads, given by the rule of their
@@ -110,24 +114,6 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
           if (copy) IconButton(tooltip: tr('نسخ'), icon: const Icon(Icons.copy_rounded, size: 18), onPressed: () => _copy(value)),
         ]),
       );
-
-  Widget _campaignPicker(String source, Object? current) {
-    final cs = ll(_d['campaigns']);
-    final value = cs.any((c) => c['id'] == current) ? '$current' : null;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: DropdownButtonFormField<String?>(
-        initialValue: value,
-        isExpanded: true,
-        decoration: InputDecoration(labelText: tr('الحملة اللي الليدز تنزل عليها'), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
-        items: [
-          DropdownMenuItem<String?>(value: null, child: Text(tr('من غير حملة'))),
-          for (final c in cs) DropdownMenuItem<String?>(value: '${c['id']}', child: Text('${c['name']}', overflow: TextOverflow.ellipsis)),
-        ],
-        onChanged: (v) => _patch(source, {'campaignId': v}),
-      ),
-    );
-  }
 
   Widget _status(Map<String, dynamic> x) => Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
         pill(x['active'] == true ? tr('شغال') : tr('موقوف'), x['active'] == true ? Ar.green : Ar.grey),
@@ -242,7 +228,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
           ]),
         ),
         if (st == 'new') ...[
-          dirBtn(isDark, tr('اعتماد'), Icons.check_rounded, () => _adopt(p), primary: true),
+          filterTabBtn(isDark, tr('اعتماد'), Icons.check_rounded, () => _adopt(p), primary: true),
           IconButton(tooltip: tr('تجاهل'), icon: const Icon(Icons.visibility_off_rounded), onPressed: () => _ignore(p, false)),
         ],
         if (st == 'ignored') TextButton(onPressed: () => _ignore(p, true), child: Text(tr('رجّعه'))),
@@ -350,7 +336,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
           ]),
         ),
         if (imp.isEmpty || imp['status'] == 'available')
-          dirBtn(isDark, imp.isEmpty ? tr('استيراد') : tr('تحديث'), Icons.download_rounded, () => _importListing(x), primary: imp.isEmpty),
+          filterTabBtn(isDark, imp.isEmpty ? tr('استيراد') : tr('تحديث'), Icons.download_rounded, () => _importListing(x), primary: imp.isEmpty),
       ]),
     );
   }
@@ -397,10 +383,11 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       Text(tr('العقارات الواردة (إعادة بيع / إيجار)'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
       Text(tr('كل عقار بكوده على فاليو عقار — لو استوردته تاني بيتحدّث نفس العقار.'), style: TextStyle(color: JphUi.sub(isDark))),
       const SizedBox(height: 6),
-      Wrap(spacing: 6, children: [
-        for (final (k, l) in [('new', tr('جديدة')), ('imported', tr('متستوردة'))])
-          ChoiceChip(selected: _lFilter == k, label: Text('$l (${all.where((x) => (x['imported'] != null) == (k == 'imported')).length})'),
-              onSelected: (_) => setState(() => _lFilter = k)),
+      filterTabRow([
+        for (final (k, l, ic) in [('new', tr('جديدة'), Icons.fiber_new_rounded), ('imported', tr('متستوردة'), Icons.download_done_rounded)])
+          FilterTab(isDark: isDark, expand: true, icon: ic, selected: _lFilter == k,
+              label: '$l (${all.where((x) => (x['imported'] != null) == (k == 'imported')).length})',
+              onTap: () => setState(() => _lFilter = k)),
       ]),
       const SizedBox(height: 8),
       if (shown.isEmpty) Text(tr('مفيش'), style: TextStyle(color: JphUi.sub(isDark))),
@@ -408,7 +395,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       const Divider(height: 26),
       Row(children: [
         Expanded(child: Text(tr('حسابات السيلز على فاليو عقار'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark)))),
-        dirBtn(isDark, tr('ربط حساب'), Icons.link_rounded, () => _linkAgent()),
+        filterTabBtn(isDark, tr('ربط حساب'), Icons.link_rounded, () => _linkAgent()),
       ]),
       if (agents.isEmpty) Text(tr('لسه مفيش حسابات — هتظهر هنا أول ما عقاراتهم توصل، أو اربط حساب بإيدك.'), style: TextStyle(color: JphUi.sub(isDark))),
       for (final a in agents)
@@ -483,9 +470,9 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       for (final l in lines) Text(l, style: TextStyle(color: JphUi.sub(isDark))),
       const SizedBox(height: 8),
       Wrap(spacing: 8, runSpacing: 8, children: [
-        dirBtn(isDark, connected ? tr('إعادة الربط بفيسبوك') : tr('اربط بحساب فيسبوك'), Icons.facebook_rounded,
+        filterTabBtn(isDark, connected ? tr('إعادة الربط بفيسبوك') : tr('اربط بحساب فيسبوك'), Icons.facebook_rounded,
             _oauth['configured'] == true ? _connectFacebook : null, primary: !connected),
-        dirBtn(isDark, tr('حدّث الحالة'), Icons.refresh_rounded, _load),
+        filterTabBtn(isDark, tr('حدّث الحالة'), Icons.refresh_rounded, _load),
       ]),
     ];
   }
@@ -541,8 +528,8 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         ),
       Wrap(spacing: 8, runSpacing: 8, children: [
         // pasting a token stays for backward compatibility; the official way is the button above
-        dirBtn(isDark, tr('ربط بتوكن (متقدم)'), Icons.add_link_rounded, _addPage, primary: pages.isEmpty && _oauth['configured'] != true),
-        dirBtn(isDark, tr('اسحب الليدز دلوقتي'), Icons.sync_rounded, _syncNow),
+        filterTabBtn(isDark, tr('ربط بتوكن (متقدم)'), Icons.add_link_rounded, _addPage, primary: pages.isEmpty && _oauth['configured'] != true),
+        filterTabBtn(isDark, tr('اسحب الليدز دلوقتي'), Icons.sync_rounded, _syncNow),
       ]),
     ];
   }
@@ -617,9 +604,11 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         header: rule != null || t == 'default'
             ? null
             : (set) => [
-                  Wrap(spacing: 6, children: [
-                    ChoiceChip(selected: t == 'project', label: Text(tr('مشروع')), onSelected: (_) => set(() { t = 'project'; ext = null; })),
-                    ChoiceChip(selected: t == 'property', label: Text(tr('عقار')), onSelected: (_) => set(() { t = 'property'; ext = null; })),
+                  filterTabRow([
+                    FilterTab(isDark: isDark, expand: true, icon: Icons.apartment_rounded, label: tr('مشروع'), selected: t == 'project',
+                        onTap: () => set(() { t = 'project'; ext = null; })),
+                    FilterTab(isDark: isDark, expand: true, icon: Icons.home_work_rounded, label: tr('عقار'), selected: t == 'property',
+                        onTap: () => set(() { t = 'property'; ext = null; })),
                   ]),
                   refPicker(
                     context,
@@ -703,7 +692,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       for (final r in rest) _routeTile(r),
       Align(
         alignment: AlignmentDirectional.centerStart,
-        child: dirBtn(isDark, tr('قاعدة لمشروع / عقار'), Icons.add_rounded, () => _editRoute(target: 'project')),
+        child: filterTabBtn(isDark, tr('قاعدة لمشروع / عقار'), Icons.add_rounded, () => _editRoute(target: 'project')),
       ),
     ];
   }
@@ -809,14 +798,68 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
     ];
   }
 
-  /// a marketing company adds a campaign (linked to itself by the server) or edits one it added: name and on / off
-  Future<void> _partnerCampaign([Map<String, dynamic>? c]) async {
+  /// a marketing company adds a campaign (linked to itself by the server) or edits one it added: name, the EXISTING
+  /// project and channel it runs on, the Meta ad account and Value page(s) it advertises from (only ones the company
+  /// selected in «إعلانات Meta»), and on / off. The Meta campaign itself is linked from «إعلانات Meta».
+  Future<void> _partnerCampaign([Map<String, dynamic>? row]) async {
+    final opt = await lget('/partner/campaigns/options');
+    // the full campaign (project, channel, Meta account / pages) — the list above carries only its name and state
+    final full = row == null ? null : ll((await lget('/partner/campaigns'))['campaigns']).where((x) => '${x['id']}' == '${row['id']}').firstOrNull;
+    if (!mounted) return;
+    if (opt['success'] == false) return JphUi.toast(context, opt);
+    if (row != null && full == null) return JphUi.toast(context, {'success': false, 'message': tr('الحملة مش موجودة')});
+    final c = full;
+    final projects = ll(opt['projects']), channels = ll(opt['channels']), accounts = ll(opt['adAccounts']), pages = ll(opt['pages']);
     final name = TextEditingController(text: c == null ? '' : '${c['name']}');
     // a new campaign starts on; an existing one keeps its own state unless the switch is changed here
     final wasActive = c == null ? true : c['active'] != false;
     var active = wasActive;
+    String? project = c?['projectId'] as String?, channel = c?['channelId'] as String?, account = c?['metaAdAccountId'] as String?;
+    if (project != null && !projects.any((p) => '${p['id']}' == project)) project = null;
+    if (channel != null && !channels.any((p) => '${p['id']}' == channel)) channel = null;
+    if (account != null && !accounts.any((p) => '${p['id']}' == account)) account = null;
+    final chosenPages = <String>{for (final p in (c?['metaPageIds'] as List? ?? const [])) if (pages.any((x) => '${x['id']}' == '$p')) '$p'};
     final ok = await leadForm(context, isDark, c == null ? tr('حملة جديدة') : '${tr('تعديل الحملة')} ${c['name']}', (set) => [
           TextField(controller: name, decoration: InputDecoration(labelText: tr('اسم الحملة'))),
+          DropdownButtonFormField<String?>(
+            value: project,
+            decoration: JphUi.field(isDark, tr('المشروع')),
+            items: [
+              DropdownMenuItem<String?>(value: null, child: Text(tr('من غير مشروع'))),
+              for (final p in projects) DropdownMenuItem<String?>(value: '${p['id']}', child: Text('${p['name']}')),
+            ],
+            onChanged: (v) => set(() => project = v),
+          ),
+          DropdownButtonFormField<String?>(
+            value: channel,
+            decoration: JphUi.field(isDark, tr('القناة')),
+            items: [
+              DropdownMenuItem<String?>(value: null, child: Text(c == null ? tr('فيسبوك (الافتراضي)') : tr('من غير قناة'))),
+              for (final p in channels) DropdownMenuItem<String?>(value: '${p['id']}', child: Text('${p['name']}')),
+            ],
+            onChanged: (v) => set(() => channel = v),
+          ),
+          if (opt['metaInstalled'] == true) ...[
+            DropdownButtonFormField<String?>(
+              value: account,
+              decoration: JphUi.field(isDark, tr('حساب إعلانات Meta')),
+              items: [
+                DropdownMenuItem<String?>(value: null, child: Text(tr('مش محدد'))),
+                for (final a in accounts) DropdownMenuItem<String?>(value: '${a['id']}', child: Text('${a['name'] ?? ''} · act_${a['id']}')),
+              ],
+              onChanged: (v) => set(() => account = v),
+            ),
+            if (pages.isNotEmpty) Text(tr('صفحات Value اللي بتعلن عليها'), style: TextStyle(fontWeight: FontWeight.w800, color: JphUi.text(isDark))),
+            for (final p in pages)
+              CheckboxListTile(
+                dense: true,
+                value: chosenPages.contains('${p['id']}'),
+                onChanged: (v) => set(() => v == true ? chosenPages.add('${p['id']}') : chosenPages.remove('${p['id']}')),
+                title: Text('${p['name'] ?? p['id']}'),
+              ),
+            if (accounts.isEmpty || pages.isEmpty)
+              Text(tr('حساب الإعلانات وصفحات Value بيتختاروا الأول من «إعلانات Meta» في صفحة الشركة'), style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
+          ],
           if (c != null)
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -825,9 +868,16 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
               title: Text(tr('شغالة')),
               subtitle: Text(tr('لو وقفتها مش هتستقبل ليدز جديدة')),
             ),
-          Text(tr('الحملة بتتربط بشركتك تلقائي، والإدارة بتختار السيلز اللي بيستقبلوا ليدزها.'), style: TextStyle(color: JphUi.sub(isDark))),
+          Text(tr('الحملة بتتربط بشركتك تلقائي، والإدارة بتختار السيلز اللي بيستقبلوا ليدزها. حملة Meta نفسها بتتربط من «إعلانات Meta».'),
+              style: TextStyle(color: JphUi.sub(isDark))),
         ], () async {
-      final body = <String, dynamic>{'name': name.text.trim(), if (c != null && active != wasActive) 'active': active};
+      final body = <String, dynamic>{
+        'name': name.text.trim(),
+        if (c != null && active != wasActive) 'active': active,
+        if (c == null || project != c['projectId']) 'projectId': project,
+        if (channel != null || (c != null && c['channelId'] != null)) 'channelId': channel,
+        if (opt['metaInstalled'] == true) ...{'metaAdAccountId': account, 'metaPageIds': chosenPages.toList()},
+      };
       final r = c == null
           ? await lpost('/partner/campaigns', body, ok: tr('اتضافت الحملة ✅'))
           : await lpost('/partner/campaigns/${c['id']}', body, method: 'patch', ok: tr('اتحفظ ✅'));
@@ -838,6 +888,32 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
   }
 
   Future<void> _metaLink(Map<String, dynamic> c) async {
+    // a marketing company links ITS Meta campaigns from «إعلانات Meta» (its own Meta connection, checked server-side);
+    // typing a Meta campaign id here is the office's tool only — the server refuses a company's unheld id anyway
+    if (_d['partner'] == true) {
+      final ids = [for (final m in (c['metaCampaignIds'] as List? ?? const [])) '$m'];
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('${tr('حملات Meta لـ')} ${c['name']}'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(ids.isEmpty ? tr('مش مربوطة بحملات Meta لسه.') : ids.map(_metaName).join('\n')),
+            const SizedBox(height: 10),
+            Text(tr('الربط بيتعمل من «إعلانات Meta»: بتختار حساب الإعلانات بتاع شركتك، وتربط حملة Ads Manager بالحملة دي.'),
+                style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('إغلاق'))),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('افتح إعلانات Meta'))),
+          ],
+        ),
+      );
+      if (open == true && mounted) {
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => const MetaAdsPage()));
+        _load();
+      }
+      return;
+    }
     if (_metaList.isEmpty && _metaErr == null) {
       final r = await lget('/integrations/meta/campaigns');
       _metaList = ll(r['campaigns']);
@@ -857,6 +933,8 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
       options.putIfAbsent(id, () => id);
     }
     final manual = TextEditingController();
+    // 133: the ads (Ad ID) whose WhatsApp messages come to this campaign — for an ad account Meta won't answer about
+    final adIds = TextEditingController(text: [for (final m in (c['metaAdIds'] as List? ?? const [])) '$m'].join('\n'));
     final ok = await leadForm(context, isDark, '${tr('حملات Meta لـ')} ${c['name']}', (set) => [
           Text(tr('اختار حملات Meta اللي ليدزها تنزل على الحملة دي. حملة Meta بتتربط بحملة واحدة بس من حملاتنا.'),
               style: TextStyle(color: JphUi.sub(isDark))),
@@ -895,8 +973,22 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
               },
             ),
           ]),
+          const SizedBox(height: 8),
+          TextField(
+            controller: adIds,
+            minLines: 2,
+            maxLines: 6,
+            keyboardType: TextInputType.multiline,
+            decoration: JphUi.field(isDark, tr('أرقام إعلانات واتساب (Ad ID) — رقم في كل سطر'), multiline: true),
+            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: JphUi.text(isDark)),
+          ),
+          Text(tr('العميل اللي يبعت واتساب من إعلان من دول ينزل على الحملة دي، حتى لو حساب الإعلانات مش متشارك معانا. الإعلان بيتربط بحملة واحدة بس.'),
+              style: TextStyle(fontSize: 12, color: JphUi.sub(isDark))),
         ], () async {
-      final r = await lpost('/leads/campaigns/${c['id']}/partner', {'metaCampaignIds': chosen.toList()}, method: 'patch', ok: tr('اتحفظ ✅'));
+      final r = await lpost('/leads/campaigns/${c['id']}/partner', {
+        'metaCampaignIds': chosen.toList(),
+        'metaAdIds': adIds.text.split(RegExp(r'[^0-9]+')).where((x) => x.length >= 3).toSet().toList(),
+      }, method: 'patch', ok: tr('اتحفظ ✅'));
       if (r['success'] == true) _health = {};
       if (mounted) JphUi.toast(context, r);
       return r['success'] == true;
@@ -927,8 +1019,8 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         _line(tr('المفتاح'), va['hasKey'] == true ? '${va['keyHint']}' : tr('لسه متعملش')),
         _line(tr('القناة'), tr('فاليو عقار — قناة مباشرة (من غير حملة)')),
         Wrap(spacing: 8, runSpacing: 8, children: [
-          dirBtn(isDark, va['hasKey'] == true ? tr('مفتاح جديد') : tr('اعمل مفتاح'), Icons.key_rounded, _newKey, primary: va['hasKey'] != true),
-          dirBtn(isDark, va['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded, () => _patch('valueaqar', {'active': va['active'] != true})),
+          filterTabBtn(isDark, va['hasKey'] == true ? tr('مفتاح جديد') : tr('اعمل مفتاح'), Icons.key_rounded, _newKey, primary: va['hasKey'] != true),
+          filterTabBtn(isDark, va['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded, () => _patch('valueaqar', {'active': va['active'] != true})),
         ]),
         const Divider(height: 26),
         ..._routes(),
@@ -936,9 +1028,14 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         Text(tr('المشاريع الواردة'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: JphUi.text(isDark))),
         Text(tr('اعتماد المشروع بيستورده بكل وحداته، والوحدات بتفضل متزامنة مع فاليو عقار.'), style: TextStyle(color: JphUi.sub(isDark))),
         const SizedBox(height: 6),
-        Wrap(spacing: 6, children: [
-          for (final (k, l) in [('new', tr('جديدة')), ('adopted', tr('معتمدة')), ('ignored', tr('متجاهلة'))])
-            ChoiceChip(selected: _filter == k, label: Text('$l (${counts[k]})'), onSelected: (_) => setState(() => _filter = k)),
+        filterTabRow([
+          for (final (k, l, ic) in [
+            ('new', tr('جديدة'), Icons.fiber_new_rounded),
+            ('adopted', tr('معتمدة'), Icons.check_circle_rounded),
+            ('ignored', tr('متجاهلة'), Icons.visibility_off_rounded),
+          ])
+            FilterTab(isDark: isDark, expand: true, icon: ic, selected: _filter == k, label: '$l (${counts[k]})',
+                onTap: () => setState(() => _filter = k)),
         ]),
         const SizedBox(height: 8),
         if (shown.isEmpty) Text(tr('مفيش'), style: TextStyle(color: JphUi.sub(isDark))),
@@ -946,6 +1043,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         const Divider(height: 26),
         ..._vaListings(),
       ]),
+      if (!ro) _card(tr('أرقام واتساب للأعمال'), Icons.chat_rounded, whatsAppGreen, [WhatsAppNumbersCard(isDark: isDark, people: _people)]),
       _card(tr('إعلانات Meta (فيسبوك وإنستجرام)'), Icons.facebook_rounded, const Color(0xFF1877F2), [
         _status(meta),
         const SizedBox(height: 8),
@@ -962,9 +1060,12 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
               style: TextStyle(fontWeight: FontWeight.w700, color: JphUi.text(isDark))),
         ),
         if (!ro) Wrap(spacing: 8, runSpacing: 8, children: [
-          dirBtn(isDark, meta['hasToken'] == true ? tr('غيّر التوكن') : tr('حط التوكن'), Icons.key_rounded, _token, primary: meta['hasToken'] != true),
-          dirBtn(isDark, tr('Verify token جديد'), Icons.refresh_rounded, _newVerifyToken),
-          dirBtn(isDark, meta['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded, () => _patch('meta', {'active': meta['active'] != true})),
+          filterTabBtn(isDark, meta['hasToken'] == true ? tr('غيّر التوكن') : tr('حط التوكن'), Icons.key_rounded, _token, primary: meta['hasToken'] != true),
+          filterTabBtn(isDark, tr('Verify token جديد'), Icons.refresh_rounded, _newVerifyToken),
+          filterTabBtn(isDark, meta['active'] == true ? tr('إيقاف') : tr('تشغيل'), Icons.power_settings_new_rounded, () => _patch('meta', {'active': meta['active'] != true})),
+          // the marketing companies' own Meta connections: Value pages, portfolios, disputes, their campaigns (read only)
+          filterTabBtn(isDark, tr('Meta للشركات'), Icons.groups_rounded,
+              () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MetaAgenciesOfficePage()))),
         ]),
         if (!ro) ..._pages(),
         const Divider(height: 26),
@@ -974,7 +1075,7 @@ class _LeadsIntegrationsViewState extends State<LeadsIntegrationsView> {
         ..._unlinkedRunning(),
         ..._unlinkedSeen(),
         if (ro) Align(alignment: AlignmentDirectional.centerStart,
-            child: dirBtn(isDark, tr('حملة جديدة'), Icons.add_rounded, () => _partnerCampaign(), primary: true)),
+            child: filterTabBtn(isDark, tr('حملة جديدة'), Icons.add_rounded, () => _partnerCampaign(), primary: true)),
         const SizedBox(height: 6),
         for (final c in ll(_d['campaigns'])) ...[
           ListTile(

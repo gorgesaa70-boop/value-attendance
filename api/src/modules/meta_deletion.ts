@@ -46,10 +46,13 @@ export async function processDeletionRequest(db: Db, code: string, now: Date): P
         ['meta', 'فيسبوك: طلب حذف بيانات من الحساب اللي ربط المكتب — اتشال التوكن والصفحات؛ اعمل «إعادة الربط»', now]);
       pages = (await q.query(`DELETE FROM meta_pages`)).rowCount ?? 0;
     }
-    const status: DeletionStatus = matched ? 'completed' : 'no_data_found';
+    // 122: a person who connected one or more MARKETING COMPANIES (their own Meta connections): those tokens go too
+    const { forgetCompanyMetaUser } = await import('./meta_agency.ts');
+    const companies = await forgetCompanyMetaUser(q, req.user_hash, 'Meta: data deletion request from the person who connected — reconnect', now, 'data_deletion');
+    const status: DeletionStatus = matched || companies > 0 ? 'completed' : 'no_data_found';
     await q.query(`UPDATE meta_data_deletion_requests SET status = $2, user_hash = NULL, processed_at = $3, token_removed = $4, pages_removed = $5
-        WHERE code = $1`, [code, status, now, matched, pages]);
-    await audit(q, null, 'integration.meta_data_deletion', 'meta_data_deletion', code, undefined, { status, tokenRemoved: matched, pagesRemoved: pages });
+        WHERE code = $1`, [code, status, now, matched || companies > 0, pages]);
+    await audit(q, null, 'integration.meta_data_deletion', 'meta_data_deletion', code, undefined, { status, tokenRemoved: matched, pagesRemoved: pages, companyConnections: companies });
     return status;
   });
 }

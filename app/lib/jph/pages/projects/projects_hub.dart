@@ -996,7 +996,28 @@ class _ClientsPageState extends State<ClientsPage> {
         _ => 'مستنية الاستلام',
       };
 
-  /// every client on his own card: one card per client per unit (never merged)
+  /// «وحدة F-F-5 — مشروع» / «3 وحدات: F-F-5، F-F-6، F-F-7»
+  static String _unitsLine(List<Map<String, dynamic>> us) => us.length == 1
+      ? 'وحدة ${us.first['unitNo'] ?? ''} — ${us.first['projectName'] ?? ''}'
+      : '${us.length} وحدات: ${us.map((u) => '${u['unitNo'] ?? ''}').join('، ')}';
+
+  /// one unit → its page; several → pick which one
+  Future<void> _openClient(bool isDark, Map<String, dynamic> c) async {
+    final us = _l(c['units']).where((u) => u['source'] == 'unit').toList();
+    if (us.isEmpty) return;
+    var id = '${us.first['id']}';
+    if (us.length > 1) {
+      final v = await JphUi.sheet<String>(context, isDark, '${c['clientName']}', [
+        for (final u in us) ('${u['id']}', 'وحدة ${u['unitNo'] ?? ''} — ${u['projectName'] ?? ''} • ${_clientState('${u['status']}')}', Icons.home_work_rounded),
+      ], icon: Icons.person_rounded);
+      if (v == null || !mounted) return;
+      id = v;
+    }
+    await pushSide(context, ExclusiveUnitPage(unitId: id));
+    if (mounted) _load();
+  }
+
+  /// every unit of every client (the filter sheet lists their salespeople / projects)
   List<Map<String, dynamic>> get _rows => [
         for (final c in _l(_d?['clients']))
           for (final u in _l(c['units'])) {...u, 'clientName': c['name'], 'clientPhone': c['phone']},
@@ -1051,14 +1072,28 @@ class _ClientsPageState extends State<ClientsPage> {
     final seesAll = _d?['seesAll'] == true;
     final deal = _part != 0;
     final contracted = const ['contracted', 'completed'];
-    final rows = (deal ? _dealRows(_part == 1 ? 'rental' : 'resale') : _rows
-            .where((u) => '${u['status']}' != 'cancelled')
-            .where((u) => _stage == 0 ? contracted.contains('${u['status']}') : !contracted.contains('${u['status']}'))
-            .toList())
+    bool unitIn(Map<String, dynamic> u) =>
+        '${u['status']}' != 'cancelled' &&
+        (_stage == 0 ? contracted.contains('${u['status']}') : !contracted.contains('${u['status']}')) &&
+        (_sales == null || '${u['salesId']}' == _sales) &&
+        (_project == null || '${u['projectId']}' == _project) &&
+        _inMonth(u);
+    // المشاريع: one card per client (2026-12-11, owner) — however many units he reserved, they are listed on his one card
+    final rows = (deal
+            ? _dealRows(_part == 1 ? 'rental' : 'resale')
+                .where((u) => _sales == null || '${u['salesId']}' == _sales)
+                .where((u) => _project == null || '${u['projectId']}' == _project)
+                .where(_inMonth)
+            : ([
+                for (final c in _l(_d?['clients']))
+                  if (_l(c['units']).where(unitIn).toList() case final us when us.isNotEmpty)
+                    {
+                      ...us.first, 'clientName': c['name'], 'clientPhone': c['phone'], 'units': us,
+                      // the newest of his units sorts the card; the strongest status colours it
+                      'at': us.map((u) => '${u['at'] ?? ''}').reduce((a, b) => a.compareTo(b) >= 0 ? a : b),
+                    },
+              ]..sort((a, b) => '${b['at'] ?? ''}'.compareTo('${a['at'] ?? ''}'))))
         .where((u) => q.isEmpty || '${u['clientName']}'.contains(q) || '${u['clientPhone'] ?? ''}'.contains(q))
-        .where((u) => _sales == null || '${u['salesId']}' == _sales)
-        .where((u) => _project == null || '${u['projectId']}' == _project)
-        .where(_inMonth)
         .toList();
     final filtered = _sales != null || _project != null || _month != null;
     return _Shell(
@@ -1106,9 +1141,7 @@ class _ClientsPageState extends State<ClientsPage> {
                           isDark: isDark,
                           radius: 18,
                           padding: const EdgeInsets.all(14),
-                          onTap: !deal && u['source'] == 'unit'
-                              ? () => pushSide(context, ExclusiveUnitPage(unitId: '${u['id']}')).then((_) => _load())
-                              : null,
+                          onTap: !deal ? () => _openClient(isDark, u) : null,
                           child: Row(children: [
                             JphUi.iconTile(isDark, Icons.person_rounded, _clientColor('${u['status']}')),
                             const SizedBox(width: 12),
@@ -1120,6 +1153,8 @@ class _ClientsPageState extends State<ClientsPage> {
                                     textDirection: ui.TextDirection.ltr, style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
                                 if (deal && '${u['property'] ?? ''}'.isNotEmpty)
                                   Text('${u['property']}', style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
+                                if (!deal)
+                                  Text(_unitsLine(_l(u['units'])), style: TextStyle(fontSize: 12.5, color: JphUi.sub(isDark))),
                               ]),
                             ),
                             deal
@@ -1550,11 +1585,14 @@ class _PendingSalesMoneyCardState extends State<PendingSalesMoneyCard> {
     super.initState();
     if (!_can) return;
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 45), (_) => _load());
+    // a payment to confirm comes with a notification: that brings it here; the timer only catches what another person did
+    AlertCenter.news.addListener(_load);
+    _timer = Timer.periodic(const Duration(minutes: 30), (_) { if (!AlertCenter.bell.asleep()) _load(); });
   }
 
   @override
   void dispose() {
+    AlertCenter.news.removeListener(_load);
     _timer?.cancel();
     super.dispose();
   }

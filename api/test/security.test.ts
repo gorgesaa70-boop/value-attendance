@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, cast, type Harness } from './helpers.ts';
+import { harness, cast, type Harness, legacyRows } from './helpers.ts';
 import { buildRouter } from '../src/app.ts';
 
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
@@ -14,6 +14,8 @@ const PUBLIC = new Set(['GET /healthz', 'GET /healthz/latency', 'GET /readyz', '
   // a campaign's public lead form: anonymous by nature, needs its secret token (tested in leads2.test.ts)
   'GET /f/:token', 'POST /public/leads/:token',
   // the integrations' webhooks: Value Aqar sends its secret key, Meta is read back with the office's token (integrations.test.ts)
+  // WhatsApp's verification (its verify token); the POST answers 401 without Meta's signature (whatsapp-cloud.test.ts)
+  'GET /public/whatsapp/webhook', 'GET /api/public/whatsapp/webhook',
   'POST /public/hooks/valueaqar', 'GET /public/hooks/meta', 'POST /public/hooks/meta',
   // Meta redirects the browser here (no session): protected by the signed, single-use OAuth state (lib/meta-oauth.ts)
   'GET /public/meta/oauth/callback',
@@ -37,7 +39,7 @@ test('every non-public route rejects anonymous callers with 401', async () => {
 });
 
 test('signed media: unsigned, forged or expired links are 404; a fresh link works', async () => {
-  await h.db.query(`UPDATE employees SET photo = '\\xffd8ffd9', photo_mime = 'image/jpeg' WHERE id = $1`, [c.ids.e1]);
+  await legacyRows(h, (q) => q.query(`UPDATE employees SET photo = '\\xffd8ffd9', photo_mime = 'image/jpeg' WHERE id = $1`, [c.ids.e1]));
   assert.equal((await h.call(null, 'GET', `/media/photo/${c.ids.e1}`)).status, 404);
   assert.equal((await h.call(null, 'GET', `/media/photo/${c.ids.e1}?exp=9999999999&sig=AAAA`)).status, 404);
   // a colleague gets no link for someone outside his scope; his team manager does

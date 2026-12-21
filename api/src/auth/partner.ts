@@ -1,5 +1,5 @@
 import type { Q } from '../db.ts';
-import { one } from '../db.ts';
+import { hasColumn, one } from '../db.ts';
 import { AppError } from '../http/errors.ts';
 import type { Req } from '../http/router.ts';
 import { sha256 } from './password.ts';
@@ -22,12 +22,13 @@ export interface Partner {
   role: PartnerRole;
 }
 
-export type PartnerRole = 'owner' | 'manager' | 'media_buyer';
+/** 129 (owner 2026-12-14): moderator = مودريتور — a media buyer's reach (campaigns, Meta, leads), never money or the team */
+export type PartnerRole = 'owner' | 'manager' | 'media_buyer' | 'moderator';
 
 /** the money side (percentage, monthly fee, contract, payments and their codes, money notifications): never a media buyer */
-export const canFinance = (p: { role: PartnerRole }) => p.role !== 'media_buyer';
+export const canFinance = (p: { role: PartnerRole }) => p.role === 'owner' || p.role === 'manager';
 /** the company's team accounts: its own sign-in and its managers */
-export const canManageTeam = (p: { role: PartnerRole }) => p.role !== 'media_buyer';
+export const canManageTeam = (p: { role: PartnerRole }) => p.role === 'owner' || p.role === 'manager';
 /** the company's own sign-in (its e-mail / mobile, password): only that sign-in changes it */
 export const isCompanyLogin = (p: { userId: string | null }) => p.userId === null;
 
@@ -35,8 +36,7 @@ let teamInstalled: boolean | null = null;
 /** 105 installed (partner_sessions.user_id) — read once */
 export async function partnerTeamInstalled(q: Q): Promise<boolean> {
   if (teamInstalled === null) {
-    teamInstalled = !!(await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
-                                      AND table_name = 'partner_sessions' AND column_name = 'user_id'`));
+    teamInstalled = await hasColumn(q, 'partner_sessions', 'user_id');
   }
   return teamInstalled;
 }

@@ -13,6 +13,7 @@ import '../design/glass_page.dart';
 import '../design/primary_button.dart';
 import 'common.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../core/upload_image.dart';
 
 const requestTypes = ['hourly_permission', 'short_leave', 'full_day_absence', 'emergency_permission', 'attendance_correction'];
 const absenceTypes = ['annual', 'casual', 'sick', 'unpaid', 'mission'];
@@ -282,7 +283,7 @@ class _NewRequestFormState extends State<_NewRequestForm> {
     try {
       final x = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1600, imageQuality: 80);
       if (x == null) return;
-      final bytes = await x.readAsBytes();
+      final bytes = await photoBytes(x);
       final mime = x.name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
       final r = await s.api.post('/employees/${s.id}/documents', {'mime': mime, 'fileName': x.name, 'title': t('attachment'), 'data': base64Encode(bytes)});
       setState(() => _attachmentId = r['id'] as String);

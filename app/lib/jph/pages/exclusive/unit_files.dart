@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:image_picker/image_picker.dart';
@@ -10,6 +9,7 @@ import '../../services/api_service.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 /// مستندات وحدة في مشروع تسويق: «استمارة الحجز» و«عقد التعاقد» — صورة أو PDF (لحد 3 ميجا للملف).
 /// In the reservation / contract forms the files are only picked; they are uploaded once the unit is saved.
@@ -38,20 +38,23 @@ Future<PickedUnitFile?> pickUnitFile(BuildContext context, bool isDark) async {
   PickedUnitFile? f;
   try {
     if (how == 'pdf') {
-      final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['pdf'], withData: true);
-      final x = r?.files.firstOrNull;
-      if (x?.bytes != null) f = PickedUnitFile(x!.name, 'application/pdf', x.bytes!);
+      final x = await pickFileBytes(const ['pdf']);
+      if (x != null) f = PickedUnitFile(x.name, 'application/pdf', x.bytes);
     } else {
       // photos are made smaller on the phone (a page stays readable)
       final x = await ImagePicker().pickImage(
           source: how == 'camera' ? ImageSource.camera : ImageSource.gallery, imageQuality: 75, maxWidth: 2000, maxHeight: 2000);
       if (x != null) {
-        final bytes = await x.readAsBytes();
-        final png = bytes.length > 3 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+        final bytes = await photoBytes(x);
+        final mime = photoMime(bytes);
+        if (mime == null) throw const UnsupportedPhoto();
         final name = x.name.isEmpty ? 'صورة.jpg' : x.name;
-        f = PickedUnitFile(name, png ? 'image/png' : 'image/jpeg', bytes);
+        f = PickedUnitFile(name, mime, bytes);
       }
     }
+  } on UnsupportedPhoto catch (e) {
+    if (context.mounted) JphUi.toast(context, {'success': false, 'message': e.message});
+    return null;
   } catch (_) {
     if (context.mounted) JphUi.toast(context, {'success': false, 'message': 'مقدرناش نفتح الملف'});
     return null;

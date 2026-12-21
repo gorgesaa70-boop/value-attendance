@@ -34,7 +34,8 @@ const marketingProject = async (name: string) => (await h.db.query(`INSERT INTO 
   VALUES ($1, 'marketing', 2, 1, 0.5, 0.5, $2) RETURNING id`, [name, c.ids.owner])).rows[0].id as string;
 
 test('F-01 reversing a document of a closed year books the reversal in its own period; the closed year keeps its profit', async () => {
-  await h.db.tx(async (q) => { await q.query(SQL083); });
+  // 083 / 084 are in the test template since main's 2026-11-23 release: applied here only where missing
+  if (!(await h.db.query(`SELECT to_regclass('public.fy_closings') AS t`)).rows[0].t) await h.db.tx(async (q) => { await q.query(SQL083); });
   const r = await h.call(c.t.owner, 'POST', '/cash/receipts', { recipient: 'manager', kind: 'commission', amount: 5000, payerName: 'مطور', purpose: 'عمولة' });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const e = await h.call(c.t.owner, 'POST', '/cash/expenses', { cashbox: 'office', amount: 1000, category: 'إيجار', reason: 'إيجار يونيو', beneficiary: 'المالك' });
@@ -257,7 +258,9 @@ test('F-04 concurrency: two simultaneous draws of 80% of the balance — exactly
 });
 
 test('F-02 a fixed-fee marketing company is never paid its month twice (generic expense + /pay)', async () => {
-  await h.db.tx(async (q) => { await q.query(SQL084); });
+  if (!(await h.db.query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'cash_expenses' AND column_name = 'mk_period'`)).rowCount) {
+    await h.db.tx(async (q) => { await q.query(SQL084); });
+  }
   forgetCompanyOtp();
   h.now.value = new Date('2026-03-31T10:00:00Z');
   const co = await h.call(c.t.owner, 'POST', '/marketing-companies', { name: 'ميديا ثابت', kind: 'fixed', monthlyFee: 800 });

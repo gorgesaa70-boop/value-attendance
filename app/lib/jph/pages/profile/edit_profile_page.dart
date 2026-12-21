@@ -12,6 +12,7 @@ import '../../widgets/app_background.dart';
 import '../../widgets/glass_ui_widgets.dart';
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 class EditProfilePage extends StatefulWidget {
   final String uid;
@@ -67,7 +68,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
     final picker = ImagePicker();
     final XFile? picked = await picker.pickImage(source: ImageSource.gallery, imageQuality: 70, maxWidth: 800, maxHeight: 800);
     if (picked != null) {
-      final bytes = await picked.readAsBytes();
+      final bytes = await photoBytes(picked);
       final base64 = base64Encode(bytes);
       setState(() {
         _newPhotoBase64 = "data:image/jpeg;base64,$base64";

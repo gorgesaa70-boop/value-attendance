@@ -1,11 +1,19 @@
 import { ok, type Module } from '../ctx.ts';
 import { AppError, notFound } from '../http/errors.ts';
 import type { Req } from '../http/router.ts';
-import { sweep } from './tracking.ts';
+import { nextSweepDue, sweep } from './tracking.ts';
 import { backupKeyConfigured, seal } from '../lib/secretbox.ts';
 import { hasBackupToken } from '../lib/backup-token.ts';
 import { mailEnabled } from '../lib/mail.ts';
 import { heartbeatReportDue, runDailyLeadsReport } from './leads-daily.ts';
+import { SPLIT_ENABLED } from '../db-split.ts';
+import { drainWaiting, outboxStatus, verifyReplicas } from '../split/outbox.ts';
+import { runDue } from '../split/jobs.ts';
+import { beatLooked, beatRests, quiet } from '../lib/bell.ts';
+import { runScheduledKpis } from './marketing.ts';
+import { notify } from './notify.ts';
+import { metaHeartbeat } from './meta-heartbeat.ts';
+import { nextWhatsAppDue, runWhatsApp } from './whatsapp.ts';
 
 /**
  * Daily backup export, read by a Google Apps Script in the owner's Google Drive.
@@ -29,7 +37,7 @@ const MAX_CHUNK = 3_500_000; // keep each reply under the hosting limit
 const authorized = (req: Req): boolean => hasBackupToken(req.headers);
 
 
-export const backupModule: Module = (r, { db, clock }) => {
+export const backupModule: Module = (r, { db, dbs, clock }) => {
   const guard = (req: Req) => { if (!authorized(req)) throw new AppError('unauthenticated', 'Backup token required'); };
   // the business data never leaves unencrypted: without BACKUP_ENCRYPTION_KEY (32 bytes, base64) nothing is exported
   // (the minute heartbeat below is not an export and keeps working)
@@ -42,12 +50,44 @@ export const backupModule: Module = (r, { db, clock }) => {
   /** Minute heartbeat (no scheduler on the free plan): overdue permissions ring, reminders go out on time. */
   r.post('/backup/sweep', async (req) => {
     guard(req);
+    // most beats end here, before any database: nothing is due and nothing rang (lib/bell.ts)
+    const seen = await beatRests(clock());
+    if (seen.rests) return ok({ ok: true });
     await sweep(db, clock());
     // the daily leads report's second trigger (from 23:59, once a day) — it never fails the heartbeat
     if (mailEnabled() && heartbeatReportDue(clock())) {
       try { await runDailyLeadsReport(db, clock()); } catch { /* the GitHub knock or the next minute tries again */ }
     }
+    // the 4-database split: whatever the after-commit relay could not deliver (a database was briefly unreachable)
+    if (SPLIT_ENABLED) {
+      try { await drainWaiting(dbs, clock(), (q, n) => notify(q, n)); } catch { /* the next minute tries again; status shows it */ }
+    }
+    // Meta (2026-12-15): GitHub runs this repository's schedules hours late or not at all, so the heartbeat is the
+    // scheduler that keeps the Meta passes going; each pass keeps its own claim, so the GitHub knock can still run too.
+    // Under the split a round of passes starts every 30 minutes (the webhook is the real-time path), not at every beat:
+    // the passes follow each other minute by minute, then crm sleeps until the next round.
+    const now = clock();
+    // WhatsApp (132): messages and files the webhook could not finish (it is the real-time path; this retries)
+    try { await runDue(db, 'whatsapp', now, 60, () => runWhatsApp(db, now, 8000), () => nextWhatsAppDue(db)); } catch { /* the next minute tries again */ }
+    let job: string | null = null;
+    try {
+      await runDue(db, 'meta', now, quiet(now) ? 60 : 30, async () => { job = (await metaHeartbeat(db, now)).job; },
+        async () => (job ? now : null));
+      if (SPLIT_ENABLED && !job) await runDue(db, 'kpi', now, 60, () => runScheduledKpis(db, now));
+    } catch { /* never fails the heartbeat; the next minute tries again */ }
+    beatLooked(now, seen, await nextSweepDue(db, now).catch(() => null));
     return ok({ ok: true });
+  });
+
+  /**
+   * The split's health (scheduler token only): undelivered outbox events per database (count, oldest, failing with the
+   * last error) and every replica copy compared with its owner. Single-database build: { split: false }.
+   */
+  r.get('/backup/split/status', async (req) => {
+    guard(req);
+    if (!SPLIT_ENABLED) return ok({ split: false });
+    const replicas = await verifyReplicas(dbs);
+    return ok({ split: true, outbox: await outboxStatus(dbs), replicas, replicasInStep: replicas.every((x) => x.same) });
   });
 
   /** The table's primary-key columns (quoted) and types, in key order — straight from the catalog. */

@@ -9,6 +9,8 @@ import { applyProjectShares, legacyShares, readPartner, readShares, sharesOf, un
 import { holdersOf, notify } from './notify.ts';
 import { leadForReservation, leadFromUnit } from './leads.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { sideRead, foreign, pinTo } from '../split/outbox.ts';
+import { defineCommand } from '../split/commands.ts';
 import { provisionNewProject } from './project-forms.ts';
 
 /**
@@ -32,6 +34,8 @@ const STATUS_AR: Record<string, string> = {
 const fmt = (v: number) => `${v.toLocaleString('en-US', { maximumFractionDigits: 2 })} جنيه`;
 
 const canManage = (a: Actor) => canOffice(a);                       // المالك / المدير العام
+/** شركات التسويق: the office, or whoever holds marketing.companies (129 — the administrative officer) */
+const canManageCompanies = (a: Actor) => canManage(a) || has(a, 'marketing.companies');
 const canReserve = (a: Actor) => has(a, 'exclusive.reserve') || canManage(a);
 const canSeeAll = (a: Actor) => canManage(a) || canHrOperate(a);
 /** the projects' money (owner's trust and dues, office / staff / marketing commission, statement) — on its own permission */
@@ -52,9 +56,7 @@ function pct(b: Record<string, unknown>, k: string, def: number) {
 async function loadUnits(q: Q, where: string, params: unknown[], allocate = true): Promise<any[]> {
   const rows = await q.query(`
     SELECT u.*, p.name AS project_name, p.owner_name, p.kind AS project_kind, s.full_name AS sales_name, cb.full_name AS contracted_by_name,
-           p.developer_id, (SELECT d.name FROM developers d WHERE d.id = p.developer_id) AS developer_name,
-           (SELECT i.updated_at FROM developer_images i WHERE i.developer_id = p.developer_id AND i.kind = 'logo') AS developer_logo_at,
-           mk.name AS mk_name,
+           p.developer_id, (SELECT d.name FROM developers d WHERE d.id = p.developer_id) AS developer_name, mk.name AS mk_name,
            COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r WHERE r.ex_unit_id = u.id AND r.status = 'posted'), 0) AS collected,
            COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r WHERE r.ex_unit_id = u.id AND r.status = 'posted' AND r.payment_method <> 'cash'), 0) AS collected_bank,
            COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r WHERE r.ex_unit_id = u.id AND r.status = 'posted' AND r.kind = 'reservation'), 0) AS deposit_paid,
@@ -74,6 +76,12 @@ async function loadUnits(q: Q, where: string, params: unknown[], allocate = true
       FROM ex_units u JOIN commission_projects p ON p.id = u.project_id JOIN employees s ON s.id = u.sales_id
       LEFT JOIN employees cb ON cb.id = u.contracted_by LEFT JOIN marketing_companies mk ON mk.id = u.mk_company_id
      WHERE ${where} ORDER BY u.created_at DESC`, params);
+  // the 4-database split: the developer's logo (realestate) is display-only — read there and merged here (the money
+  // above is all finance; the companies and projects are replicas)
+  const devIds = [...new Set(rows.rows.map((u: any) => u.developer_id).filter(Boolean))];
+  const logos = new Map((devIds.length ? (await sideRead(q, `SELECT developer_id, updated_at FROM developer_images
+      WHERE kind = 'logo' AND developer_id = ANY($1::uuid[])`, [devIds])).rows : []).map((r: any) => [r.developer_id, r.updated_at]));
+  for (const u of rows.rows as any[]) u.developer_logo_at = u.developer_id ? logos.get(u.developer_id) ?? null : null;
   const units = rows.rows.map(withCommission);
   // a commission moved to the office from the project's trust as a whole (not for one unit) pays the contracted units' commission,
   // the oldest contract first — so «متبقي» / the unit's receivable drop once it reached خزنة العمولات
@@ -437,6 +445,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const p = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');   // the lock is the owner's row, not a copy
       const o = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!o || o.status === 'merged') throw notFound();
       const name = b.name !== undefined ? str(b, 'name', { min: 2, max: 120 })!.trim() : o.name;
@@ -458,13 +467,14 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
   });
 
   /** a project with reservations, money or commission requests on it is never archived nor merged away (its accounts) */
-  const inUse = async (q: Q, id: string) => (await one(q, `
+  // split: a check of finance's money from the project's (realestate) transaction — read there, before deciding
+  const inUse = async (q: Q, id: string) => ((await sideRead(q, `
       SELECT EXISTS (SELECT 1 FROM ex_units u WHERE u.project_id = $1 AND u.status <> 'cancelled')
           OR EXISTS (SELECT 1 FROM cash_receipts r LEFT JOIN ex_units u ON u.id = r.ex_unit_id WHERE r.project_id = $1 OR u.project_id = $1)
           OR EXISTS (SELECT 1 FROM cash_expenses x LEFT JOIN ex_units u ON u.id = x.ex_unit_id WHERE x.ex_project_id = $1 OR u.project_id = $1)
           OR EXISTS (SELECT 1 FROM ex_commission_transfers t WHERE t.project_id = $1)
           OR EXISTS (SELECT 1 FROM commission_requests c WHERE c.project_id = $1)
-          OR EXISTS (SELECT 1 FROM unit_sales s WHERE s.project_id = $1) AS used`, [id]))?.used === true;
+          OR EXISTS (SELECT 1 FROM unit_sales s WHERE s.project_id = $1) AS used`, [id])).rows[0])?.used === true;
 
   /**
    * «أرشفة» (the owner's «حذف», 2026-12-11): the project leaves every list and picker and stays in the records; undo:
@@ -476,6 +486,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const undo = obj(req.body).undo === true;
     const p = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');   // the lock is the owner's row, not a copy
       const o = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
       // 118: a merged project is gone (its contents are in the other one) — never archived nor brought back
@@ -507,6 +518,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const into = str(obj(req.body), 'intoId', { min: 36, max: 36 })!;
     if (!isUuid(into) || into === req.params.id) throw invalid('اختار المشروع اللي هيتدمج فيه', { field: 'intoId' });
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       // the two locked in one order (never a deadlock between two merges)
       const rows = (await q.query(`SELECT * FROM commission_projects WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, [[req.params.id, into]])).rows;
       const s0 = rows.find((x) => x.id === req.params.id), t = rows.find((x) => x.id === into);
@@ -534,25 +546,14 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
           counts.unitsKept++;
         }
       }
-      const move = async (table: string) => (await q.query(`UPDATE ${table} SET project_id = $2 WHERE project_id = $1`, [s0.id, t.id])).rowCount ?? 0;
-      counts.leads = await move('leads');
-      counts.campaigns = await move('lead_campaigns');
-      // 120: a campaign split between projects: the merged project's share joins the target's
-      const splits = await q.query(`SELECT id, project_shares FROM lead_campaigns WHERE (to_jsonb(lead_campaigns) -> 'project_shares') @> $1::jsonb`,
-        [JSON.stringify([{ projectId: s0.id }])]);
-      for (const cp of splits.rows) {
-        const m = new Map<string, number>();
-        for (const x of cp.project_shares as { projectId: string; sharePct: number }[]) {
-          const k = x.projectId === s0.id ? t.id : x.projectId;
-          m.set(k, (m.get(k) ?? 0) + Number(x.sharePct));
-        }
-        const shares = m.size > 1 ? [...m].map(([projectId, sharePct]) => ({ projectId, sharePct })) : [];
-        await q.query(`UPDATE lead_campaigns SET project_shares = $2::jsonb WHERE id = $1`, [cp.id, JSON.stringify(shares)]);
-      }
-      counts.requests = await move('lead_requests');
-      counts.deals = await move('deals');
-      counts.routes = await move('lead_routes');
-      counts.valueAqar = await move('partner_projects');
+      // the crm rows (leads, campaigns and their split shares, requests, deals, routes) follow by a command: one
+      // database here, in this transaction as before; split, right after this commit in crm (counted there first)
+      const n = (await sideRead(q, `SELECT (SELECT count(*) FROM leads WHERE project_id = $1)::int AS leads,
+          (SELECT count(*) FROM lead_campaigns WHERE project_id = $1)::int AS campaigns, (SELECT count(*) FROM lead_requests WHERE project_id = $1)::int AS requests,
+          (SELECT count(*) FROM deals WHERE project_id = $1)::int AS deals, (SELECT count(*) FROM lead_routes WHERE project_id = $1)::int AS routes`, [s0.id])).rows[0];
+      Object.assign(counts, { leads: n.leads, campaigns: n.campaigns, requests: n.requests, deals: n.deals, routes: n.routes });
+      await projectMergedCrm(q, { from: s0.id, into: t.id });
+      counts.valueAqar = (await q.query(`UPDATE partner_projects SET project_id = $2 WHERE project_id = $1`, [s0.id, t.id])).rowCount ?? 0;
       // 118: 'merged' — out of every list, «المؤرشفة» included; one «(اتدمج في …)» in its name, never two
       const base = String(s0.name).replace(/( \(اتدمج في [^()]*\))+$/u, '');
       const x = await one(q, `UPDATE commission_projects SET status = 'merged', name = left($2, 120), updated_at = now() WHERE id = $1 RETURNING *`,
@@ -576,16 +577,18 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const kind = oneOf(obj(req.body), 'kind', ['exclusive', 'marketing'] as const)!;
     const p = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');   // the lock is the owner's row, not a copy
       const o = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
       if (o.kind === kind) return o;
-      const used = await one(q, `
+      // split: finance's money, read there from the project's (realestate) transaction
+      const used = (await sideRead(q, `
         SELECT EXISTS (SELECT 1 FROM ex_units u WHERE u.project_id = $1 AND u.status <> 'cancelled')
             OR EXISTS (SELECT 1 FROM cash_receipts r LEFT JOIN ex_units u ON u.id = r.ex_unit_id WHERE r.project_id = $1 OR u.project_id = $1)
             OR EXISTS (SELECT 1 FROM cash_expenses x LEFT JOIN ex_units u ON u.id = x.ex_unit_id WHERE x.ex_project_id = $1 OR u.project_id = $1)
             OR EXISTS (SELECT 1 FROM ex_commission_transfers t WHERE t.project_id = $1)
             OR EXISTS (SELECT 1 FROM commission_requests c WHERE c.project_id = $1)
-            OR EXISTS (SELECT 1 FROM unit_sales s WHERE s.project_id = $1) AS used`, [o.id]);
+            OR EXISTS (SELECT 1 FROM unit_sales s WHERE s.project_id = $1) AS used`, [o.id])).rows[0];
       if (used?.used) {
         throw new AppError('conflict', 'المشروع ده عليه حجوزات أو فلوس — نوعه مايتغيرش', { reason: 'project_in_use' });
       }
@@ -609,6 +612,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const p = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');   // the lock is the owner's row, not a copy
       const o = await one(q, `SELECT * FROM commission_projects WHERE id = $1 AND kind = 'exclusive' FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
       const total = pct(b, 'totalPct', n(o.total_pct)), contract = pct(b, 'contractPct', n(o.contract_pct)), inst = pct(b, 'installmentPct', n(o.installment_pct));
@@ -669,6 +673,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const amount = num(b, 'amount', { min: 0.01, max: 100_000_000 })!;
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const p = await one(q, `SELECT id FROM commission_projects WHERE id = $1 AND kind = 'exclusive' FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const st = (await projectStats(q, [p.id])).stats[p.id];
@@ -690,6 +695,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const amount = num(b, 'amount', { min: 0.01, max: 100_000_000 })!;
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1 AND kind = 'exclusive' FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const st = (await projectStats(q, [p.id])).stats[p.id];
@@ -787,7 +793,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       const n = await one(q, `SELECT count(*)::int AS n FROM ex_unit_files WHERE unit_id = $1 AND kind = $2`, [u.id, kind]);
       if (n.n >= MAX_PER_KIND) throw invalid(`أقصى ${MAX_PER_KIND} ملفات`, { field: 'data' });
       const f = await one(q, ...withFile(`INSERT INTO ex_unit_files (unit_id, kind, file_name, mime, size_bytes, data, by_id, created_at)
-                              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [u.id, kind, fileName, mime, buf.length, buf, a.id, clock()], 'data', fileId));
+                              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [u.id, kind, fileName, mime, buf.length, null, a.id, clock()], 'data', fileId));
       await audit(q, a.id, 'exclusive.unit.file', 'ex_unit', u.id, undefined, { kind, fileName, size: buf.length });
       return f;
     });
@@ -802,7 +808,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!canClient(a)) throw forbidden('مستندات العميل محتاجة صلاحية «بيانات العملاء»');
     const f = await one(db, `SELECT * FROM ex_unit_files WHERE id = $1 AND unit_id = $2`, [req.params.fid, u.id]);
     if (!f) throw notFound();
-    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id)).toString('base64') });
+    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id, 'unit_file')).toString('base64') });
   });
 
   r.post('/exclusive/units/:id/files/:fid/delete', async (req) => {
@@ -975,7 +981,8 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
    *  (a fixed-fee company, or no campaign → the office: no marketing commission) */
   async function leadMarketingCompany(q: Q, lead: { campaign_id?: string | null }) {
     if (!lead.campaign_id) return null;
-    return (await one(q, `SELECT m.* FROM lead_campaigns c JOIN marketing_companies m ON m.id = c.marketing_company_id
+    // the lead's campaign and its company are crm: read there (the sale's transaction is finance)
+    return (await one(foreign(q), `SELECT m.* FROM lead_campaigns c JOIN marketing_companies m ON m.id = c.marketing_company_id
                            WHERE c.id = $1 AND m.status = 'active' AND m.kind = 'commission'`, [lead.campaign_id])) ?? null;
   }
 
@@ -1008,6 +1015,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const leadId = typeof b.leadId === 'string' && isUuid(b.leadId) ? b.leadId : null;
     if (!leadId) throw new AppError('validation_failed', 'اختار العميل من الليدز', { reason: 'lead_required', field: 'leadId' });
     const u = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       // «حجز» from a lead: the lead's salesman reserves for him (the lead shows the reservation, its deposit, the contract)
       const lead = await leadForReservation(q, a, leadId);
       const clientName = String(lead.full_name ?? '').trim().slice(0, 120);
@@ -1089,6 +1097,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       return { id: dup.id, ref_no: dup.ref_no, duplicate: true };
     };
     const run = () => db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u0 = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u0) throw notFound();
       const again = await sameRetry(q);
@@ -1163,6 +1172,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     // who may not see the client's contact / identity details can't overwrite them either (the screen sends them blank)
     if (!canClient(a)) { delete b.clientPhone; delete b.clientNationalId; delete b.clientAddress; }
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       if (!ownUnit(a, u) && !canManage(a)) throw forbidden();
@@ -1225,6 +1235,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1`, [u.project_id]);
@@ -1245,6 +1256,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u0 = await one(q, `SELECT id, project_id FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u0) throw notFound();
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [u0.project_id]);
@@ -1352,6 +1364,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const reason = str(obj(req.body), 'reason', { min: 3, max: 500 })!;
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       if (!ownUnit(a, u) && !canManage(a)) throw forbidden();
@@ -1378,6 +1391,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const a = await authenticate(db, req);
     if (!isUuid(req.params.id)) throw notFound();
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       if (!ownUnit(a, u) && !canManage(a)) throw forbidden();
@@ -1404,6 +1418,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const decision = oneOf(obj(req.body), 'decision', ['approve', 'reject'] as const)!;
     await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u = await one(q, `SELECT * FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u) throw notFound();
       if (u.status !== 'cancel_pending') throw conflict('مفيش طلب إلغاء على الوحدة دي');
@@ -1441,6 +1456,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     const method = oneOf(b, 'paymentMethod', ['cash', 'bank_transfer'] as const)! === 'cash' ? 'cash' : 'bank';
     const box = hrDesk(a) ? 'hr' : 'office';
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const u0 = await one(q, `SELECT id FROM ex_units WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!u0) throw notFound();
       const [u] = await loadUnits(q, 'u.id = $1', [u0.id]);
@@ -1522,6 +1538,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       const p = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const d = await resolveDeveloper(q, a, b);
@@ -1612,6 +1629,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       const o = await one(q, `SELECT * FROM developers WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
       const name = (str(b, 'name', { optional: true, min: 2, max: 120 }) ?? o.name).trim();
@@ -1633,7 +1651,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!canReserve(a) && !canSeeAll(a)) throw forbidden();
     if (!isUuid(req.params.id) || !['photo', 'logo'].includes(req.params.kind)) throw notFound();
     const x = await one(db, `SELECT * FROM developer_images WHERE developer_id = $1 AND kind = $2`, [req.params.id, req.params.kind]);
-    return ok({ image: x ? `data:${x.mime};base64,${(x.data_file_id ? (await readFileBytes(db, null, x.data_file_id)).toString('base64') : x.data)}` : null, at: x?.updated_at ?? null });
+    return ok({ image: x ? `data:${x.mime};base64,${(x.data_file_id ? (await readFileBytes(db, null, x.data_file_id, 'developer_image')).toString('base64') : x.data)}` : null, at: x?.updated_at ?? null });
   });
 
   r.put('/exclusive/developers/:id/image/:kind', async (req) => {
@@ -1650,7 +1668,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       if (!(await one(q, `SELECT id FROM developers WHERE id = $1`, [req.params.id]))) throw notFound();
       await q.query(...withFile(`INSERT INTO developer_images (developer_id, kind, mime, data, updated_at, updated_by) VALUES ($1,$2,$3,$4,now(),$5)
                      ON CONFLICT (developer_id, kind) DO UPDATE SET mime = EXCLUDED.mime, data = EXCLUDED.data, updated_at = now(), updated_by = EXCLUDED.updated_by`,
-        [req.params.id, req.params.kind, mime, data, a.id], 'data', fileId));
+        [req.params.id, req.params.kind, mime, null, a.id], 'data', fileId));
       await audit(q, a.id, `developer.${req.params.kind}`, 'developer', req.params.id, undefined, { mime, bytes: data.length });
     });
     return ok({ saved: true });
@@ -1689,11 +1707,19 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       SELECT s.id, s.project_id, s.buyer_name, s.buyer_phone, s.unit_no, s.total_price, s.status, s.created_at, p.name AS project_name, p.kind,
              COALESCE((SELECT sum(r.amount_egp) FROM cash_receipts r WHERE r.sale_id = s.id AND r.status = 'posted'), 0) AS paid
         FROM unit_sales s JOIN commission_projects p ON p.id = s.project_id WHERE s.status IN ('pending','active')`)).rows : [];
+    // 2026-12-11 (owner): one client = one card, whatever number of units he reserved, under the name the sales board has now
+    // (a unit made from a lead is that lead's client: grouped by the lead, named after it)
+    const leadIds = [...new Set(units.map((u) => u.lead_id).filter(Boolean))];
+    const leadNames = new Map<string, string>((leadIds.length ? (await db.query(`SELECT id, full_name FROM leads WHERE id = ANY($1::uuid[])`, [leadIds])).rows : [])
+      .map((l) => [l.id as string, l.full_name as string]));
     const clients = new Map<string, any>();
-    const put = (name: string, phone: string, unit: any) => {
+    const byPhone = new Map<string, string>();
+    const put = (name: string, phone: string, unit: any, leadId: string | null = null) => {
       const digits = String(phone ?? '').replace(/\D/g, '');
-      const key = digits.length >= 8 ? digits.slice(-10) : String(name).trim().toLowerCase();
-      const c = clients.get(key) ?? { name, phone, units: [], total: 0, paid: 0, remaining: 0 };
+      const phoneKey = digits.length >= 8 ? digits.slice(-10) : '';
+      const key = (leadId ? `lead:${leadId}` : '') || (phoneKey && byPhone.get(phoneKey)) || phoneKey || String(name).trim().toLowerCase();
+      if (phoneKey && !byPhone.has(phoneKey)) byPhone.set(phoneKey, key);
+      const c = clients.get(key) ?? { name, phone, leadId, units: [], total: 0, paid: 0, remaining: 0 };
       c.units.push(unit);
       if (unit.status !== 'cancelled') {
         c.total = r2(c.total + unit.price); c.paid = r2(c.paid + unit.paid);
@@ -1702,11 +1728,13 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       if (!c.phone && phone) c.phone = phone;
       clients.set(key, c);
     };
-    for (const u of units) {
+    // a lead's units first, so a legacy deal / a lead-less unit with the same phone joins the lead's card
+    for (const u of [...units].sort((x, y) => Number(!x.lead_id) - Number(!y.lead_id))) {
       const status = u.completed ? 'completed' : u.status;
-      put(u.client_name, canClient(a) ? u.client_phone : '', { id: u.id, source: 'unit', projectName: u.project_name, projectKind: u.project_kind, unitNo: u.unit_no,
+      const leadName = u.lead_id ? leadNames.get(u.lead_id) : undefined;
+      put(leadName ?? u.client_name, canClient(a) ? u.client_phone : '', { id: u.id, source: 'unit', projectName: u.project_name, projectKind: u.project_kind, unitNo: u.unit_no,
         price: n(u.unit_price), paid: r2(n(u.collected) - n(u.refunded)), status, statusAr: STATUS_AR[status], salesId: u.sales_id, salesName: u.sales_name,
-        projectId: u.project_id, at: u.created_at });
+        projectId: u.project_id, at: u.created_at, clientName: u.client_name }, u.lead_id && leadName ? u.lead_id : null);
     }
     for (const s of legacy) {
       put(s.buyer_name, canClient(a) ? s.buyer_phone : '', { id: s.id, source: 'sale', projectName: s.project_name, projectKind: s.kind, unitNo: s.unit_no,
@@ -1805,6 +1833,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!Array.isArray(b.rows) || !b.rows.length) throw invalid('الملف فاضي', { field: 'rows' });
     if (b.rows.length > 2000) throw invalid('أقصى 2000 وحدة في المرة', { field: 'rows' });
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       const p = await one(q, `SELECT id FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!p) throw notFound();
       const have = new Set((await q.query(`SELECT lower(trim(unit_no)) k FROM ex_inventory WHERE project_id = $1`, [p.id])).rows.map((x) => x.k as string));
@@ -1857,7 +1886,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
     if (!canReserve(a) && !canSeeAll(a)) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
     const x = await one(db, `SELECT * FROM project_images WHERE project_id = $1`, [req.params.id]);
-    return ok({ image: x ? `data:${x.mime};base64,${(x.data_file_id ? (await readFileBytes(db, null, x.data_file_id)).toString('base64') : x.data)}` : null, imageAt: x?.updated_at ?? null });
+    return ok({ image: x ? `data:${x.mime};base64,${(x.data_file_id ? (await readFileBytes(db, null, x.data_file_id, 'project_image')).toString('base64') : x.data)}` : null, imageAt: x?.updated_at ?? null });
   });
 
   r.put('/exclusive/projects/:id/image', async (req) => {
@@ -1875,7 +1904,7 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       if (!p) throw notFound();
       await q.query(...withFile(`INSERT INTO project_images (project_id, mime, data, updated_at, updated_by) VALUES ($1,$2,$3,now(),$4)
                      ON CONFLICT (project_id) DO UPDATE SET mime = EXCLUDED.mime, data = EXCLUDED.data, updated_at = now(), updated_by = EXCLUDED.updated_by`,
-        [p.id, mime, data, a.id], 'data', fileId));
+        [p.id, mime, null, a.id], 'data', fileId));
       await audit(q, a.id, 'exclusive.project.image', 'commission_project', p.id, undefined, { mime, bytes: data.length });
     });
     return ok({ saved: true });
@@ -1887,8 +1916,8 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
 
   r.get('/marketing-companies', async (req) => {
     const a = await authenticate(db, req);
-    if (!canReserve(a) && !canSeeAll(a)) throw forbidden();
-    const rows = await db.query(`SELECT * FROM marketing_companies ${canManage(a) ? '' : `WHERE status = 'active'`} ORDER BY status, name`);
+    if (!canReserve(a) && !canSeeAll(a) && !canManageCompanies(a)) throw forbidden();
+    const rows = await db.query(`SELECT * FROM marketing_companies ${canManageCompanies(a) ? '' : `WHERE status = 'active'`} ORDER BY status, name`);
     let totals: Record<string, any> = {};
     if (canFinance(a)) {
       const t = await db.query(`
@@ -1901,12 +1930,12 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
       totals = Object.fromEntries(t.rows.map((x) => [x.id, { earned: r2(n(x.earned)), paid: r2(n(x.paid)), units: x.units,
         due: r2(Math.max(n(x.earned) - n(x.paid), 0)) }]));
     }
-    return ok({ companies: rows.rows.map((m) => ({ ...shapeMk(m), totals: totals[m.id] })), canManage: canManage(a) });
+    return ok({ companies: rows.rows.map((m) => ({ ...shapeMk(m), totals: totals[m.id] })), canManage: canManageCompanies(a) });
   });
 
   r.post('/marketing-companies', async (req) => {
     const a = await authenticate(db, req);
-    if (!canManage(a)) throw forbidden();
+    if (!canManageCompanies(a)) throw forbidden();
     const b = obj(req.body);
     const name = str(b, 'name', { min: 2, max: 120 })!.trim();
     const kind = oneOf(b, 'kind', ['fixed', 'commission'] as const)!;
@@ -1923,10 +1952,11 @@ export const exclusiveModule: Module = (r, { db, clock }) => {
 
   r.patch('/marketing-companies/:id', async (req) => {
     const a = await authenticate(db, req);
-    if (!canManage(a)) throw forbidden();
+    if (!canManageCompanies(a)) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
     const b = obj(req.body);
     const m = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const o = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!o) throw notFound();
       const x = await one(q, `UPDATE marketing_companies SET name = $2, default_pct = $3, monthly_fee = $4, phone = $5, status = $6 WHERE id = $1 RETURNING *`,
@@ -2042,3 +2072,25 @@ export async function exclusiveTotals(q: Q) {
   const { stats } = await projectStats(q, ps.rows.map((p) => p.id));
   return ps.rows.map((p) => ({ id: p.id, name: p.name, ownerName: p.owner_name, status: p.status, ...stats[p.id] }));
 }
+
+/** 118 (split): a merged project's crm rows join the target project — in crm, once (a consequence: never refuses) */
+export const projectMergedCrm = defineCommand<{ from: string; into: string }>('exclusive.project_merged_crm', 'crm', async (q, { from, into }) => {
+  const move = async (table: string) => { await q.query(`UPDATE ${table} SET project_id = $2 WHERE project_id = $1`, [from, into]); };
+  await move('leads');
+  await move('lead_campaigns');
+  // 120: a campaign split between projects: the merged project's share joins the target's
+  const splits = await q.query(`SELECT id, project_shares FROM lead_campaigns WHERE (to_jsonb(lead_campaigns) -> 'project_shares') @> $1::jsonb`,
+    [JSON.stringify([{ projectId: from }])]);
+  for (const cp of splits.rows) {
+    const m = new Map<string, number>();
+    for (const x of cp.project_shares as { projectId: string; sharePct: number }[]) {
+      const k = x.projectId === from ? into : x.projectId;
+      m.set(k, (m.get(k) ?? 0) + Number(x.sharePct));
+    }
+    const shares = m.size > 1 ? [...m].map(([projectId, sharePct]) => ({ projectId, sharePct })) : [];
+    await q.query(`UPDATE lead_campaigns SET project_shares = $2::jsonb WHERE id = $1`, [cp.id, JSON.stringify(shares)]);
+  }
+  await move('lead_requests');
+  await move('deals');
+  await move('lead_routes');
+});

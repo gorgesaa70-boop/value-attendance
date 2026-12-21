@@ -31,6 +31,7 @@ import { audit, authenticate, can, has, type Actor } from '../auth/context.ts';
 import { APP_DOC_BY_KEY, APP_DOC_TYPES, NOT_IN_LIBRARY, catalogOf, valuesOf, type AppDocType } from '../lib/app-doc-types.ts';
 import { cleanPage, cleanTemplateHtml, resolveHtml } from '../lib/project-form-html.ts';
 import { buildPrintHtml } from '../lib/project-form-print.ts';
+import { assertRefs, materialize, readHtmlImage, storeHtmlImage } from '../lib/html-images.ts';
 
 const view = (a: Actor) => has(a, 'doc_templates.view') || has(a, 'doc_templates.edit') || has(a, 'doc_templates.publish');
 const edit = (a: Actor) => has(a, 'doc_templates.edit');
@@ -97,7 +98,38 @@ function hashOf(t: AppDocType, source: string, values: Record<string, unknown>) 
   return createHash('sha256').update(JSON.stringify([t.key, source, sorted])).digest('hex');
 }
 
+/**
+ * What an issue keeps of its values: everything but an image's bytes — an image (the company's logo the printing screen
+ * sent) is recorded by its SHA-256 only (R2-only policy: no image in a JSON column). The values_hash still covers it.
+ */
+function storedValues(t: AppDocType, values: Record<string, string | number | null>): Record<string, string | number | null> {
+  const out: Record<string, string | number | null> = { ...values };
+  for (const fd of t.fields) {
+    if (fd.format === 'image' && typeof out[fd.key] === 'string') out[fd.key] = `image:sha256:${createHash('sha256').update(String(out[fd.key])).digest('hex')}`;
+  }
+  return out;
+}
+
 export const appDocTemplatesModule: Module = (r, { db, clock }) => {
+  /** an image for a document template (the editor uploads it, then inserts its reference): R2 only, once per picture */
+  r.post('/doc-templates/images', async (req) => {
+    const a = await authenticate(db, req);
+    if (!edit(a)) throw forbidden('مش مسموح لك تعدّل قوالب المستندات');
+    const raw = String(obj(req.body).data ?? '').replace(/^data:[^,]*,/, '');
+    if (!raw || raw.length > 2_800_000 || !/^[A-Za-z0-9+/=\s]+$/.test(raw)) throw invalid('الصورة مش سليمة أو كبيرة', { field: 'data' });
+    const img = await storeHtmlImage(db, 'doc_image', Buffer.from(raw, 'base64'), a.id);
+    if (!img.reused) await audit(db, a.id, 'doc_templates.image.uploaded', 'file', img.id, undefined, { kind: 'doc_image' });
+    return ok({ id: img.id, ref: img.ref, reused: img.reused }, img.reused ? 200 : 201);
+  });
+
+  /** an image of the document templates (only an image of that table) — for whoever sees the templates */
+  r.get('/doc-templates/images/:id', async (req) => {
+    const a = await authenticate(db, req);
+    if (!view(a)) throw forbidden();
+    const img = await readHtmlImage(db, 'doc_image', req.params.id);
+    return { binary: img.bytes, contentType: img.mime };
+  });
+
   r.get('/doc-templates', async (req) => {
     const a = await authenticate(db, req);
     if (!view(a)) throw forbidden();
@@ -157,6 +189,7 @@ export const appDocTemplatesModule: Module = (r, { db, clock }) => {
     const cat = catalogOf(t);
     const html = cleanTemplateHtml(b.html, 'html', cat);
     const page = cleanPage(b.page, cat);
+    await assertRefs(db, 'doc_image', html, page.header, page.footer);
     const rev = revOf(b);
     const now = clock();
     const out = await db.tx(async (q) => {
@@ -255,7 +288,10 @@ export const appDocTemplatesModule: Module = (r, { db, clock }) => {
     const engine = oneOf(b, 'engine', ['paged', 'native'] as const)!;
     const cat = catalogOf(t);
     let html: string, page: unknown;
-    if (typeof b.html === 'string') { html = cleanTemplateHtml(b.html, 'html', cat); page = cleanPage(b.page, cat); }
+    if (typeof b.html === 'string') {
+      html = cleanTemplateHtml(b.html, 'html', cat); page = cleanPage(b.page, cat);
+      await assertRefs(db, 'doc_image', html, (page as any).header ?? '', (page as any).footer ?? '');
+    }
     else {
       await db.tx((q) => ensureRow(q, t, a.id));
       const row = await load(db, t.key);
@@ -266,7 +302,8 @@ export const appDocTemplatesModule: Module = (r, { db, clock }) => {
     const pg = cleanPage(page, cat);
     const header = resolveHtml(pg.header, values, new Set(), cat), footer = resolveHtml(pg.footer, values, new Set(), cat);
     const banner = `<p class="va-sample-banner" style="text-align:center;color:#b45309;border:1px dashed #b45309;padding:4px;margin:0 0 8px 0;font-size:11px">معاينة ببيانات تجريبية — مش مستند حقيقي</p>`;
-    return ok({ html: buildPrintHtml(banner + body.html, { ...pg, header: header.html, footer: footer.html }, engine, `معاينة — ${t.nameAr}`) });
+    // printed: the images themselves (read from R2 now) in the response only
+    return ok({ html: await materialize(db, 'doc_image', buildPrintHtml(banner + body.html, { ...pg, header: header.html, footer: footer.html }, engine, `معاينة — ${t.nameAr}`)) });
   });
 
   /** a real document: the values the printing screen already shows, written into the CURRENT version */
@@ -300,7 +337,7 @@ export const appDocTemplatesModule: Module = (r, { db, clock }) => {
       const v = await one(q, `SELECT id, version_no FROM app_doc_template_versions WHERE id = $1`, [row.current_version_id]);
       const ins = await one(q, `INSERT INTO app_doc_issues (doc_type, source_key, values_hash, template_version_id, field_values, issued_by, issued_at, last_printed_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$7) ON CONFLICT (doc_type, values_hash) DO NOTHING RETURNING id`,
-        [t.key, source, hash, v.id, JSON.stringify(values), a.id, now]);
+        [t.key, source, hash, v.id, JSON.stringify(storedValues(t, values)), a.id, now]);
       if (!ins) {
         // the same document issued a moment ago by another request
         const same = await one(q, `SELECT i.id, i.template_version_id, v.version_no FROM app_doc_issues i JOIN app_doc_template_versions v ON v.id = i.template_version_id
@@ -318,7 +355,7 @@ export const appDocTemplatesModule: Module = (r, { db, clock }) => {
     const title = (str(b, 'title', { optional: true, max: 200 }) ?? '').trim() || t.nameAr;
     return ok({
       issueId: out.issueId, versionNo: out.versionNo, reused: out.reused, page: pg,
-      html: buildPrintHtml(body.html, { ...pg, header: header.html, footer: footer.html }, engine, title),
+      html: await materialize(db, 'doc_image', buildPrintHtml(body.html, { ...pg, header: header.html, footer: footer.html }, engine, title)),
     });
   });
 };

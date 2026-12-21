@@ -233,6 +233,7 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
                     _row('واي فاي المكتب', ((o['wifi_networks'] as List?) ?? const []).isEmpty
                         ? 'مش متسجل'
                         : ((o['wifi_networks'] as List).map((w) => '${(w as Map)['ssid'] ?? w['bssid']}').toSet().join('، '))),
+                    _row('اسم الـ DDNS', '${o['ddns_host'] ?? ''}'.isEmpty ? 'مش متسجل' : '${o['ddns_host']}'),
                   ]),
                 ),
               )),
@@ -298,6 +299,10 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
         {'bssid': '${w['bssid']}', 'ssid': w['ssid'], 'far': ((w['farSeen'] as List?) ?? const []).length},
     ];
     final wifiBefore = wifi.map((w) => '${w['bssid']}${w['trusted'] == true ? '+' : ''}').join(',');
+    // 2026-12-19 (136): the office's dynamic-DNS name — the router keeps it pointing at the office's Internet address; a
+    // punch from that address (the iPhone web app on the office Wi-Fi) counts as in the office
+    final ddnsBefore = '${o?['ddns_host'] ?? ''}';
+    final ddns = TextEditingController(text: ddnsBefore);
     // 2026-12-03: an access point heard far from the office (it travels — a phone hotspot) stops counting by itself; a
     // locally administered address (02:…, 06:…) is often a phone hotspot — a warning before relying on it
     bool localMac(String b) => (int.tryParse(b.substring(0, 2), radix: 16) ?? 0) & 0x02 == 0x02;
@@ -509,6 +514,19 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
               });
             },
           ),
+          const SizedBox(height: 16),
+          const Text('اسم الـ DDNS بتاع المكتب', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+          const Text('الاسم اللي الراوتر بيحدّثه (زي No-IP). الموظف اللي بيسجّل وهو على نت المكتب يتحسب جوه المكتب حتى من الآيفون. '
+              'سيبه فاضي لو مش مستخدم.', style: TextStyle(color: Ar.grey, fontSize: 12)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: ddns,
+            textDirection: TextDirection.ltr,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            decoration: _input('مثلاً office.ddns.net'),
+          ),
+          const SizedBox(height: 8),
           if (o != null) SwitchListTile(contentPadding: EdgeInsets.zero, value: active, title: const Text('المكتب شغال'), onChanged: (v) => set(() => active = v)),
           const SizedBox(height: 12),
           _saveButton(ctx, () async {
@@ -536,6 +554,7 @@ class _CompanyInfoPageState extends State<CompanyInfoPage> {
               'lat': center!.latitude, 'lng': center.longitude, 'radiusM': rm, if (o != null) 'active': active,
               if (wifi.map((w) => '${w['bssid']}${w['trusted'] == true ? '+' : ''}').join(',') != wifiBefore)
                 'wifi': [for (final w in wifi) {'bssid': w['bssid'], 'ssid': w['ssid'], if (w['trusted'] == true) 'trusted': true}],
+              if (ddns.text.trim().toLowerCase() != ddnsBefore) 'ddnsHost': ddns.text.trim(),
               if (outline) 'polygon': [for (final c in corners) {'lat': c.latitude, 'lng': c.longitude}]
               else if (saved != null) 'polygon': null,
             });

@@ -5,7 +5,7 @@ import type { Req } from '../http/router.ts';
 import { bool, date, isUuid, obj, oneOf, str, uuid } from '../http/validate.ts';
 import { authenticate, notSettled, type Actor } from '../auth/context.ts';
 import { local } from '../lib/time.ts';
-import { sniffMime } from '../lib/files.ts';
+import { isHeic, readFileBytes, sniffMime, storeFile, unsupportedFile } from '../lib/files.ts';
 import { egp, equalSplit, label, piastres, sqlMoney, toP } from '../lib/wallet-money.ts';
 import { notify } from './notify.ts';
 
@@ -77,16 +77,23 @@ function readAttachment(v: unknown): { buf: Buffer; mime: string; name: string }
   if (!buf.length) throw invalid('الإيصال فاضي', { field: 'attachment' });
   if (buf.length > MAX_ATTACHMENT) throw invalid('الإيصال أكبر من 5 ميجا', { field: 'attachment', reason: 'wallet_attachment_too_large' });
   const mime = sniffMime(buf);
+  if (!mime && isHeic(buf)) throw unsupportedFile(buf, 'attachment');
   if (!mime) throw invalid('الإيصال لازم يكون صورة أو PDF', { field: 'attachment', reason: 'wallet_attachment_type' });
   const name = (typeof o.name === 'string' ? o.name : '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 200) || 'receipt';
   return { buf, mime, name };
 }
 
-async function saveAttachment(q: Q, f: { buf: Buffer; mime: string; name: string }, by: string,
+/** the receipt goes to R2 FIRST (outside the transaction; 503 when storage is unavailable — never into Postgres) */
+async function uploadAttachment(db: Q, f: { buf: Buffer; mime: string; name: string } | null, by: string): Promise<string | null> {
+  return f ? storeFile(db, { category: 'wallet_attachment', bytes: f.buf, mime: f.mime, name: f.name, createdBy: by }) : null;
+}
+
+/** the receipt's row: metadata and the R2 reference only (content stays NULL) */
+async function saveAttachment(q: Q, f: { buf: Buffer; mime: string; name: string }, fileId: string, by: string,
   to: { transactionId?: string; repaymentId?: string; sharedExpenseId?: string }) {
-  const r = await one(q, `INSERT INTO wallet_attachments (transaction_id, repayment_id, shared_expense_id, uploaded_by, file_name, mime, size_bytes, content)
+  const r = await one(q, `INSERT INTO wallet_attachments (transaction_id, repayment_id, shared_expense_id, uploaded_by, file_name, mime, size_bytes, content_file_id)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [to.transactionId ?? null, to.repaymentId ?? null, to.sharedExpenseId ?? null, by,
-    f.name, f.mime, f.buf.length, f.buf]);
+    f.name, f.mime, f.buf.length, fileId]);
   return String(r!.id);
 }
 
@@ -574,6 +581,7 @@ export const walletModule: Module = (r, { db, clock }) => {
       ? await one(db, `SELECT id FROM wallet_transactions WHERE creator_id = $1 AND client_ref = $2`, [a.id, clientRef]) : undefined;
     const prior = await existing();
     if (prior) return ok({ transaction: shapeTx(await partyTx(db, prior.id, a), a.id, d), duplicate: true });
+    const fileId = await uploadAttachment(db, file, a.id);
 
     let id: string;
     try {
@@ -588,7 +596,7 @@ export const walletModule: Module = (r, { db, clock }) => {
         const txId = String(t!.id);
         await event(q, { tx: txId, actor: a.id, type: 'created', details: { kind, amount: egp(amountP), myRole, category, dueDate }, at: now });
         if (file) {
-          const att = await saveAttachment(q, file, a.id, { transactionId: txId });
+          const att = await saveAttachment(q, file, fileId!, a.id, { transactionId: txId });
           await event(q, { tx: txId, actor: a.id, type: 'attachment_added', details: { attachmentId: att, fileName: file.name }, at: now });
         }
         const what = kind === 'loan_request' ? `طلب سلفة من ${a.fullName}`
@@ -778,9 +786,11 @@ export const walletModule: Module = (r, { db, clock }) => {
     const file = readAttachment(obj(req.body).attachment);
     if (!file) throw invalid('attachment is required', { field: 'attachment' });
     const now = clock();
+    await partyTx(db, req.params.id, a, true);   // nothing is uploaded for someone who may not attach here
+    const fileId = (await uploadAttachment(db, file, a.id))!;
     const id = await db.tx(async (q) => {
       const t = await partyTx(q, req.params.id, a, true);
-      const att = await saveAttachment(q, file, a.id, { transactionId: t.id });
+      const att = await saveAttachment(q, file, fileId, a.id, { transactionId: t.id });
       await event(q, { tx: t.id, actor: a.id, type: 'attachment_added', details: { attachmentId: att, fileName: file.name }, at: now });
       return att;
     });
@@ -792,7 +802,7 @@ export const walletModule: Module = (r, { db, clock }) => {
     const a = await walletActor(db, req);
     if (!isUuid(req.params.id)) throw notFound();
     const f = await one(db, `
-      SELECT w.file_name, w.mime, w.content FROM wallet_attachments w
+      SELECT w.* FROM wallet_attachments w
         LEFT JOIN wallet_repayments r ON r.id = w.repayment_id
         LEFT JOIN wallet_transactions t ON t.id = COALESCE(w.transaction_id, r.transaction_id)
         LEFT JOIN wallet_shared_expenses s ON s.id = w.shared_expense_id
@@ -802,7 +812,7 @@ export const walletModule: Module = (r, { db, clock }) => {
              OR EXISTS (SELECT 1 FROM wallet_shared_expense_participants x WHERE x.shared_expense_id = s.id AND x.employee_id = $2))))`,
     [req.params.id, a.id]);
     if (!f) throw notFound();
-    return { binary: Buffer.from(f.content), contentType: f.mime, fileName: f.file_name };
+    return { binary: await readFileBytes(db, f.content, f.content_file_id, 'wallet_attachment'), contentType: f.mime, fileName: f.file_name };
   });
 
   // ---------------------------------------------------------------- repayments
@@ -825,6 +835,8 @@ export const walletModule: Module = (r, { db, clock }) => {
       ? await one(db, `SELECT id, transaction_id FROM wallet_repayments WHERE recorded_by = $1 AND client_ref = $2`, [a.id, clientRef]) : undefined;
     const prior = await existing();
     if (prior) return ok({ repaymentId: prior.id, duplicate: true, transaction: shapeTx(await partyTx(db, prior.transaction_id, a), a.id, d) });
+    if (file) await partyTx(db, req.params.id, a, true);   // nothing is uploaded for someone who may not record here
+    const fileId = await uploadAttachment(db, file, a.id);
     let rid: string;
     try {
       rid = await db.tx(async (q) => {
@@ -844,7 +856,7 @@ export const walletModule: Module = (r, { db, clock }) => {
         await event(q, { tx: t.id, repayment: id, actor: a.id, type: byCreditor ? 'repayment_recorded' : 'repayment_initiated',
           details: { amount: egp(amountP), paidOn, description }, at: now });
         if (file) {
-          const att = await saveAttachment(q, file, a.id, { repaymentId: id });
+          const att = await saveAttachment(q, file, fileId!, a.id, { repaymentId: id });
           await event(q, { tx: t.id, repayment: id, actor: a.id, type: 'attachment_added', details: { attachmentId: att, fileName: file.name }, at: now });
         }
         if (byCreditor) {
@@ -972,6 +984,7 @@ export const walletModule: Module = (r, { db, clock }) => {
       ? await one(db, `SELECT id FROM wallet_shared_expenses WHERE creator_id = $1 AND client_ref = $2`, [a.id, clientRef]) : undefined;
     const prior = await existing();
     if (prior) return ok({ sharedExpense: await sharedDetail(db, await sharedFor(db, prior.id, a), a.id, clock()), duplicate: true });
+    const fileId = await uploadAttachment(db, file, a.id);
     let id: string;
     try {
       id = await db.tx(async (q) => {
@@ -1004,7 +1017,7 @@ export const walletModule: Module = (r, { db, clock }) => {
         await event(q, { shared: sid, actor: a.id, type: 'created', details: { total: egp(p.totalP), payerId: p.payerId, splitMode: p.mode,
           participants: p.parts.map((x) => ({ employeeId: x.id, amount: egp(x.share) })) }, at: now });
         if (file) {
-          const att = await saveAttachment(q, file, a.id, { sharedExpenseId: sid });
+          const att = await saveAttachment(q, file, fileId!, a.id, { sharedExpenseId: sid });
           await event(q, { shared: sid, actor: a.id, type: 'attachment_added', details: { attachmentId: att, fileName: file.name }, at: now });
         }
         const what = description || CATEGORY_AR[category];

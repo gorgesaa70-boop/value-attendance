@@ -155,6 +155,7 @@ export const PERMISSIONS: PermDef[] = [
   P('leads', 'leads.reports', 'تقارير الليدز', 'فتح تقارير الليدز'),
   P('leads', 'leads.tasks', 'إسناد مهام', 'إعطاء مهام للآخرين'),
   P('leads', 'leads.config', 'إعدادات الليدز', 'القنوات والحملات وأسباب الإلغاء'),
+  P('leads', 'marketing.companies', 'شركات التسويق', 'عرض وإدارة شركات التسويق وحسابات فريقها وأجهزتها', { sensitive: true, splitFrom: 'cash.office', since: 129 }),
   P('leads', 'leads.stages', 'مراحل الليد', 'إدارة مراحل الليد'),
   // 092: who may classify a lead's quality is an owner decision — held by the owner role only until the owner grants it
   P('leads', 'leads.quality', 'تصنيف جودة الليد', 'تصنيف الليد (مؤهل / غير مؤهل / بيانات غلط …) مع السبب', { sensitive: true, since: 92 }),

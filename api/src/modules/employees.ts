@@ -7,7 +7,8 @@ import { bool, date, num, obj, oneOf, reqStr, str, uuid, isUuid } from '../http/
 import { assertCanRead, audit, authenticate, can, has, isOwner, readableIds, requireCan, requirePerm, SETTLED, type Actor } from '../auth/context.ts';
 import { hashPassword, passwordPolicyError, tempPassword, tempPin, PIN_RE, PIN_ROLES } from '../auth/password.ts';
 import { clearAccount } from '../auth/throttle.ts';
-import { fileSchemaInstalled, readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { defineCommand } from '../split/commands.ts';
 
 const ROLES = ['owner', 'manager', 'hr_manager', 'accountant', 'sales_manager', 'sales_employee'] as const;
 const PRIVILEGED = new Set(['owner', 'manager', 'hr_manager', 'accountant']);
@@ -163,6 +164,12 @@ async function pinFor(q: Q, kind: unknown, role: string): Promise<boolean> {
   return true;
 }
 
+/** a new employee's starting salary (finance), set right after the employee is created in core */
+const initialSalary = defineCommand<{ employeeId: string; salary: number; by: string }>('employees.initial_salary', 'finance', async (q, x) => {
+  await q.query(`INSERT INTO employee_salaries (employee_id, base_salary, updated_by) VALUES ($1,$2,$3)
+                 ON CONFLICT (employee_id) DO NOTHING`, [x.employeeId, x.salary, x.by]);
+});
+
 export const employeesModule: Module = (r, { db, clock }) => {
   r.get('/employees', async (req) => {
     const a = await authenticate(db, req);
@@ -296,9 +303,7 @@ export const employeesModule: Module = (r, { db, clock }) => {
          role, f.joiningDate, f.scheduleId, f.ecName, f.ecPhone, f.notes, hash, !usePin,
          JSON.stringify(b.legacyFields === undefined ? {} : legacyFields(b.legacyFields)), pos.positionKey,
          f.generalManagerId, exempt, hours.start, hours.end, deviceLock, selfieReq]);
-      if (salary !== undefined) {
-        await q.query(`INSERT INTO employee_salaries (employee_id, base_salary, updated_by) VALUES ($1,$2,$3)`, [e.id, salary, a.id]);
-      }
+      if (salary !== undefined) await initialSalary(q, { employeeId: e.id, salary, by: a.id });   // finance (a command)
       for (const [k, docId] of Object.entries(docIds)) {
         const d = await one(q, `UPDATE employee_documents SET employee_id = $1, staged_by = NULL
                                  WHERE id = $2 AND employee_id IS NULL AND staged_by = $3 AND kind = $4 RETURNING id`, [e.id, docId, a.id, k]);
@@ -534,10 +539,7 @@ export const employeesModule: Module = (r, { db, clock }) => {
     if (buf.length > 2 * 1024 * 1024) throw invalid('Photo must be smaller than 2 MB', { field: 'data' });
     if (!(await one(db, `SELECT 1 FROM employees WHERE id = $1`, [req.params.id]))) throw notFound();
     const fileId = await storeFile(db, { category: 'employee_photo', bytes: buf, mime, name: 'photo', createdBy: a.id });
-    const r2 = fileId
-      ? await db.query(`UPDATE employees SET photo = NULL, photo_file_id = $2, photo_mime = $3, updated_at = now() WHERE id = $1`, [req.params.id, fileId, mime])
-      // 091 installed but R2 off: the new photo is in Postgres, so an earlier R2 photo is no longer this employee's photo
-      : await db.query(`UPDATE employees SET photo = $2, photo_mime = $3${(await fileSchemaInstalled(db)) ? ', photo_file_id = NULL' : ''}, updated_at = now() WHERE id = $1`, [req.params.id, buf, mime]);
+    const r2 = await db.query(`UPDATE employees SET photo = NULL, photo_file_id = $2, photo_mime = $3, updated_at = now() WHERE id = $1`, [req.params.id, fileId, mime]);
     if (!r2.rowCount) throw notFound();
     await audit(db, a.id, 'employee.photo', 'employee', req.params.id);
     return ok({ ok: true });
@@ -549,7 +551,7 @@ export const employeesModule: Module = (r, { db, clock }) => {
     await assertCanRead(db, a, req.params.id, 'employee');
     const p = await one(db, `SELECT * FROM employees WHERE id = $1`, [req.params.id]);
     if (!p?.photo && !p?.photo_file_id) throw notFound('No photo');
-    return { binary: await readFileBytes(db, p.photo, p.photo_file_id), contentType: p.photo_mime };
+    return { binary: await readFileBytes(db, p.photo, p.photo_file_id, 'employee_photo'), contentType: p.photo_mime };
   });
 
   // ---------------------------------------------------------------- documents
@@ -579,7 +581,7 @@ export const employeesModule: Module = (r, { db, clock }) => {
     const f = readDocument(b, oneOf(b, 'kind', REQUIRED_DOCS)!);
     const fileId = await storeFile(db, { category: 'employee_document', bytes: f.buf, mime: f.mime, name: f.fileName, createdBy: a.id });
     const d = await one(db, ...withFile(`INSERT INTO employee_documents (employee_id, kind, title, file_name, mime, size_bytes, content, uploaded_by, staged_by)
-                             VALUES (NULL,$1,$2,$3,$4,$5,$6,$7,$7) RETURNING id`, [f.kind, f.title, f.fileName, f.mime, f.buf.length, f.buf, a.id], 'content', fileId));
+                             VALUES (NULL,$1,$2,$3,$4,$5,$6,$7,$7) RETURNING id`, [f.kind, f.title, f.fileName, f.mime, f.buf.length, null, a.id], 'content', fileId));
     return ok({ id: d.id }, 201);
   });
 
@@ -599,7 +601,7 @@ export const employeesModule: Module = (r, { db, clock }) => {
                                                             AND replaced_at IS NULL FOR UPDATE`, [req.params.id, kind]);
       if (prev) await q.query(`UPDATE employee_documents SET replaced_at = now() WHERE id = $1`, [prev.id]);
       const d = await one(q, ...withFile(`INSERT INTO employee_documents (employee_id, kind, title, file_name, mime, size_bytes, content, uploaded_by)
-                              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [req.params.id, kind, f.title, f.fileName, f.mime, f.buf.length, f.buf, a.id], 'content', fileId));
+                              VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [req.params.id, kind, f.title, f.fileName, f.mime, f.buf.length, null, a.id], 'content', fileId));
       if (prev) await q.query(`UPDATE employee_documents SET replaced_by = $2 WHERE id = $1`, [prev.id, d.id]);
       await audit(q, a.id, prev ? 'employee.document_replace' : 'employee.document_upload', 'employee', req.params.id, prev ? { documentId: prev.id } : undefined,
         { documentId: d.id, kind, title: f.title, size: f.buf.length });
@@ -621,7 +623,9 @@ export const employeesModule: Module = (r, { db, clock }) => {
       await assertCanRead(db, a, viaReq.employee_id, 'request');
     }
     if (d.employee_id && d.employee_id !== a.id) await audit(db, a.id, 'employee.document_view', 'employee', d.employee_id, undefined, { documentId: req.params.id });
-    return { binary: await readFileBytes(db, d.content, d.content_file_id), contentType: d.mime, fileName: d.file_name };
+    // a generated form (125): structured data, served as the JSON it is — never a stored file
+    if (d.form_data) return { binary: Buffer.from(JSON.stringify(d.form_data), 'utf8'), contentType: d.mime, fileName: d.file_name };
+    return { binary: await readFileBytes(db, d.content, d.content_file_id, 'employee_document'), contentType: d.mime, fileName: d.file_name };
   });
 };
 

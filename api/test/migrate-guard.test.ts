@@ -36,6 +36,10 @@ test('decision: only an explicit production build of main migrates', () => {
     [{ CI: 'true', GITHUB_REF: 'refs/heads/main' }, false],
     [{ VA_ALLOW_MIGRATE: 'yes' }, false],
     [{ VA_ALLOW_MIGRATE: 'production' }, true],                                   // deliberate, explicit
+    // split mode: the build never migrates (one database only) — split.mts migrate does, on all four
+    [{ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main', VERCEL_PROJECT_PRODUCTION_URL: 'valunivo.vercel.app', SPLIT_ENABLED: 'true' }, false],
+    [{ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main', VERCEL_PROJECT_PRODUCTION_URL: 'valunivo.vercel.app', SPLIT_ENABLED: 'false' }, true],
+    [{ VA_ALLOW_MIGRATE: 'production', SPLIT_ENABLED: 'true' }, false],
   ];
   for (const [env, want] of cases) assert.equal(decide(env).allow, want, JSON.stringify(env));
 });

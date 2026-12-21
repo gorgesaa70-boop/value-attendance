@@ -62,10 +62,16 @@ test('4/5. another company: not listed, not editable (stopped or running); a tam
   assert.equal((await camp(mine)).active, false, 'a refused request changes nothing');
 });
 
-test('6/7. the office campaign: the company cannot start / stop it; Meta linking works as before; a stopped office campaign is not listed', async () => {
+test('6/7. the office campaign: the company cannot start / stop it; Meta linking by the office (124: not by a typed id); a stopped office campaign is not listed', async () => {
   assert.equal((await h.call(tA, 'PATCH', `/partner/campaigns/${officeCamp}`, { active: false })).status, 403);
   assert.equal((await camp(officeCamp)).active, true);
-  assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaCampaignIds: ['120200000077'] })).status, 200);
+  // 124 (review R2-1): a company maps only a Meta campaign it holds on an ad account it selected in «إعلانات Meta»;
+  // a typed id is refused and nothing changes — the office maps it instead
+  const typed = await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaCampaignIds: ['120200000077'] });
+  assert.equal(typed.status, 409, JSON.stringify(typed.body));
+  assert.equal(typed.body.error.details.reason, 'meta_campaign_not_held');
+  assert.deepEqual((await camp(officeCamp)).meta_campaign_ids, []);
+  assert.equal((await h.call(c.t.acc, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaCampaignIds: ['120200000077'] })).status, 200);
   assert.deepEqual((await camp(officeCamp)).meta_campaign_ids, ['120200000077']);
   assert.equal((await h.call(c.t.acc, 'PATCH', `/leads/campaigns/${officeCamp}`, { active: false })).status, 200, 'the office stops it');
   assert.ok(!(await listed(tA)).some((c) => c.id === officeCamp), 'as before: the office\'s stopped campaigns are not shown to the company');
@@ -76,4 +82,26 @@ test('8. unauthorized roles cannot change a company campaign\'s state', async ()
     assert.ok([401, 403].includes((await h.call(t, 'PATCH', `/partner/campaigns/${mine}`, { active: true })).status));
   }
   assert.equal((await camp(mine)).active, false);
+});
+
+test('133: a company writes its WhatsApp ads (Ad ID) on its own campaign; another company cannot, nor take the same ad', async () => {
+  const r = await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['120200000901', ' 120200000901', '120200000902'] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.campaign.metaAdIds, ['120200000901', '120200000902']);
+  assert.deepEqual((await camp(officeCamp)).meta_ad_ids, ['120200000901', '120200000902']);
+  assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['ad-1'] })).status, 400);
+  // another company: not its campaign
+  assert.equal((await h.call(tB, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: ['120200000903'] })).status, 404);
+  // the same ad on its own campaign is refused, without the other campaign's name
+  const own = (await h.call(tB, 'POST', '/partner/campaigns', { name: 'حملة ب' })).body.campaign.id;
+  const taken = await h.call(tB, 'PATCH', `/leads/campaigns/${own}/partner`, { metaAdIds: ['120200000901'] });
+  assert.equal(taken.status, 409); assert.equal(taken.body.error.details.reason, 'ad_in_other_campaign');
+  assert.ok(!JSON.stringify(taken.body).includes('حملة الإدارة'));
+  assert.deepEqual((await camp(own)).meta_ad_ids, []);
+  // a free ad on its own campaign, shown in its «الربط»
+  assert.equal((await h.call(tB, 'PATCH', `/leads/campaigns/${own}/partner`, { metaAdIds: ['120200000904'] })).status, 200);
+  assert.deepEqual((await listed(tB)).find((x) => x.id === own).metaAdIds, ['120200000904']);
+  // emptying it frees the ads
+  assert.equal((await h.call(tA, 'PATCH', `/leads/campaigns/${officeCamp}/partner`, { metaAdIds: [] })).status, 200);
+  assert.deepEqual((await camp(officeCamp)).meta_ad_ids, []);
 });

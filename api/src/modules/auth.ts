@@ -6,7 +6,7 @@ import { createHash, randomInt } from 'node:crypto';
 import { one, type Q } from '../db.ts';
 import { AppError, invalid } from '../http/errors.ts';
 import { obj, reqStr } from '../http/validate.ts';
-import { deviceApprovers, partnerNewDevice } from './devices.ts';
+import { deviceApprovers, partnerNewDevice, teamNewDevice } from './devices.ts';
 import { notify } from './notify.ts';
 import { authenticate, audit, effectivePermissions, SESSION_TTL_HOURS } from '../auth/context.ts';
 import { hashPassword, newToken, passwordPolicyError, verifyPassword, PIN_ROLES } from '../auth/password.ts';
@@ -99,12 +99,14 @@ export const authModule: Module = (r, { db }) => {
       // 105 — one of a company's team accounts (its own e-mail / mobile + password, its role)
       const tm = (await partnerTeamInstalled(db)) ? await one(db, `
         SELECT u.id, u.company_id, u.password_hash, u.active AND c.status = 'active' AND c.login_active AS active, u.must_change_password,
-               c.device_lock, u.device_id
+               c.device_lock, u.device_id, to_jsonb(u) -> 'device_ids' AS device_ids
           FROM marketing_company_users u JOIN marketing_companies c ON c.id = u.company_id
          WHERE lower(u.login_email) = lower(trim($1)) OR (length($2) >= 10 AND right(u.login_phone_norm, 10) = right($2, 10))
          LIMIT 1`, [identifier.trim(), digits]) : null;
       if (tm) {
-        const known = deviceId && tm.device_id === deviceId ? deviceId : null;
+        // 129: its first device or one approved later
+        const approved = (d: string | null) => !!d && (tm.device_id === d || (Array.isArray(tm.device_ids) && tm.device_ids.includes(d)));
+        const known = approved(deviceId) ? deviceId : null;
         const res = await reserveFor(db, `t:${tm.id}`, clientIp(req), known);
         if (!(await verifyPassword(password, tm.password_hash))) {
           throw new AppError('unauthenticated', 'Wrong employee ID or password');
@@ -115,7 +117,9 @@ export const authModule: Module = (r, { db }) => {
         // manager (or the office) frees it
         if (tm.device_lock) {
           if (!deviceId) throw new AppError('forbidden', 'This device could not be identified', { reason: 'device_required' });
-          if (tm.device_id && tm.device_id !== deviceId) {
+          if (tm.device_id && !approved(deviceId)) {
+            // another device: it asks (like an employee's new phone) once 129 is in; before it, refused as before
+            if (Array.isArray(tm.device_ids)) await teamNewDevice(db, tm.id, tm.company_id, deviceId!, deviceLabel);
             throw new AppError('forbidden', 'This account is linked to another phone', { reason: 'device_mismatch' });
           }
         }
@@ -437,7 +441,7 @@ export const authModule: Module = (r, { db }) => {
       const s = await one(db, `SELECT company_name_ar, company_name_en, currency FROM company_settings`);
       // 105 — a team member: his own name, mobile / e-mail and role; the company's name stays the account's name
       const u = p.userId ? await one(db, `SELECT name, login_email AS email, login_phone AS phone FROM marketing_company_users WHERE id = $1`, [p.userId]) : null;
-      const roleAr = p.role === 'media_buyer' ? 'ميديا باير' : p.role === 'manager' ? 'مدير عام — شركة تسويق' : 'شركة تسويق';
+      const roleAr = p.role === 'media_buyer' ? 'ميديا باير' : p.role === 'moderator' ? 'مودريتور' : p.role === 'manager' ? 'مدير عام — شركة تسويق' : 'شركة تسويق';
       return ok({
         employee: { id: c.id, code: `MK-${String(c.id).slice(0, 8).toUpperCase()}`, full_name: c.name, email: u ? u.email : c.email, phone: u ? u.phone : c.phone,
           role_key: 'marketing_partner', role: 'marketing_partner', role_name_ar: roleAr, role_name_en: 'Marketing company', partner: true,

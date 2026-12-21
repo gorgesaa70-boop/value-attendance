@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { harness, cast, type Harness } from './helpers.ts';
+import { harness, cast, installFileStorage, type Harness } from './helpers.ts';
 import { forgetCompanyOtp, nextPaymentDate } from '../src/modules/company-payouts.ts';
 
 /**
@@ -29,7 +29,8 @@ async function company(name: string, kind: 'fixed' | 'commission', extra: Record
 }
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); c = await cast(h);
+  await installFileStorage(h);   // R2-only: uploads need the file storage (091 + 125)
   await h.call(c.t.owner, 'POST', '/cash/adjustments', { cashbox: 'hr', kind: 'opening', amount: 100000, reason: 'رصيد افتتاحي' });
   ({ id: fixed, token: tFixed } = await company('ميديا ثابت', 'fixed', { monthlyFee: 800 }, 'fixed@media.test'));
   ({ id: comm, token: tComm } = await company('ميديا عمولة', 'commission', { defaultPct: 1 }, 'comm@media.test'));

@@ -1,12 +1,17 @@
 import { ok, type Module } from '../ctx.ts';
-import { one, type Q } from '../db.ts';
+import { hasColumn, hasTable, one, type Q } from '../db.ts';
+import { leadWhatsApp } from './whatsapp.ts';
 import { AppError } from '../http/errors.ts';
 import { conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { bool, isUuid, num, obj, oneOf, str } from '../http/validate.ts';
 import { adminOfficerSql, audit, authenticate, has, teamMemberIds, type Actor } from '../auth/context.ts';
 import type { Req } from '../http/router.ts';
 import { notify } from './notify.ts';
+import { defineCommand } from '../split/commands.ts';
+import { foreign, pinTo, splitMark } from '../split/outbox.ts';
+import { jobsInstalled, markDue } from '../split/jobs.ts';
 import { refreshClientInDrafts } from './project-forms.ts';
+import { guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 
 /**
  * نظام الليدز — see db/migrations/055_leads.sql.
@@ -168,11 +173,16 @@ export function shape(l: any, now: Date, pendingMin: number, seesDup = false) {
     project: l.project_id ? { id: l.project_id, name: l.project_name } : null,
     // «هيتحدد بعد المكالمة» (108) — told apart from a lead that simply has no project (a form, a marketing company …)
     projectPending: l.project_pending === true,
+    // 134: a listed property (إعادة بيع / إيجار) instead of a project
+    listing: l.listing_id ? { id: l.listing_id, kind: l.listing_kind, name: l.listing_title ?? '' } : null,
     channel: l.channel_id ? { id: l.channel_id, name: l.channel_name } : null,
     campaign: l.campaign_id ? { id: l.campaign_id, name: l.campaign_name } : null,
     cancelReason: l.cancel_reason_id ? { id: l.cancel_reason_id, name: l.cancel_reason_name } : null,
     duplicateOf: l.duplicate_of ? { id: l.duplicate_of, name: l.duplicate_of_name, ...(seesDup ? { owner: l.duplicate_of_owner ?? null } : {}) } : null,
     notes: l.notes, createdAt: iso(l.created_at), createdByName: l.created_name ?? null,
+    // 132: where he wrote / where we got him from (null: not known)
+    leadSource: l.lead_source ?? null, acquisitionSource: l.acquisition_source ?? null,
+    attributionByMeta: l.attribution_source === 'whatsapp_referral' && !!l.campaign_id,
   };
 }
 
@@ -181,6 +191,12 @@ export async function pendingMinutes(q: Q): Promise<number> {
   return n(s?.lead_pending_minutes) || 25;
 }
 
+/** a campaign's channels: channel_ids (130) or else its single channel_id */
+function channelsOf(c: { channel_id?: string | null; channel_ids?: string[] | null }): string[] {
+  const ids = Array.isArray(c.channel_ids) ? c.channel_ids : [];
+  // a list that lost its first channel (changed on the single-channel form of a marketing company) is out of date
+  return ids.length && ids[0] === c.channel_id ? ids : c.channel_id ? [c.channel_id] : [];
+}
 /** a reference (channel / campaign / project / reason) that must exist and be active */
 export async function ref(q: Q, table: string, id: unknown, field: string, msg: string): Promise<string | null> {
   if (id === undefined || id === null || id === '') return null;
@@ -188,6 +204,33 @@ export async function ref(q: Q, table: string, id: unknown, field: string, msg: 
   const active = table === 'commission_projects' ? `status = 'active'` : 'active';
   if (!await one(q, `SELECT 1 FROM ${table} WHERE id = $1 AND ${active}`, [id])) throw invalid(msg, { field });
   return id;
+}
+
+/**
+ * 134: a listed property (إعادة بيع / إيجار) instead of a project. The listings live in realestate — read there; an
+ * available one (or the one the lead already has). null: none asked. Before 134 a property cannot be stored → 409.
+ */
+export async function pickListing(q: Q, id: unknown, current: string | null = null): Promise<{ id: string; kind: string; title: string } | null> {
+  if (id === undefined || id === null || id === '') return null;
+  if (typeof id !== 'string' || !isUuid(id)) throw invalid('اختار العقار', { field: 'listingId' });
+  if (!await hasColumn(q, 'leads', 'listing_id')) throw new AppError('conflict', 'ربط الليد بعقار محتاج تحديث 134 للقاعدة', { reason: 'migration_134_missing' });
+  const { listingsInstalled } = await import('./brokerage.ts');
+  if (!await listingsInstalled(q)) throw invalid('عرض العقارات لسه مش متفعّل', { field: 'listingId' });
+  const l = await one(foreign(q, 'realestate'), `SELECT id, kind, title, status FROM brokerage_listings WHERE id = $1`, [id]);
+  if (!l || (l.status !== 'available' && l.id !== current) || !['resale', 'rental'].includes(l.kind)) {
+    throw invalid('العقار ده مش متاح', { field: 'listingId' });
+  }
+  return { id: l.id, kind: l.kind, title: String(l.title ?? '').slice(0, 200) };
+}
+
+/** 134: the available listed properties for the lead form's «إعادة بيع» / «إيجار» buttons ([] before 088 / 134) */
+async function availableListings(q: Q): Promise<{ id: string; kind: string; name: string }[]> {
+  if (!await hasColumn(q, 'leads', 'listing_id')) return [];
+  const { listingsInstalled } = await import('./brokerage.ts');
+  if (!await listingsInstalled(q)) return [];
+  const r = await foreign(q, 'realestate').query(
+    `SELECT id, kind, title, address FROM brokerage_listings WHERE status = 'available' AND kind IN ('resale','rental') ORDER BY created_at DESC LIMIT 500`);
+  return r.rows.map((l: any) => ({ id: l.id, kind: l.kind, name: [l.title, l.address].filter((x) => String(x ?? '').trim()).join(' — ') }));
 }
 
 export interface NewLead { fullName: string; phone: string; extraPhones: string[]; email: string; budget: number | null; kind: 'fresh' | 'cold';
@@ -219,12 +262,37 @@ export async function findDuplicate(q: Q, phones: string[]) {
                   ORDER BY l.created_at LIMIT 1`, [norms]);
 }
 
+/** the unit sales (finance) of a lead that joins another one follow it — in the split, right after the lead's commit */
+/** 2026-12-10 (owner): a lead's new name / phone goes to its live units and their draft forms (finance) */
+const clientFromLead = defineCommand<{ leadId: string; fullName: string; phone: string; fields: string[]; byId: string; at: string }>(
+  'exclusive.client_from_lead', 'finance', async (q, { leadId, fullName, phone, fields, byId, at }) => {
+  const now = new Date(at);
+  const units = (await q.query(`UPDATE ex_units SET client_name = $2, client_phone = $3 WHERE lead_id = $1 AND status <> 'cancelled'
+      AND (client_name IS DISTINCT FROM $2 OR client_phone IS DISTINCT FROM $3) RETURNING id`, [leadId, fullName, phone])).rows.map((x) => x.id as string);
+  for (const id of units) await audit(q, byId, 'exclusive.unit.client_from_lead', 'ex_unit', id, undefined, { leadId, fields });
+  const all = (await q.query(`SELECT id FROM ex_units WHERE lead_id = $1 AND status <> 'cancelled'`, [leadId])).rows.map((x) => x.id as string);
+  await refreshClientInDrafts(q, all, { ...(fields.includes('fullName') ? { client_name: fullName } : {}),
+    ...(fields.includes('phone') ? { client_phone: phone } : {}) }, byId, now);
+});
+const moveUnitsLead = defineCommand<{ fromId: string; intoId: string }>('sales.move_lead', 'finance', async (q, { fromId, intoId }) => {
+  await q.query(`UPDATE ex_units SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+});
+
+/** 132: the WhatsApp conversations and ads of a lead that goes follow the one that stays */
+async function moveWhatsApp(q: Q, fromId: string, intoId: string) {
+  if (!await hasTable(q, 'whatsapp_conversations')) return;
+  await q.query(`UPDATE whatsapp_conversations SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+  await q.query(`UPDATE lead_touches SET lead_id = $2, is_first = false WHERE lead_id = $1`, [fromId, intoId]);
+}
+
 /** a repeated lead joins another one: its comments, steps, files, visits, shares, requests and chats move over; then it goes */
 async function mergeLead(q: Q, fromId: string, intoId: string) {
+  await moveWhatsApp(q, fromId, intoId);
   await q.query(`DELETE FROM lead_referrals f WHERE f.lead_id = $1 AND EXISTS (SELECT 1 FROM lead_referrals t WHERE t.lead_id = $2 AND t.employee_id = f.employee_id)`, [fromId, intoId]);
   await q.query(`DELETE FROM lead_requests WHERE lead_id = $1 AND EXISTS (SELECT 1 FROM lead_requests WHERE lead_id = $2)`, [fromId, intoId]);
-  for (const t of ['lead_actions', 'lead_attachments', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp', 'tasks', 'deals', 'ex_units'])
+  for (const t of ['lead_actions', 'lead_attachments', 'lead_checkins', 'lead_logs', 'lead_referrals', 'lead_requests', 'lead_whatsapp', 'tasks', 'deals'])
     await q.query(`UPDATE ${t} SET lead_id = $2 WHERE lead_id = $1`, [fromId, intoId]);
+  await moveUnitsLead(q, { fromId, intoId });                     // the unit sales are finance (a command)
   await q.query(`UPDATE leads SET duplicate_of = $2 WHERE duplicate_of = $1`, [fromId, intoId]);
   await q.query(`UPDATE leads SET updated_at = now() WHERE id = $1`, [intoId]);
   await q.query(`DELETE FROM leads WHERE id = $1`, [fromId]);
@@ -297,7 +365,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const a = await auth(req);
     const [channels, campaigns, reasons, projects, people] = await Promise.all([
       db.query(`SELECT id, name FROM lead_channels WHERE active ORDER BY sort, name`),
-      db.query(`SELECT c.id, c.name, c.channel_id, c.project_id, mk.name AS company_name FROM lead_campaigns c
+      db.query(`SELECT c.id, c.name, c.channel_id, to_jsonb(c) -> 'channel_ids' AS channel_ids, c.project_id, mk.name AS company_name FROM lead_campaigns c
                   LEFT JOIN marketing_companies mk ON mk.id = c.marketing_company_id
                  WHERE c.active AND ($1::uuid IS NULL OR c.marketing_company_id = $1) ORDER BY c.created_at DESC`, [a.partner ?? null]),
       db.query(`SELECT id, name FROM lead_cancel_reasons WHERE active ORDER BY sort, name`),
@@ -307,7 +375,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
     return ok({
       stages: (await stagesOf(db)).map(stageShape),
       channels: channels.rows, cancelReasons: reasons.rows, projects: projects.rows,
-      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, projectId: c.project_id, company: c.company_name ?? null })),
+      // 134: the lead form's «إعادة بيع» / «إيجار» (not for a marketing company)
+      listings: a.partner ? [] : await availableListings(db).catch(() => []),
+      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelIds: channelsOf(c), projectId: c.project_id, company: c.company_name ?? null })),
       assignees: (canDistribute(a) || canTeam(a)) ? people.map((e) => ({ id: e.id, name: e.full_name, code: e.code })) : [],
       // a marketing company: it adds leads (on its campaigns) and opens the settings to look — nothing else
       can: a.partner ? { all: false, distribute: false, team: false, own: false, config: true, reports: false, import: false, assign: false,
@@ -336,6 +406,14 @@ export const leadsModule: Module = (r, { db, clock }) => {
     if (uuidQ('campaignId')) add((i) => `l.campaign_id = $${i}`, uuidQ('campaignId'));
     if (uuidQ('cancelReasonId')) add((i) => `l.cancel_reason_id = $${i}`, uuidQ('cancelReasonId'));
     if (uuidQ('assignedTo')) add((i) => `l.assigned_to = $${i}`, uuidQ('assignedTo'));
+    // 132: «عملاء واتساب» / «فيسبوك» / «إنستجرام» / «واتساب مباشر»
+    const source = qs.get('source');
+    if (source && ['whatsapp', 'facebook', 'instagram', 'whatsapp_organic'].includes(source) && await hasColumn(db, 'leads', 'acquisition_source')) {
+      if (source === 'whatsapp') base.push(`l.lead_source = 'whatsapp'`);
+      else if (source === 'whatsapp_organic') base.push(`l.acquisition_source = 'whatsapp_organic'`);
+      // a lead form's lead has no acquisition_source: its channel says it
+      else add((i) => `(l.acquisition_source = '${source}' OR (l.acquisition_source IS NULL AND l.channel_id = (SELECT id FROM lead_channels WHERE name = $${i})))`, source === 'facebook' ? 'فيسبوك' : 'إنستجرام');
+    }
     const from = qs.get('from'), to = qs.get('to');
     if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) add((i) => `l.created_at >= ($${i}::date::timestamp AT TIME ZONE 'Africa/Cairo')`, from);
     if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) add((i) => `l.created_at < (($${i}::date + 1)::timestamp AT TIME ZONE 'Africa/Cairo')`, to);
@@ -343,6 +421,19 @@ export const leadsModule: Module = (r, { db, clock }) => {
     if (rating && ['hot', 'warm', 'cold'].includes(rating)) add((i) => `l.rating = $${i}`, rating);
     if (qs.get('noAnswer') === '1') base.push(`l.no_answer_count > 0`);
     if (qs.get('noAction') === '1') base.push(`l.last_action_at IS NULL`);
+    // the numbers strip of «لوحة السيلز» opens its own leads (2026-12-14): today = Cairo's day of the request
+    const day = (x: string, i: number) => `(${x} AT TIME ZONE 'Africa/Cairo')::date = ($${i}::timestamptz AT TIME ZONE 'Africa/Cairo')::date`;
+    const ACTIVITY: Record<string, (i: number) => string> = {
+      calls: (i) => `EXISTS (SELECT 1 FROM lead_logs g WHERE g.lead_id = l.id AND g.kind = 'call' AND ${day('g.created_at', i)})`,
+      whatsapp: (i) => `EXISTS (SELECT 1 FROM lead_logs g WHERE g.lead_id = l.id AND g.kind = 'whatsapp' AND ${day('g.created_at', i)})`,
+      created: (i) => day('l.created_at', i),
+      answered: (i) => `EXISTS (SELECT 1 FROM lead_actions x WHERE x.lead_id = l.id AND x.answered AND NOT x.auto AND ${day('x.created_at', i)})`,
+      noAnswer: (i) => `EXISTS (SELECT 1 FROM lead_actions x WHERE x.lead_id = l.id AND x.answered = false AND NOT x.auto AND ${day('x.created_at', i)})`,
+      responded: (i) => `l.assigned_at >= $${i}::timestamptz - interval '7 days'
+        AND EXISTS (SELECT 1 FROM lead_actions x WHERE x.lead_id = l.id AND NOT x.auto AND x.created_at >= l.assigned_at)`,
+    };
+    const activity = qs.get('activity') ?? '';
+    if (ACTIVITY[activity]) add(ACTIVITY[activity], now);
     const search = (qs.get('q') ?? '').trim();
     if (search) {
       const digits = phoneNorm(search);
@@ -393,8 +484,13 @@ export const leadsModule: Module = (r, { db, clock }) => {
       one(db, `SELECT ${Object.entries(TABS).map(([k, v]) => `count(*) FILTER (WHERE ${v})::int AS "${k}"`).join(', ')} FROM leads l WHERE ${base.join(' AND ')}`, params.slice(0, baseLen)),
       db.query(`SELECT l.stage, count(*)::int AS n FROM leads l WHERE ${base.join(' AND ')} AND ${TABS[tab]} GROUP BY 1`, params.slice(0, baseLen)),
     ]);
+    // the last WhatsApp message of each lead of this page (132)
+    const ids = rows.rows.map((l) => l.id as string);
+    const wa = new Map<string, any>(ids.length && await hasTable(db, 'whatsapp_conversations')
+      ? (await db.query(`SELECT DISTINCT ON (lead_id) lead_id, last_body, last_type, last_at FROM whatsapp_conversations WHERE lead_id = ANY($1::uuid[]) ORDER BY lead_id, last_at DESC`, [ids]))
+        .rows.map((x) => [x.lead_id as string, { body: x.last_body, type: x.last_type, at: iso(x.last_at) }]) : []);
     return ok({
-      leads: rows.rows.map((l) => shape(l, now, pm, sd)), total: total.n, page, size, tab,
+      leads: rows.rows.map((l) => ({ ...shape(l, now, pm, sd), lastMessage: wa.get(l.id) ?? null })), total: total.n, page, size, tab,
       tabs, stages: Object.fromEntries(stages.rows.map((x) => [x.stage, x.n])),
     });
   });
@@ -415,9 +511,12 @@ export const leadsModule: Module = (r, { db, clock }) => {
       x.channelId = await ref(q, 'lead_channels', x.channelId, 'channelId', 'اختار القناة');
       x.campaignId = await ref(q, 'lead_campaigns', x.campaignId, 'campaignId', 'اختار الحملة');
       x.projectId = await ref(q, 'commission_projects', x.projectId, 'projectId', 'اختار المشروع');
+      // 134: a listed property (إعادة بيع / إيجار) instead of a project
+      const listing = await pickListing(q, b.listingId);
+      if (listing) x.projectId = null;
       // «هيتحدد بعد المكالمة»: the project is set later, from the lead
-      if (!x.projectId && b.projectLater !== true) throw invalid('اختار المشروع', { field: 'projectId' });
-      x.projectPending = !x.projectId && b.projectLater === true;
+      if (!x.projectId && !listing && b.projectLater !== true) throw invalid('اختار المشروع', { field: 'projectId' });
+      x.projectPending = !x.projectId && !listing && b.projectLater === true;
       // a number already in the leads is never added again by hand: «الليد ده موجود» — and with whom only for
       // المالك / المدير العام / المسؤول الإداري (the salesmen and the rest are not told who has it)
       const dup = await refuseExisting(q, a.id, [x.phone, ...x.extraPhones], b.confirmDuplicate === true);
@@ -430,6 +529,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
         else if (!canDistribute(a)) to = a.id;
       } else to = a.id;
       const res = await insertLead(q, a, x, to, now, 'create', pool, { confirmedRepeat: !!dup });
+      if (listing) {
+        await q.query(`UPDATE leads SET listing_id = $2, listing_kind = $3, listing_title = $4 WHERE id = $1`, [res.lead.id, listing.id, listing.kind, listing.title]);
+      }
       if (dup) {
         // the watchers learn it is now with two salesmen; the adder is not told with whom
         const names = await q.query(`SELECT id, full_name FROM employees WHERE id = ANY($1::uuid[])`, [[dup.assigned_to, res.to].filter(Boolean)]);
@@ -468,8 +570,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const st = await one(db, `SELECT * FROM lead_stages WHERE key = $1 AND active AND kind IN ('action','lost')`, [typeof b.stage === 'string' ? b.stage : '']);
     if (!st) throw invalid('اختار المرحلة', { field: 'stage' });
     const stage: string = st.key;
-    const comment = str(b, 'comment', { min: 1, max: 2000 })!;
     const answered = bool(b, 'answered') ?? stage !== 'no_answer';
+    // «مردّش» (owner 2026-12-15): the comment is optional — an empty one reads «مردّش»
+    const comment = answered ? str(b, 'comment', { min: 1, max: 2000 })! : str(b, 'comment', { optional: true, max: 2000 })?.trim() || 'مردّش';
     const callSeconds = num(b, 'callSeconds', { optional: true, min: 0, max: 36000, int: true }) ?? null;
     const now = clock();
     let nextAt: Date | null = null;
@@ -639,7 +742,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       await q.query(`UPDATE leads SET duplicate_of = NULL, updated_at = $2 WHERE id = $1`, [rep.id, now]);
       // the same customer's other records follow the lead that stays: other repeats, reservations, deals
       await q.query(`UPDATE leads SET duplicate_of = $2 WHERE duplicate_of = $1`, [orig.id, rep.id]);
-      await q.query(`UPDATE ex_units SET lead_id = $2 WHERE lead_id = $1`, [orig.id, rep.id]);
+      await moveUnitsLead(q, { fromId: orig.id, intoId: rep.id });   // the unit sales are finance (a command)
       await q.query(`UPDATE deals SET lead_id = $2 WHERE lead_id = $1`, [orig.id, rep.id]);
       await q.query(`UPDATE tasks SET lead_id = NULL WHERE lead_id = $1`, [orig.id]);
       // (each written out: the least-privilege role's DELETE grants are checked against these statements)
@@ -650,6 +753,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       await q.query(`DELETE FROM lead_logs WHERE lead_id = $1`, [orig.id]);
       await q.query(`DELETE FROM lead_referrals WHERE lead_id = $1`, [orig.id]);
       await q.query(`DELETE FROM lead_requests WHERE lead_id = $1`, [orig.id]);
+      await moveWhatsApp(q, orig.id, rep.id);
       await q.query(`DELETE FROM lead_whatsapp WHERE lead_id = $1`, [orig.id]);
       await q.query(`DELETE FROM leads WHERE id = $1`, [orig.id]);
       await log(q, rep.id, 'duplicate', a.id, { resolved: decision, originalRef: Number(orig.ref_no), from: oldOwner, to: newOwner });
@@ -872,9 +976,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
        ${K4} GROUP BY ch.id, ch.name ORDER BY leads DESC`, P);
     const campaigns = await db.query(`
       SELECT c.id, c.name, c.cost AS budget, c.starts_on, c.ends_on, ch.name AS channel_name, p.name AS project_name,
-             -- 120: the real cost = its posted cashbox expenses; a campaign with none yet keeps the cost typed on it (from before)
-             COALESCE((SELECT sum(x.amount_egp) FROM cash_expenses x WHERE x.campaign_id = c.id AND x.status = 'posted'), c.cost) AS cost,
-             EXISTS (SELECT 1 FROM cash_expenses x WHERE x.campaign_id = c.id AND x.status = 'posted') AS cost_from_expenses,
+             c.cost AS typed_cost,
              (SELECT count(*) FROM leads l WHERE l.campaign_id = c.id AND ${scope})::int AS leads,
              (SELECT count(*) FROM ex_units u JOIN leads l ON l.id = u.lead_id WHERE l.campaign_id = c.id AND u.status <> 'cancelled')::int AS reservations,
              (SELECT count(*) FROM ex_units u JOIN leads l ON l.id = u.lead_id WHERE l.campaign_id = c.id AND u.status IN ('contracted','completed'))::int AS deals,
@@ -884,6 +986,15 @@ export const leadsModule: Module = (r, { db, clock }) => {
        WHERE (c.starts_on IS NULL OR c.starts_on <= $2::date) AND (c.ends_on IS NULL OR c.ends_on >= $1::date) ${K4}
          AND ($3::uuid[] IS NULL OR TRUE)
        ORDER BY c.created_at DESC`, P);
+    // 120: the real cost = its posted cashbox expenses; a campaign with none yet keeps the cost typed on it (from before).
+    // The expenses are finance rows: read on their own (4-database split) and merged here.
+    const spentBy = new Map<string, unknown>((await db.query(`SELECT x.campaign_id, sum(x.amount_egp) AS spent FROM cash_expenses x
+        WHERE x.status = 'posted' AND x.campaign_id = ANY($1::uuid[]) GROUP BY x.campaign_id`, [campaigns.rows.map((c) => c.id)])).rows
+      .map((r) => [String(r.campaign_id), r.spent]));
+    for (const c of campaigns.rows) {
+      c.cost_from_expenses = spentBy.has(String(c.id));
+      c.cost = c.cost_from_expenses ? spentBy.get(String(c.id)) : c.typed_cost;
+    }
     const reasons = await db.query(`
       SELECT rs.name, count(*)::int AS n FROM leads l JOIN lead_cancel_reasons rs ON rs.id = l.cancel_reason_id
        WHERE l.stage = 'cancelled' AND l.stage_changed_at >= ${F} AND l.stage_changed_at < ${T} AND ${scope} ${K4}
@@ -923,7 +1034,8 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const [channels, campaigns, reasons, templates, st] = await Promise.all([
       db.query(`SELECT id, name, sort, active, COALESCE((to_jsonb(c) ->> 'sales_adj')::numeric, 0) AS sales_adj,
                        COALESCE((to_jsonb(c) ->> 'manager_adj')::numeric, 0) AS manager_adj FROM lead_channels c ORDER BY sort, name`),
-      db.query(`SELECT c.*, ch.name AS channel_name, p.name AS project_name, mk.name AS company_name,
+      db.query(`SELECT c.*, COALESCE((SELECT string_agg(x.name, '، ' ORDER BY j.n) FROM jsonb_array_elements_text(COALESCE(to_jsonb(c) -> 'channel_ids', '[]'))
+                        WITH ORDINALITY j(id, n) JOIN lead_channels x ON x.id::text = j.id), ch.name) AS channel_name, p.name AS project_name, mk.name AS company_name,
                        (SELECT count(*) FROM leads l WHERE l.campaign_id = c.id)::int AS leads
                   FROM lead_campaigns c LEFT JOIN lead_channels ch ON ch.id = c.channel_id LEFT JOIN commission_projects p ON p.id = c.project_id
                   LEFT JOIN marketing_companies mk ON mk.id = c.marketing_company_id
@@ -940,11 +1052,11 @@ export const leadsModule: Module = (r, { db, clock }) => {
       canChannelCommission: has(a, 'commission.project_manage'),
       cancelReasons: reasons.rows, pendingMinutes: await pendingMinutes(db), templates: templates.rows,
       autoReassignMinutes: st?.lead_auto_reassign_minutes ?? null,
-      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelName: c.channel_name, projectId: c.project_id,
+      campaigns: campaigns.rows.map((c) => ({ id: c.id, name: c.name, channelId: c.channel_id, channelIds: channelsOf(c), channelName: c.channel_name, projectId: c.project_id,
         projectName: c.project_name, startsOn: iso(c.starts_on)?.slice(0, 10) ?? null, endsOn: iso(c.ends_on)?.slice(0, 10) ?? null,
         cost: pc ? 0 : n(c.cost), active: c.active, leads: c.leads, formToken: pc ? null : c.form_token ?? null, formAssignees: pc ? [] : c.form_assignees ?? [],
         formTitle: c.form_title ?? '', companyId: c.marketing_company_id ?? null, companyName: c.company_name ?? null,
-        metaCampaignIds: c.meta_campaign_ids ?? [] })),
+        metaCampaignIds: c.meta_campaign_ids ?? [], metaAdIds: pc ? [] : c.meta_ad_ids ?? [] })),
       readOnly: !!pc,
       companies: (await db.query(`SELECT id, name, status FROM marketing_companies WHERE $1::uuid IS NULL OR id = $1 ORDER BY status, name`, [pc])).rows
         .map((m) => ({ id: m.id, name: m.name, active: m.status === 'active' })),
@@ -1019,10 +1131,29 @@ export const leadsModule: Module = (r, { db, clock }) => {
     return {
       name, startsOn, endsOn,
       cost: b.cost !== undefined ? num(b, 'cost', { optional: true, min: 0, max: 1_000_000_000 }) ?? 0 : n(old?.cost),
-      channelId: b.channelId !== undefined ? await ref(q, 'lead_channels', b.channelId, 'channelId', 'اختار القناة') : old?.channel_id ?? null,
+      ...(await readChannels(q, b, old)),
       projectId: b.projectId !== undefined ? await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع') : old?.project_id ?? null,
       active: bool(b, 'active') ?? old?.active ?? true,
     };
+  };
+  /** a campaign's channels (130): channelIds (one or more) or the older channelId; the first is channel_id */
+  const readChannels = async (q: Q, b: Record<string, unknown>, old?: any) => {
+    if (b.channelIds === undefined) {
+      if (b.channelId === undefined) return { channelId: old?.channel_id ?? null, channelIds: old ? channelsOf(old) : [] };
+      const one_ = await ref(q, 'lead_channels', b.channelId, 'channelId', 'اختار القناة');
+      return { channelId: one_, channelIds: one_ ? [one_] : [] };
+    }
+    if (!Array.isArray(b.channelIds) || b.channelIds.length > 20) throw invalid('اختار القنوات', { field: 'channelIds' });
+    const ids: string[] = [];
+    for (const v of b.channelIds) {
+      const id = await ref(q, 'lead_channels', v, 'channelIds', 'اختار القنوات');
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+    return { channelId: ids[0] ?? null, channelIds: ids };
+  };
+  /** the campaign's channel list (written only where 130 is applied) */
+  const saveChannels = async (q: Q, id: string, ids: string[]) => {
+    if (await hasColumn(q, 'lead_campaigns', 'channel_ids')) await q.query(`UPDATE lead_campaigns SET channel_ids = $2 WHERE id = $1`, [id, ids]);
   };
   /** شركة التسويق that runs the campaign (075): companyId in the body; absent = unchanged */
   const campaignCompany = async (b: Record<string, unknown>, old: string | null) => {
@@ -1033,45 +1164,94 @@ export const leadsModule: Module = (r, { db, clock }) => {
     return id;
   };
   /** the Meta campaigns whose leads come to it (075): metaCampaignIds in the body; absent = unchanged. One Meta campaign feeds
-   *  one of our campaigns only — taken from any other. */
-  const campaignMeta = async (q: Q, b: Record<string, unknown>, id: string) => {
-    if (b.metaCampaignIds === undefined) return;
+   *  one of our campaigns only — moved from another campaign of the SAME owner (the office, or the same company); one mapped
+   *  by another owner, or held by a marketing company on its own ad account, is refused (124, review R2-2: guardMappingWrite) */
+  const campaignMetaIds = (b: Record<string, unknown>) => {
+    if (b.metaCampaignIds === undefined) return undefined;
     if (!Array.isArray(b.metaCampaignIds) || b.metaCampaignIds.length > 50) throw invalid('حملات Meta مش صحيحة', { field: 'metaCampaignIds' });
     const ids = [...new Set(b.metaCampaignIds.map((x) => String(x).trim()))];
     if (ids.some((x) => !/^[0-9]{3,30}$/.test(x))) throw invalid('رقم حملة Meta لازم يكون أرقام بس', { field: 'metaCampaignIds' });
+    return ids;
+  };
+  const campaignMeta = async (q: Q, ids: string[] | undefined, id: string, owner: string | null, prev: string[]) => {
+    if (ids === undefined) return;
+    await guardMappingWrite(q, { id, company: owner, asPartner: false }, ids, prev);
     await q.query(`UPDATE lead_campaigns SET meta_campaign_ids = ARRAY(SELECT x FROM unnest(meta_campaign_ids) x WHERE NOT x = ANY($2::text[]))
-                    WHERE id <> $1 AND meta_campaign_ids && $2::text[]`, [id, ids]);
+                    WHERE id <> $1 AND meta_campaign_ids && $2::text[] AND marketing_company_id IS NOT DISTINCT FROM $3`, [id, ids, owner]);
     // a Meta campaign newly linked: what it already has is pulled from Meta (its last 90 days), then it follows by itself
     await q.query(`UPDATE lead_campaigns SET meta_campaign_ids = $2,
                      meta_synced_at = CASE WHEN $2::text[] <@ meta_campaign_ids THEN meta_synced_at END WHERE id = $1`, [id, ids]);
-    if (ids.length) {
-      const { syncMeta } = await import('./meta_sync.ts');
-      await syncMeta(db, clock(), { campaignId: id, deadlineMs: 8000 }).catch(() => undefined);
+  };
+  /** 133: the Meta ads whose Click-to-WhatsApp messages come to it (when Meta cannot be asked which campaign an ad belongs to).
+   *  metaAdIds in the body; absent = unchanged. One ad feeds one campaign: an ad another campaign holds is refused, never moved. */
+  const campaignAdIds = (b: Record<string, unknown>) => {
+    if (b.metaAdIds === undefined) return undefined;
+    if (!Array.isArray(b.metaAdIds) || b.metaAdIds.length > 200) throw invalid('أرقام الإعلانات مش صحيحة', { field: 'metaAdIds' });
+    const ids = [...new Set(b.metaAdIds.map((x) => String(x).trim()).filter((x) => x))];
+    if (ids.some((x) => !/^[0-9]{3,30}$/.test(x))) throw invalid('رقم الإعلان لازم يكون أرقام بس', { field: 'metaAdIds' });
+    return ids;
+  };
+  const campaignAds = async (q: Q, ids: string[] | undefined, id: string) => {
+    if (ids === undefined) return;
+    if (!await hasColumn(q, 'lead_campaigns', 'meta_ad_ids')) {
+      if (ids.length) throw new AppError('conflict', 'ربط الإعلانات محتاج تحديث قاعدة البيانات (133) الأول', { reason: 'migration_133_missing' });
+      return;
     }
+    const other = ids.length ? await one(q, `SELECT name, ARRAY(SELECT x FROM unnest(meta_ad_ids) x WHERE x = ANY($2::text[])) AS ads
+        FROM lead_campaigns WHERE id <> $1 AND meta_ad_ids && $2::text[] LIMIT 1`, [id, ids]) : null;
+    if (other) throw new AppError('conflict', `الإعلان ${other.ads[0]} مربوط بحملة «${other.name}»`, { field: 'metaAdIds', reason: 'ad_in_other_campaign' });
+    await q.query(`UPDATE lead_campaigns SET meta_ad_ids = $2 WHERE id = $1`, [id, ids]);
+  };
+  const pullMeta = async (ids: string[] | undefined, id: string) => {
+    if (!ids?.length) return;
+    const { syncMeta } = await import('./meta_sync.ts');
+    await syncMeta(db, clock(), { campaignId: id, deadlineMs: 8000 }).catch(() => undefined);
   };
   r.post('/leads/campaigns', async (req) => {
     const a = await auth(req);
     if (!canConfig(a)) throw forbidden();
     const c = await readCampaign(db, obj(req.body));
     const company = await campaignCompany(obj(req.body), null);
-    const x = await one(db, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
-    await campaignMeta(db, obj(req.body), x.id);
-    await audit(db, a.id, 'lead.campaign.create', 'lead_campaign', x.id, undefined, x);
+    const ids = campaignMetaIds(obj(req.body));
+    const ads = campaignAdIds(obj(req.body));
+    const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
+      const x = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, cost, active, created_by, marketing_company_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, a.id, company]);
+      await campaignMeta(q, ids, x.id, company, []);
+      await campaignAds(q, ads, x.id);
+      await saveChannels(q, x.id, c.channelIds);
+      await audit(q, a.id, 'lead.campaign.create', 'lead_campaign', x.id, undefined, x);
+      return x;
+    }));
+    await pullMeta(ids, x.id);
     return ok({ campaign: { id: x.id } }, 201);
   });
   r.patch('/leads/campaigns/:id', async (req) => {
     const a = await auth(req);
     if (!canConfig(a)) throw forbidden();
     if (!isUuid(req.params.id)) throw notFound();
-    const old = await one(db, `SELECT * FROM lead_campaigns WHERE id = $1`, [req.params.id]);
-    if (!old) throw notFound();
-    const c = await readCampaign(db, obj(req.body), old);
-    const company = await campaignCompany(obj(req.body), old.marketing_company_id);
-    const x = await one(db, `UPDATE lead_campaigns SET name = $2, channel_id = $3, project_id = $4, starts_on = $5, ends_on = $6, cost = $7, active = $8,
-        marketing_company_id = $9 WHERE id = $1 RETURNING *`, [old.id, c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, company]);
-    await campaignMeta(db, obj(req.body), old.id);
-    await audit(db, a.id, 'lead.campaign.update', 'lead_campaign', old.id, old, x);
+    const pre = await one(db, `SELECT * FROM lead_campaigns WHERE id = $1`, [req.params.id]);
+    if (!pre) throw notFound();
+    const c = await readCampaign(db, obj(req.body), pre);
+    const company = await campaignCompany(obj(req.body), pre.marketing_company_id);
+    const ids = campaignMetaIds(obj(req.body));
+    const ads = campaignAdIds(obj(req.body));
+    const x = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's (crm) row
+      const old = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
+      if (!old) throw notFound();
+      // a campaign that receives a Meta campaign a marketing company holds does not move to another owner here
+      if (company !== old.marketing_company_id) await guardCompanyChange(q, old.id, ids ?? old.meta_campaign_ids ?? [], company);
+      const x = await one(q, `UPDATE lead_campaigns SET name = $2, channel_id = $3, project_id = $4, starts_on = $5, ends_on = $6, cost = $7, active = $8,
+          marketing_company_id = $9 WHERE id = $1 RETURNING *`, [old.id, c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.cost, c.active, company]);
+      await campaignMeta(q, ids, old.id, company, old.meta_campaign_ids ?? []);
+      await campaignAds(q, ads, old.id);
+      await saveChannels(q, old.id, c.channelIds);
+      await audit(q, a.id, 'lead.campaign.update', 'lead_campaign', old.id, old, x);
+      return x;
+    }));
+    await pullMeta(ids, x.id);
     return ok({ campaign: { id: x.id } });
   });
   r.patch('/leads/settings', async (req) => {
@@ -1085,6 +1265,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
       : b.autoReassignMinutes === null || b.autoReassignMinutes === 0 ? null : num(b, 'autoReassignMinutes', { min: 10, max: 10080, int: true })!;
     if (auto != null && auto <= m) throw invalid('السحب لازم يكون بعد معاد التنبيه', { field: 'autoReassignMinutes' });
     await db.query(`UPDATE company_settings SET lead_pending_minutes = $1, lead_auto_reassign_minutes = $2`, [m, auto]);
+    if (splitMark(db) && await jobsInstalled(db)) await markDue(db, 'crm');   // the leads' deadlines moved
     await audit(db, a.id, 'lead.settings', 'company', null, undefined, { pendingMinutes: m, autoReassignMinutes: auto });
     return ok({ pendingMinutes: m, autoReassignMinutes: auto });
   });
@@ -1131,6 +1312,7 @@ export const leadsModule: Module = (r, { db, clock }) => {
     const work = await canWork(db, a, l);
     return ok({
       lead: shape(l, now, await pendingMinutes(db), await seesDuplicates(db, a.id)),
+      whatsapp: await leadWhatsApp(db, l.id),
       actions: top.map((x) => ({ ...act(x), replies: replies.filter((y) => y.parent_id === x.id).reverse().map(act) })),
       logs: logs.rows.map((g) => ({ kind: g.kind, byName: g.by_name ?? 'النظام', at: iso(g.created_at),
         data: { ...g.data, toName: g.data?.to ? names.get(g.data.to) : undefined, fromName: g.data?.from ? names.get(g.data.from) : undefined } })),
@@ -1162,12 +1344,25 @@ export const leadsModule: Module = (r, { db, clock }) => {
       if (b.kind !== undefined) put('kind', oneOf(b, 'kind', ['fresh', 'cold'] as const), 'kind');
       if (b.rating !== undefined) put('rating', b.rating === null || b.rating === '' ? null : oneOf(b, 'rating', ['hot', 'warm', 'cold'] as const), 'rating');
       if (b.notes !== undefined) put('notes', (str(b, 'notes', { optional: true, max: 2000 }) ?? '').trim(), 'notes');
-      if (b.projectLater === true) {
+      // 134: a listed property (إعادة بيع / إيجار) takes the project's place; a project / «هيتحدد بعد المكالمة» drops it
+      const listing = b.listingId ? await pickListing(q, b.listingId, l.listing_id ?? null) : null;
+      const dropListing = () => {
+        if (l.listing_id) { put('listing_id', null, 'listingId'); set.push('listing_kind = NULL', 'listing_title = NULL'); }
+      };
+      if (listing) {
+        put('listing_id', listing.id, 'listingId');
+        vals.push(listing.kind); set.push(`listing_kind = $${vals.length}`);
+        vals.push(listing.title); set.push(`listing_title = $${vals.length}`);
+        put('project_id', null, 'projectId'); set.push('project_pending = false');
+      } else if (b.projectLater === true) {
         // «هيتحدد بعد المكالمة» (108): no project yet, on purpose
         put('project_id', null, 'projectId'); vals.push(true); set.push(`project_pending = $${vals.length}`);
+        dropListing();
       } else if (b.projectId !== undefined) {
-        put('project_id', await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع'), 'projectId');
+        const p = await ref(q, 'commission_projects', b.projectId, 'projectId', 'اختار المشروع');
+        put('project_id', p, 'projectId');
         vals.push(false); set.push(`project_pending = $${vals.length}`);
+        if (p) dropListing();
       }
       if (b.extraPhones !== undefined) {
         const extras = Array.isArray(b.extraPhones) ? b.extraPhones.filter((x): x is string => typeof x === 'string' && phoneNorm(x).length >= 7).slice(0, 5) : [];
@@ -1191,12 +1386,9 @@ export const leadsModule: Module = (r, { db, clock }) => {
       // and so do their forms that are still drafts
       if (changed.includes('fullName') || changed.includes('phone')) {
         const nl = await one(q, `SELECT full_name, phone FROM leads WHERE id = $1`, [l.id]);
-        const units = (await q.query(`UPDATE ex_units SET client_name = $2, client_phone = $3 WHERE lead_id = $1 AND status <> 'cancelled'
-            AND (client_name IS DISTINCT FROM $2 OR client_phone IS DISTINCT FROM $3) RETURNING id`, [l.id, nl.full_name, nl.phone])).rows.map((x) => x.id as string);
-        for (const id of units) await audit(q, a.id, 'exclusive.unit.client_from_lead', 'ex_unit', id, undefined, { leadId: l.id, fields: changed });
-        const all = (await q.query(`SELECT id FROM ex_units WHERE lead_id = $1 AND status <> 'cancelled'`, [l.id])).rows.map((x) => x.id as string);
-        await refreshClientInDrafts(q, all, { ...(changed.includes('fullName') ? { client_name: nl.full_name } : {}),
-          ...(changed.includes('phone') ? { client_phone: nl.phone } : {}) }, a.id, now);
+        // the units and their forms are finance rows: a command (4-database split: applied in finance right after this
+        // commit, exactly once; one database: here, in this transaction, as before)
+        await clientFromLead(q, { leadId: l.id, fullName: nl.full_name, phone: nl.phone, fields: changed, byId: a.id, at: now.toISOString() });
       }
     });
     const [l] = (await db.query(`${LIST_SELECT} WHERE l.id = $1`, [req.params.id])).rows;
@@ -1385,10 +1577,41 @@ export async function leadsSweep(q: Q, now: Date) {
 }
 
 /**
+ * When leadsSweep / leadsAutoReassign next have something to do, from what is in crm now (null: nothing is waiting). A
+ * change in crm marks the pass due again by itself; a lead waiting for a salesman, the salesman who opens the app does
+ * (split/jobs.ts).
+ */
+export async function nextLeadsDue(q: Q): Promise<Date | null> {
+  const r = await one(q, `
+    SELECT LEAST(
+      (SELECT min(l.next_at - make_interval(mins => COALESCE(st.alert_minutes, 0))) FROM leads l LEFT JOIN lead_stages st ON st.key = l.stage
+        WHERE ${OPEN_SQL} AND l.assigned_to IS NOT NULL AND l.next_at IS NOT NULL
+          AND (l.reminded_at IS NULL OR l.reminded_at < l.next_at - make_interval(mins => COALESCE(st.alert_minutes, 0)))),
+      (SELECT min(l.assigned_at + make_interval(mins => cs.lead_pending_minutes)) FROM leads l CROSS JOIN company_settings cs
+        WHERE ${OPEN_SQL} AND l.assigned_to IS NOT NULL AND l.pending_alerted_at IS NULL AND (l.last_action_at IS NULL OR l.last_action_at < l.assigned_at)),
+      (SELECT min(l.assigned_at + make_interval(mins => cs.lead_auto_reassign_minutes)) FROM leads l CROSS JOIN company_settings cs
+        WHERE ${OPEN_SQL} AND cs.lead_auto_reassign_minutes IS NOT NULL AND cardinality(l.assign_pool) > 1
+          AND (l.last_action_at IS NULL OR l.last_action_at < l.assigned_at)),
+      (SELECT min(due_at) FROM tasks WHERE status IN ('open','doing') AND due_at IS NOT NULL AND reminded_at IS NULL)
+    ) AS at`);
+  return r?.at ? new Date(r.at) : null;
+}
+
+/**
  * The reservation side tells the lead: «حجز» made from it (the deposit still to be received), the deposit received,
  * the contract approved (تم البيع), the reservation cancelled (back to متابعة).
  */
+/**
+ * The unit's sale moved (reserved / deposit / contract / cancel) → its lead shows it (crm). The sale is a finance record:
+ * in the 4-database split this is a command applied in crm right after the finance commit (split/commands.ts); in one
+ * database it runs inside the same transaction, as before.
+ */
 export async function leadFromUnit(q: Q, unitId: string, event: 'reserved' | 'deposit' | 'contract' | 'cancel', byId: string | null, now: Date) {
+  await leadUnitEvent(q, { unitId, event, byId, at: now.toISOString() });
+}
+const leadUnitEvent = defineCommand<{ unitId: string; event: 'reserved' | 'deposit' | 'contract' | 'cancel'; byId: string | null; at: string }>(
+  'leads.unit_event', 'crm', async (q, { unitId, event, byId, at }) => {
+  const now = new Date(at);
   const u = await one(q, `SELECT u.*, p.name AS project_name FROM ex_units u JOIN commission_projects p ON p.id = u.project_id WHERE u.id = $1`, [unitId]);
   if (!u?.lead_id) return;
   const l = await one(q, `SELECT * FROM leads WHERE id = $1 FOR UPDATE`, [u.lead_id]);
@@ -1399,17 +1622,29 @@ export async function leadFromUnit(q: Q, unitId: string, event: 'reserved' | 'de
     contract: `تم التعاقد على وحدة ${u.unit_no} — ${u.project_name} 🎉`,
     cancel: `اتلغى حجز وحدة ${u.unit_no}`,
   }[event];
-  const stage: Stage = event === 'contract' ? 'done_deal' : event === 'cancel' ? 'following' : 'reservation';
-  const next = event === 'cancel' ? new Date(now.getTime() + 24 * 3600_000) : null;
+  let stage: Stage = event === 'contract' ? 'done_deal' : event === 'cancel' ? 'following' : 'reservation';
+  let text2 = text;
+  if (event === 'cancel') {
+    // 2026-12-11 (owner): a client who still holds another unit stays «حجز» (or «تم البيع») — only the last cancelled unit sends him back to متابعة
+    const rest = (await q.query(`SELECT unit_no, status FROM ex_units WHERE lead_id = $1 AND id <> $2 AND status <> 'cancelled' ORDER BY created_at`,
+      [l.id, u.id])).rows;
+    if (rest.length) {
+      stage = rest.some((x) => x.status === 'contracted') ? 'done_deal' : 'reservation';
+      text2 = `${text} — لسه حاجز ${rest.map((x) => `وحدة ${x.unit_no}`).join('، ')}`;
+    }
+  }
+  const next = event === 'cancel' && stage === 'following' ? new Date(now.getTime() + 24 * 3600_000) : null;
   await q.query(`INSERT INTO lead_actions (lead_id, stage, answered, comment, next_at, ex_unit_id, auto, by_id, created_at) VALUES ($1,$2,true,$3,$4,$5,true,$6,$7)`,
-    [l.id, stage, text, next, u.id, byId, now]);
+    [l.id, stage, text2, next, u.id, byId, now]);
   await q.query(`UPDATE leads SET stage = $2, stage_changed_at = CASE WHEN stage = $2 THEN stage_changed_at ELSE $3 END, next_at = $4, reminded_at = NULL,
       last_action_at = $3, last_action_by = COALESCE($5, last_action_by), last_comment = $6, updated_at = $3 WHERE id = $1`,
-    [l.id, stage, now, next, byId, text]);
-}
+    [l.id, stage, now, next, byId, text2]);
+});
 
 /** the reservation form asks for a lead: may this person reserve for it? (its salesman / his manager / the distributor) */
-export async function leadForReservation(q: Q, a: Actor, leadId: string) {
+export async function leadForReservation(q0: Q, a: Actor, leadId: string) {
+  // a check on the lead (crm) from inside a sale's transaction (finance): read from crm (split/outbox.ts sideRead)
+  const q = foreign(q0);
   const l = await one(q, `SELECT * FROM leads WHERE id = $1 FOR UPDATE`, [leadId]);
   if (!l || !await canSee(q, a, l.id)) throw invalid('الليد مش عندك', { field: 'leadId' });
   if (!await canWork(q, a, l)) throw forbidden('الحجز لسيلز العميل');

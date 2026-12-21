@@ -1,3 +1,4 @@
+import { cameOnline } from '../split/jobs.ts';
 import type { Q } from '../db.ts';
 import { one } from '../db.ts';
 import { AppError, forbidden, notFound } from '../http/errors.ts';
@@ -34,7 +35,7 @@ export interface Actor {
  */
 export function partnerRoute(method: string, path: string): boolean {
   if (method === 'GET') {
-    return /^\/leads(\/(meta|dashboard|config|calendar|targets\/me|[0-9a-f-]{36}(\/(extra|whatsapp))?))?$/.test(path)
+    return /^\/leads(\/(meta|dashboard|config|calendar|targets\/me|[0-9a-f-]{36}(\/(extra|whatsapp))?|campaigns\/[0-9a-f-]{36}\/report))?$/.test(path)
       || /^\/(tasks|integrations|integrations\/meta\/campaigns|notifications)$/.test(path);
   }
   if (method === 'POST') return path === '/leads' || /^\/notifications\/([0-9a-f-]{36}\/read|read-all)$/.test(path);
@@ -125,6 +126,7 @@ export async function authenticate(q: Q, req: Req, opts: { allowPasswordChange?:
   if (row.stale) {
     await q.query(`UPDATE sessions SET last_seen_at = now(),
                      expires_at = now() + make_interval(hours => $2) WHERE id = $1`, [row.session_id, SESSION_TTL_HOURS]);
+    await cameOnline(q);
   }
   const actor: Actor = {
     id: row.id, code: row.code, fullName: row.full_name, role: row.role_key,

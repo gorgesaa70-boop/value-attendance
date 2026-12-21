@@ -9,11 +9,12 @@ permissions: { contents: read }
 jobs:
   test:
     runs-on: ubuntu-latest
-    # 16 = today's CI; 18 = the Frankfurt (EU) Neon projects the system moves to — the whole chain and suite on both
-    strategy: { fail-fast: false, matrix: { pg: ['16', '18'] } }
+    # 16 = the first CI; 17 = Supabase (the core database); 18 = the Frankfurt (EU) Neon projects — chain and suite on each
+    strategy: { fail-fast: false, matrix: { pg: ['16', '17', '18'] } }
     services:
       postgres:
-        image: postgres:${{ matrix.pg }}
+        # the official image, from Amazon's public mirror: Docker Hub refuses shared runners at times (429)
+        image: public.ecr.aws/docker/library/postgres:${{ matrix.pg }}
         env: { POSTGRES_PASSWORD: ci }
         ports: ['5432:5432']
         options: >-
@@ -21,8 +22,18 @@ jobs:
     defaults: { run: { working-directory: api } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '22' }
+      # the split tool and the database backup run pg_dump / psql / pg_restore against the service: a client of the newest
+      # major (18) reads both 16 and 18 (an older pg_dump refuses a newer server)
+      - name: PostgreSQL client 18
+        working-directory: .
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18 >/dev/null
+          { echo "PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump"; echo "PSQL=/usr/lib/postgresql/18/bin/psql"; echo "PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore"; } >> "$GITHUB_ENV"
       - run: npm ci --include=dev
       # supply chain: the packages that ship (no dev tools) may carry no known high / critical advisory
       - name: Dependency audit (production packages, high and critical)
@@ -37,13 +48,18 @@ jobs:
         # the TRUNCATE-based data reset is expected to be refused under this role (covered by least-privilege.test.ts)
         run: node --import tsx --test --test-concurrency=4 --test-skip-pattern="owner only; dry run changes nothing" test/*.test.ts
         env: { TEST_PG_URL: 'postgres://postgres:ci@localhost:5432/postgres', TEST_APP_ROLE: '1' }
+      # the Meta suites (multi-agency 122–124) on the 4-database split: four databases prepared with the real layouts and
+      # filled by «copy», the API and the tests' own connection behind the split router (SPLIT_ENABLED on)
+      - name: Meta + Value Aqar under split (TEST_SPLIT=1)
+        run: node --import tsx --test --test-concurrency=2 test/meta*.test.ts test/split-meta.test.ts test/integrations.test.ts test/valueaqar-auto-import.test.ts test/app-batch-2026-12-14.test.ts test/app-batch-2026-12-15.test.ts test/notification-bell.test.ts test/leads-daily.test.ts test/campaign-report.test.ts
+        env: { TEST_PG_URL: 'postgres://postgres:ci@localhost:5432/postgres', TEST_SPLIT: '1' }
   # استمارات مشاريع: the web document editor and its print / PDF output in a real browser, served with the production CSP
   editor:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: api } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '22' }
       - run: npm ci --include=dev
       - name: Playwright (Chromium) + pdftotext, outside the project (test-only, never shipped)

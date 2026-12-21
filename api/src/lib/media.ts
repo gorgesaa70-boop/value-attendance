@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Q } from '../db.ts';
 import { one } from '../db.ts';
+import { atDomain } from '../split/outbox.ts';
 
 let cached: Buffer | null = null;
 /**
@@ -10,7 +11,9 @@ let cached: Buffer | null = null;
  */
 async function secret(q: Q): Promise<Buffer> {
   if (cached) return cached;
-  const db = String((await one(q, `SELECT media_secret FROM company_settings`)).media_secret);
+  // core's own row (after the split the other databases hold only a stand-in, split/replicas.ts REPLICA_REDACT)
+  const db = String((await one(atDomain(q, 'core'), `SELECT media_secret FROM company_settings`)).media_secret);
+  if (db === '!replica') throw new Error('media: the signing secret was read from a read-only copy');
   const host = process.env.SECRETS_KEY ?? '';
   cached = host ? createHmac('sha256', Buffer.from(host, 'base64')).update('media-links:' + db).digest() : Buffer.from(db);
   return cached;

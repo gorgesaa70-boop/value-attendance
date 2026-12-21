@@ -22,6 +22,8 @@ import '../login/otp_page.dart';
 import '../../services/api_service.dart';
 import '../notifications/notifications_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
+import 'meta_ads_page.dart';
 
 /// the company's logo (its «صورة الملف الشخصي»), loaded once
 class PartnerLogo {
@@ -278,6 +280,17 @@ class _PartnerProfilePageState extends State<PartnerProfilePage> {
                         for (final c in ll(data['campaigns']))
                           _row(Icons.ads_click_rounded, '${c['name']}', c['active'] == true ? 'شغالة' : 'موقوفة', sub),
                       ], textColor),
+                      // 122 — the company's own Meta connection, assets, campaigns and reports (every role: the server decides what each may do)
+                      _section('إعلانات Meta', [
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.campaign_rounded, color: primaryColor),
+                          title: Text('ربط Meta والحملات والتقارير', style: TextStyle(color: textColor, fontWeight: FontWeight.w700)),
+                          subtitle: Text('حسابات الإعلانات وصفحات العملاء بتوع شركتك', style: TextStyle(color: sub)),
+                          trailing: Icon(Icons.chevron_left_rounded, color: sub),
+                          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MetaAdsPage())),
+                        ),
+                      ], textColor),
                       if (me['canManageTeam'] == true) ...[
                         Text('فريق الشركة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: textColor)),
                         const SizedBox(height: 12),
@@ -330,7 +343,7 @@ class _PartnerEditAccountPageState extends State<PartnerEditAccountPage> {
   Future<void> _pickLogo() async {
     final x = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 80, maxWidth: 1024, maxHeight: 1024);
     if (x == null) return;
-    final b = await x.readAsBytes();
+    final b = await photoBytes(x);
     if (b.length > 3 * 1024 * 1024) return _say('الصورة أكبر من 3 ميجا');
     setState(() => _newLogo = b);
   }

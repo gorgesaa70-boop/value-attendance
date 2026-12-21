@@ -178,6 +178,8 @@
       useSearch: false,
       disablePlugins: ['speech-recognize', 'ai-assistant', 'iframe', 'file', 'video', 'media', 'link', 'print', 'preview', 'source',
         'about', 'powered-by-jodit', 'drag-and-drop-element', 'xpath', 'stat', 'fullsize', 'mobile'],
+      // a picture stays a data: URI only inside this editor; the app uploads it to R2 and sends the server its reference
+      // (lib/jph/pages/project_forms/editor_images.dart) — the server refuses HTML with an embedded picture
       uploader: { insertImageAsBase64URI: true },
       image: { editSrc: false, editLink: false, useImageEditor: false },
       cleanHTML: { denyTags: 'script,iframe,object,embed,link,style,a,form,input', fillEmptyParagraph: true },

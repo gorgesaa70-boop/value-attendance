@@ -200,3 +200,20 @@ test('a new Meta Verify token (one already in use) only with the code e-mailed t
     globalThis.fetch = prev; delete process.env.BREVO_API_KEY; delete process.env.MAIL_FROM;
   }
 });
+
+test('Value Aqar (2026-12-14): the same unit number on two floors is adopted as two units; the incoming listings are seen as installed', async () => {
+  // «العقارات الواردة» read 112 through information_schema: under the split the runtime role sees no realestate table from core
+  assert.equal((await h.call(c.t.acc, 'GET', '/integrations')).body.vaImport, true, '112 is installed — also under the split');
+  assert.equal((await hook({ type: 'INSERT', table: 'projects', record: { id: 'p-palm', name: 'بالم تجربة', developer_name: 'مطور بالم' } })).status, 200);
+  for (const [id, floor, code] of [['r32a', 'التاني', 'VA-412'], ['r32b', 'التالت', 'VA-464'], ['r10a', 'التاني', 'VA-1']])
+    assert.equal((await hook({ type: 'INSERT', table: 'units', record: { id, project_id: 'p-palm', unit_no: id.startsWith('r32') ? 'ROOM 32' : 'ROOM 10', floor, code, price: 100000 } })).status, 200);
+  const pp = (await h.call(c.t.acc, 'GET', '/integrations')).body.projects.find((x: any) => x.externalId === 'p-palm');
+  const ad = await h.call(c.t.acc, 'POST', `/integrations/projects/${pp.id}/adopt`, { as: 'marketing' });
+  assert.equal(ad.status, 200, JSON.stringify(ad.body));
+  assert.equal(ad.body.units, 3);
+  const nos = async () => (await h.db.query(`SELECT unit_no FROM ex_inventory WHERE project_id = $1 ORDER BY unit_no`, [ad.body.projectId])).rows.map((x) => x.unit_no);
+  assert.deepEqual(await nos(), ['ROOM 10', 'ROOM 32', 'ROOM 32 - التالت']);
+  // a later update of the same units keeps their numbers (no flip-flop)
+  await hook({ type: 'UPDATE', table: 'units', record: { id: 'r32b', project_id: 'p-palm', unit_no: 'ROOM 32', floor: 'التالت', code: 'VA-464', price: 120000 } });
+  assert.deepEqual(await nos(), ['ROOM 10', 'ROOM 32', 'ROOM 32 - التالت']);
+});

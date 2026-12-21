@@ -10,6 +10,7 @@ import '../services/api_service.dart';
 import 'jph_form_ui.dart';
 import 'glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../core/upload_image.dart';
 
 /// طلبات مالية ← علاوة / خصم: same look as "طلب".
 ///  • جزاء: comes off that month's salary (shows in "خصومات" in the monthly report).
@@ -80,7 +81,7 @@ class _AdjustmentsTabState extends State<AdjustmentsTab> {
     }
     setState(() => _saving = true);
     String? img;
-    if (_image != null) img = 'data:image/jpeg;base64,${base64Encode(await _image!.readAsBytes())}';
+    if (_image != null) img = 'data:image/jpeg;base64,${base64Encode(await photoBytes(_image!))}';
     final reason = _reason.text.trim().length >= 3 ? _reason.text.trim() : _kinds[_kind]!.$1;
     final r = await ApiService.post({
       'action': 'cash_post', 'path': '/finance/adjustments',

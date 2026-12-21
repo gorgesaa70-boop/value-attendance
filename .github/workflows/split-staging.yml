@@ -1,0 +1,115 @@
+name: Split staging (4 test databases, real API)
+# Phase D of «خطة تقسيم فاليو نيفو على 4 قواعد بيانات»: an ISOLATED, temporary staging deployment of the API, built with
+# SPLIT_ENABLED=true (environment), started as a real HTTP server on the runner and connected to the four Neon TEST targets of the
+# «split-drill» environment (pinned in .github/split-drill.targets.json — production's endpoint is refused before the API
+# starts). The API connects as its own staging role (valunivo_stg, a member of valunivo_app, password generated in this
+# job and never stored); synthetic identities only; mail, push and FCM are not configured, so nothing leaves the runner
+# except the database traffic and real R2 calls under the bucket's staging/ prefix (repository secrets R2_SMOKE_*).
+# Never production: no production secret is read here and production's deployment is not touched.
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/db-split-4-2026-11-30]
+    paths: ['.github/split-staging.trigger', 'api/scripts/staging-e2e.ts', '.github/workflows/split-staging.yml']
+concurrency: { group: db-split-drill, cancel-in-progress: false }
+permissions: { contents: read }
+jobs:
+  staging:
+    if: github.repository == 'peterbakheetuae-svg/value-attendance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: split-drill
+    defaults: { run: { working-directory: api } }
+    env:
+      SPLIT_SOURCE_URL: ${{ secrets.SPLIT_SOURCE_URL }}
+      SPLIT_URL_CORE: ${{ secrets.SPLIT_URL_CORE }}
+      SPLIT_URL_CRM: ${{ secrets.SPLIT_URL_CRM }}
+      SPLIT_URL_FINANCE: ${{ secrets.SPLIT_URL_FINANCE }}
+      SPLIT_URL_REALESTATE: ${{ secrets.SPLIT_URL_REALESTATE }}
+      SPLIT_PIN_FILE: ${{ github.workspace }}/.github/split-drill.targets.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '22' }
+      - name: PostgreSQL client 18
+        working-directory: .
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18 >/dev/null
+          echo "PSQL=/usr/lib/postgresql/18/bin/psql" >> "$GITHUB_ENV"
+      - run: npm ci --include=dev
+      - name: Only the pinned test targets (production refused)
+        run: SPLIT_CONFIRM=yes npx tsx ../tools/split/split.mts targets > /tmp/targets.json && grep -c '"name"' /tmp/targets.json
+      - name: Deployed commit (unpatched source; split mode comes from SPLIT_ENABLED=true below)
+        run: |
+          echo "deployed commit: $GITHUB_SHA (SPLIT_ENABLED=true set in the environment of this runner only)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Staging role valunivo_stg on the four targets (fresh random password, never stored)
+        run: |
+          STG_PW="$(openssl rand -hex 24)"; echo "::add-mask::$STG_PW"
+          for v in SPLIT_URL_CORE SPLIT_URL_CRM SPLIT_URL_FINANCE SPLIT_URL_REALESTATE; do
+            "$PSQL" --no-psqlrc -qAt -v ON_ERROR_STOP=1 --dbname "${!v}" -v pw="$STG_PW" <<'SQL'
+          DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'valunivo_stg') THEN CREATE ROLE valunivo_stg NOLOGIN; END IF; END $$;
+          ALTER ROLE valunivo_stg WITH LOGIN PASSWORD :'pw';
+          GRANT valunivo_app TO valunivo_stg;
+          SQL
+          done
+          node -e '
+            const pw = process.argv[1]; const out = [];
+            for (const [v, a] of [["SPLIT_URL_CORE","DATABASE_URL_CORE"],["SPLIT_URL_CRM","DATABASE_URL_CRM"],["SPLIT_URL_FINANCE","DATABASE_URL_FINANCE"],["SPLIT_URL_REALESTATE","DATABASE_URL_REALESTATE"]]) {
+              const u = new URL(process.env[v]); u.username = "valunivo_stg"; u.password = pw; out.push(`${a}=${u}`);
+            }
+            require("fs").appendFileSync(process.env.GITHUB_ENV, out.join("\n") + "\n");' "$STG_PW"
+      - name: Start the staging API (http://127.0.0.1:8095 on the runner)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_SMOKE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_SMOKE_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SMOKE_SECRET_ACCESS_KEY }}
+          R2_BUCKET: valunivo-files
+          R2_JURISDICTION: eu
+        run: |
+          BT="$(openssl rand -hex 24)"; echo "::add-mask::$BT"; echo "STAGING_BACKUP_TOKEN=$BT" >> "$GITHUB_ENV"
+          SK="$(openssl rand -hex 32)"; echo "::add-mask::$SK"
+          # no DATABASE_URL, no mail, no push, no FCM: only the four test databases and R2's staging/ prefix
+          env -u SPLIT_SOURCE_URL -u SPLIT_URL_CORE -u SPLIT_URL_CRM -u SPLIT_URL_FINANCE -u SPLIT_URL_REALESTATE \
+            SPLIT_ENABLED=true PORT=8095 HOST=127.0.0.1 BACKUP_TOKEN="$BT" SECRETS_KEY="$SK" FILES_ENV=staging \
+            nohup node --import tsx src/server.ts > /tmp/api.log 2>&1 &
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8095/healthz >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8095/healthz; echo; head -3 /tmp/api.log
+          grep -q '"msg":"database mode","split":"on","splitEnabled":true' /tmp/api.log || { echo "::error::the API did not start in split mode"; exit 1; }
+      - name: Integration over HTTP (auth, core, crm, finance, realestate, files, sync)
+        id: e2e
+        continue-on-error: true
+        env: { STAGING_API: 'http://127.0.0.1:8095' }
+        run: npx tsx scripts/staging-e2e.ts
+      - name: After the switch — orphans and the four databases' own checks
+        id: after
+        continue-on-error: true
+        run: |
+          SPLIT_CONFIRM=yes npx tsx ../tools/split/split.mts orphans
+          SPLIT_CONFIRM=yes npx tsx ../tools/split/split.mts verify-after-switch
+      - name: Real R2 smoke (upload / HEAD / checksum / presign / delete under staging/smoke/)
+        id: r2
+        continue-on-error: true
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_SMOKE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_SMOKE_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SMOKE_SECRET_ACCESS_KEY }}
+          R2_BUCKET: valunivo-files
+          R2_JURISDICTION: eu
+        run: node --experimental-transform-types --no-warnings scripts/r2-smoke.ts
+      - name: API log (errors only, no request bodies)
+        if: always()
+        run: grep -E '"level":"(error|warn)"' /tmp/api.log | cut -c1-400 | tail -60 || true
+      - name: Close the staging role
+        if: always()
+        run: |
+          for v in SPLIT_URL_CORE SPLIT_URL_CRM SPLIT_URL_FINANCE SPLIT_URL_REALESTATE; do
+            "$PSQL" --no-psqlrc -qAt --dbname "${!v}" -c "ALTER ROLE valunivo_stg NOLOGIN" || true
+          done
+      - name: Verdict
+        run: |
+          echo "e2e=${{ steps.e2e.outcome }} after=${{ steps.after.outcome }} r2=${{ steps.r2.outcome }}"
+          test "${{ steps.e2e.outcome }}" = success && test "${{ steps.after.outcome }}" = success && test "${{ steps.r2.outcome }}" = success

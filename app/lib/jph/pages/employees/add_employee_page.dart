@@ -14,6 +14,7 @@ import '../../theme/app_colors.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 class AddEmployeePage extends StatefulWidget {
   final String currentUserId;
@@ -384,7 +385,7 @@ class _AddEmployeePageState extends State<AddEmployeePage> {
 
       if (response["success"] == true && mounted) {
         if (_selectedImage != null) {
-          final bytes = await _selectedImage!.readAsBytes();
+          final bytes = await jpegIfHeic(await _selectedImage!.readAsBytes());
           final base64Image = String.fromCharCodes(bytes);
 
           await EmployeesApi.updateEmployeePhoto(

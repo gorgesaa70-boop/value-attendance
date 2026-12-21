@@ -18,6 +18,7 @@ import 'evaluations_page.dart';
 import 'kpi_page.dart';
 import 'requests_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../core/upload_image.dart';
 
 class EmployeesPage extends StatefulWidget {
   const EmployeesPage({super.key});
@@ -227,7 +228,7 @@ class _EmployeeProfilePageState extends State<EmployeeProfilePage> {
       final x = await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 800, imageQuality: 80, preferredCameraDevice: CameraDevice.front)
           .catchError((_) => ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 800, imageQuality: 80));
       if (x == null) return;
-      final bytes = await x.readAsBytes();
+      final bytes = await photoBytes(x);
       await s.api.put('/employees/$id/photo', {'mime': x.name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg', 'data': base64Encode(bytes)});
       evictAvatar(id);
       if (id == s.id) await s.refreshMe();

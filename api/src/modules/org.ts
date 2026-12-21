@@ -9,6 +9,7 @@ import { isRegistered } from '../lib/permission-registry.ts';
 import { validateExitTiers } from '../lib/attendance-policy.ts';
 import { validatePolygon } from '../lib/geo.ts';
 import { mergeWifi, type OfficeAp, validateWifi } from '../lib/office-wifi.ts';
+import { normalizeDdnsHost } from '../lib/office-ip.ts';
 
 function dayDivisor(b: Record<string, unknown>) {
   if (b.dayDivisor === undefined) return undefined;
@@ -233,6 +234,19 @@ export const orgModule: Module = (r, { db }) => {
       // what was learnt about each access point (heard far from the office) stays, unless the admin trusts it again
       wifi = mergeWifi(before.wifi_networks, v.list);
     }
+    // the office's dynamic-DNS name (136): the router keeps it pointing at the office's public address — a punch from that
+    // address is on the office network (lib/office-ip.ts). '' / null = not used. The same two roles as the Wi-Fi.
+    let ddns: { set: boolean; value: string | null } = { set: false, value: null };
+    if (b.ddnsHost !== undefined) {
+      if (!('ddns_host' in before)) throw new AppError('unprocessable', 'The office DDNS name needs migration 136', { reason: 'not_installed' });
+      await requireOwnerOrAdminOfficer(db, a);
+      if (b.ddnsHost === null || b.ddnsHost === '') ddns = { set: true, value: null };
+      else {
+        const h = normalizeDdnsHost(b.ddnsHost);
+        if (!h) throw invalid('اسم الـ DDNS مش صحيح — اكتبه زي office.ddns.net', { field: 'ddnsHost' });
+        ddns = { set: true, value: h };
+      }
+    }
     let l = await one(db, `UPDATE work_locations SET name=$2, lat=$3, lng=$4, radius_m=$5, active=$6 WHERE id = $1 RETURNING *`, [
       before.id, str(b, 'name', { optional: true, min: 2, max: 80 }) ?? before.name,
       num(b, 'lat', { optional: true, min: -90, max: 90 }) ?? before.lat, num(b, 'lng', { optional: true, min: -180, max: 180 }) ?? before.lng,
@@ -242,6 +256,7 @@ export const orgModule: Module = (r, { db }) => {
         [l.id, polygon.value === null ? null : JSON.stringify(polygon.value), a.id]);
     }
     if (wifi) l = await one(db, `UPDATE work_locations SET wifi_networks = $2::jsonb WHERE id = $1 RETURNING *`, [l.id, JSON.stringify(wifi)]);
+    if (ddns.set) l = await one(db, `UPDATE work_locations SET ddns_host = $2 WHERE id = $1 RETURNING *`, [l.id, ddns.value]);
     await audit(db, a.id, 'location.update', 'work_location', l.id, before, l);
     return ok({ location: l });
   });

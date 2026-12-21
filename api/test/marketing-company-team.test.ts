@@ -29,7 +29,7 @@ async function firstSignIn(identifier: string, deviceId?: string) {
 }
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); c = await cast(h);
   await h.db.tx(async (q) => { await q.query(OTP); });
   forgetCompanyOtp();
   const r = await h.call(c.t.owner, 'POST', '/marketing-companies', { name: 'ميديا تيم', kind: 'fixed', monthlyFee: 900 });

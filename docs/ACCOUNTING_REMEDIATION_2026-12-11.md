@@ -229,15 +229,15 @@ documents only. The 2026 closing in review keeps the same figures (no cross-mont
 - F-14: the owner dashboard dial now says «فائض تشغيلي / عجز تشغيلي» (operating surplus / deficit) instead of
   «الربح / العجز», so it is not confused with «صافي المكتب». English strings were added to `ui_en.dart` (no duplicate keys).
 
-### 11.3 Proposed migration 121: document immutability (F-13), NOT applied
+### 11.3 Proposed migration 137 (first numbered 121): document immutability (F-13), NOT applied
 
-`db/proposed/121_cash_doc_immutability.sql` (+ `121_rollback.sql`): an extra trigger on `cash_receipts` / `cash_expenses`.
+`db/proposed/137_cash_doc_immutability.sql` (+ `137_rollback.sql`): an extra trigger on `cash_receipts` / `cash_expenses`.
 Once a document is posted, reversed or rejected, only the columns the application writes afterwards may change
 (approval, review, reversal, attachment, classification; the campaign and fee-month tags may be set once). The status only
-moves forward. It changes no row and refuses nothing already stored. Test: `api/test/cash-doc-immutability-121.test.ts`
+moves forward. It changes no row and refuses nothing already stored. Test: `api/test/cash-doc-immutability-137.test.ts`
 (applies the proposed file in its own test database).
 
-**Verification of 121 against every existing flow:** the full suite was run with 121 copied temporarily into
+**Verification of 137 against every existing flow:** the full suite was run with 137 copied temporarily into
 `db/migrations` (local throw-away PostgreSQL; the copy was removed afterwards and is not committed):
 **1068 tests, 1065 pass, 0 fail, 3 skipped**. No application path writes a frozen column.
 

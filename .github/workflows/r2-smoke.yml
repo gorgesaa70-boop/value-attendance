@@ -8,7 +8,7 @@ name: R2 smoke check (manual, synthetic data only)
 on:
   workflow_dispatch:
   push:
-    branches: [feature/r2-storage-2026-11-25, release/followup-2026-11-25]
+    branches: [feature/r2-storage-2026-11-25, release/followup-2026-11-25, feature/db-split-4-2026-11-30]
     paths: ['.github/r2-smoke.trigger']
 concurrency: { group: r2-smoke, cancel-in-progress: false }
 permissions: {}
@@ -21,8 +21,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
+      - name: Diagnose the token first (read-only — shape of the secrets, R2 codes per probe; never a value)
+        continue-on-error: true
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_SMOKE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_SMOKE_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SMOKE_SECRET_ACCESS_KEY }}
+          R2_BUCKET: valunivo-files
+        run: node --experimental-transform-types --no-warnings scripts/r2-diagnose.ts
       - name: Smoke check (no dependencies needed)
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_SMOKE_ACCOUNT_ID }}
@@ -51,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '22' }
       - run: npm ci --include=dev
       - name: File workflows against the real bucket (synthetic, staging/smoke/ only)

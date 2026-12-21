@@ -411,6 +411,40 @@ class JphUi {
     );
   }
 
+  /// The section bar of «الخزينة» (owner 2026-12-15): when the names fit they share the width; when they don't, the bar
+  /// scrolls sideways — as many whole names as the screen holds (2, 3, 4 …), the next one peeking at the edge.
+  static Widget segmented(bool isDark, List<String> labels, int index, ValueChanged<int> onTap) {
+    final p = primary(isDark);
+    final t = isDark ? Colors.white : Colors.black;
+    const style = TextStyle(fontWeight: FontWeight.w700);
+    return Container(
+      padding: const EdgeInsets.all(5),
+      decoration: Glass.tile(isDark, r: 30),
+      child: LayoutBuilder(builder: (context, c) {
+        Widget item(int i, {bool expand = false}) {
+          final w = GestureDetector(
+            onTap: () => onTap(i),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+              decoration: BoxDecoration(color: i == index ? p : Colors.transparent, borderRadius: BorderRadius.circular(24)),
+              child: Text(labels[i], textAlign: TextAlign.center, maxLines: 1, softWrap: false,
+                  style: style.copyWith(color: i == index ? Colors.white : t)),
+            ),
+          );
+          return expand ? Expanded(child: w) : w;
+        }
+        final scale = MediaQuery.textScalerOf(context);
+        final need = labels.fold<double>(0, (sum, l) {
+          final tp = TextPainter(text: TextSpan(text: l, style: style.copyWith(fontSize: 14)), textDirection: TextDirection.rtl, textScaler: scale, maxLines: 1)..layout();
+          return sum + tp.width + 28;
+        });
+        if (need <= c.maxWidth) return Row(children: [for (var i = 0; i < labels.length; i++) item(i, expand: true)]);
+        return SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [for (var i = 0; i < labels.length; i++) item(i)]));
+      }),
+    );
+  }
+
   /// Status chip used in lists.
   static Widget chip(String label, Color color) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

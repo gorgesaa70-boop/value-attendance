@@ -33,6 +33,15 @@ ui.TextDirection get leadsDir => LeadsTr.rtl ? ui.TextDirection.rtl : ui.TextDir
 Map<String, dynamic> lm(Object? v) => (v as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
 List<Map<String, dynamic>> ll(Object? v) => ((v as List?) ?? const []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
 
+/// 134: what a lead is about — its project, or its listed property («إعادة بيع: …» / «إيجار: …»); null: neither
+String? leadPlace(Map<String, dynamic> l) {
+  final p = lm(l['project'])['name'];
+  if (p != null) return '$p';
+  final s = lm(l['listing']);
+  if (s['id'] == null) return null;
+  return '${s['kind'] == 'rental' ? tr('إيجار') : tr('إعادة بيع')}: ${s['name'] ?? ''}';
+}
+
 Future<Map<String, dynamic>> lget(String path, [Map<String, String?>? q]) =>
     ApiService.post({'action': 'cash_get', 'path': path, if (q != null) 'query': q});
 Future<Map<String, dynamic>> lpost(String path, Map<String, dynamic> body, {String? ok, String? method}) =>
@@ -450,7 +459,11 @@ Widget pill(String text, Color color, {IconData? icon, bool dot = true}) => Cont
         else if (dot)
           Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
         if (icon != null || dot) const SizedBox(width: 6),
-        Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color.lerp(color, Colors.black, 0.35))),
+        // a long name (a project's full name) wraps inside its pill instead of running out of it (2026-12-14)
+        Flexible(
+          child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color.lerp(color, Colors.black, 0.35))),
+        ),
       ]),
     );
 

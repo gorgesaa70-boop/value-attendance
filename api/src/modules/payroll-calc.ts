@@ -4,6 +4,7 @@ import { local, timeToMinutes } from '../lib/time.ts';
 import { buildMonth, fetchMonthMany, type MonthData } from './attendance-calc.ts';
 import { legacyCoverage, type LegacyCoverage } from './legacy-coverage.ts';
 import { incidentDeductions } from './exit-incidents.ts';
+import { foreign } from '../split/outbox.ts';
 
 export interface Tier { afterMinutes: number; amount: number }
 export interface PayrollRules {

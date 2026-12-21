@@ -8,10 +8,10 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' hide Text;
-import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import '../../services/alert_center.dart';
 import '../../services/api_service.dart';
 import '../../services/jph_bridge.dart';
 import '../../services/app_controller.dart';
@@ -32,6 +32,7 @@ import '../leads/leads_import.dart' show readXlsx, readCsv;
 import '../leads/leads_extra.dart' show writeXlsx;
 import '../projects/brokerage_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../../../core/upload_image.dart';
 
 part '../projects/projects_hub.dart';
 
@@ -721,7 +722,7 @@ Future<(String, String)?> _pickProjectImage(BuildContext context) async {
     f = null;
   }
   if (f == null) return null;
-  final bytes = await f.readAsBytes();
+  final bytes = await photoBytes(f);
   if (bytes.length > 1000000) {
     if (context.mounted) JphUi.toast(context, {'success': false, 'message': 'الصورة كبيرة — اختار صورة أصغر من 1 ميجا'});
     return null;
@@ -830,11 +831,10 @@ List<Map<String, dynamic>> unitsFromTable(List<List<String>> t) {
 
 /// pick the sheet (.xlsx / .csv) → its units, with the file name; null when cancelled or unreadable (said in a toast)
 Future<(String, List<Map<String, dynamic>>)?> _pickUnitsSheet(BuildContext context) async {
-  final f = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['xlsx', 'csv', 'txt'], withData: true);
-  final x = f?.files.firstOrNull;
-  if (x?.bytes == null) return null;
   try {
-    final table = x!.name.toLowerCase().endsWith('.xlsx') ? readXlsx(x.bytes!) : readCsv(x.bytes!);
+    final x = await pickFileBytes(const ['xlsx', 'csv', 'txt']);
+    if (x == null) return null;
+    final table = x.name.toLowerCase().endsWith('.xlsx') ? readXlsx(x.bytes) : readCsv(x.bytes);
     final rows = unitsFromTable(table);
     if (rows.isEmpty) {
       if (context.mounted) JphUi.toast(context, {'success': false, 'message': 'مش لاقي عمود «رقم الوحدة» في أول صف، أو الشيت فاضي'});

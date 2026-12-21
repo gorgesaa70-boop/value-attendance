@@ -4,12 +4,13 @@ import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors
 import { isUuid, obj, oneOf, str } from '../http/validate.ts';
 import { audit, authenticate, can, has, type Actor } from '../auth/context.ts';
 import { local } from '../lib/time.ts';
-import { readFileBytes } from '../lib/files.ts';
+import { assertRefs, logoRef, materialize, readHtmlImage, storeHtmlImage } from '../lib/html-images.ts';
 import { canHrOperate, canOffice } from './cash.ts';
 import { DEFAULTS } from '../lib/project-form-defaults.ts';
 import { FIELD_GROUPS, FIELDS, rawValues } from '../lib/project-form-fields.ts';
 import { cleanPage, cleanTemplateHtml, fieldsIn, PROJECT_CATALOG, resolveHtml } from '../lib/project-form-html.ts';
 import { buildPrintHtml } from '../lib/project-form-print.ts';
+import { pinTo, sideRead } from '../split/outbox.ts';
 
 /**
  * استمارات مشاريع — db/migrations/107_project_documents.sql.
@@ -158,37 +159,35 @@ async function loadUnitRow(q: Q, unitId: string) {
   return u;
 }
 
-async function developerLogo(q: Q, developerId: string | null): Promise<string | null> {
-  if (!developerId) return null;
-  const x = await one(q, `SELECT * FROM developer_images WHERE developer_id = $1 AND kind = 'logo'`, [developerId]);
-  if (!x) return null;
-  try {
-    const b64 = x.data_file_id ? (await readFileBytes(q, null, x.data_file_id)).toString('base64') : String(x.data);
-    return `data:${x.mime};base64,${b64}`;
-  } catch {
-    return null; // the logo's file cannot be read right now: no logo (never another company's)
-  }
-}
-
-/** the company's own logo (إعدادات الشركة) for «استمارة إلغاء حجز»; none when it cannot be read */
-async function officeLogo(q: Q): Promise<string | null> {
-  try {
-    const x = await one(q, `SELECT * FROM company_assets WHERE key = 'logo'`);
-    if (!x) return null;
-    const b64 = x.data_file_id ? (await readFileBytes(q, null, x.data_file_id)).toString('base64') : String(x.data);
-    return `data:${x.mime};base64,${b64}`;
-  } catch {
-    return null;
-  }
+/**
+ * The logos a document shows, as R2 references (html-images.ts): the developer's logo (realestate) and the company's
+ * (core), each copied ONCE into form_image (finance) and reused by every document after — a document keeps the logo
+ * it was made with even when the developer's logo changes later. Never an embedded image. Called OUTSIDE any
+ * transaction (an upload must not happen inside one). A logo that cannot be read right now: no logo (never another
+ * company's), as before.
+ */
+async function unitLogos(db: Q, developerId: string | null, by: string): Promise<{ developer: string | null; office: string | null }> {
+  const developer = async () => {
+    if (!developerId) return null;
+    const x = (await sideRead(db, `SELECT data_file_id FROM developer_images WHERE developer_id = $1 AND kind = 'logo'`, [developerId])).rows[0];
+    return x?.data_file_id ? logoRef(db, String(x.data_file_id), 'developer_image', by) : null;
+  };
+  const office = async () => {
+    const x = await one(db, `SELECT data_file_id FROM company_assets WHERE key = 'logo'`);
+    return x?.data_file_id ? logoRef(db, String(x.data_file_id), 'company_logo', by) : null;
+  };
+  // a logo whose file is gone prints without it (as before); R2 unavailable is a 503, never a document silently without it
+  const soft = (e: unknown) => { if (e instanceof AppError && e.code === 'service_unavailable') throw e; return null; };
+  return { developer: await developer().catch(soft), office: await office().catch(soft) };
 }
 
 /** The unit's values as of now, the fields this person may not see, and the formatted day. */
-async function unitValues(q: Q, a: Actor, u: any, now: Date) {
+async function unitValues(q: Q, a: Actor, u: any, now: Date, logos: { developer: string | null; office: string | null }) {
   const row = { ...u, reserved_on: local(new Date(u.created_at)).date,
     contracted_local: u.contracted_at ? local(new Date(u.contracted_at)).date : null,
     cancelled_local: u.cancelled_at ? local(new Date(u.cancelled_at)).date : null,
     refund_local: u.refund_at ? local(new Date(u.refund_at)).date : null };
-  const values = rawValues(row, local(now).date, await developerLogo(q, u.developer_id), await officeLogo(q));
+  const values = rawValues(row, local(now).date, logos.developer, logos.office);
   const withheld = canClient(a) ? new Set<string>() : CLIENT_FIELDS;
   return { values, withheld };
 }
@@ -329,6 +328,7 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     const rev = revOf(b);
     const html = cleanTemplateHtml(b.html);
     const page = cleanPage(b.page);
+    await assertRefs(db, 'form_image', html, page.header, page.footer);
     const t = await db.tx(async (q) => {
       const t = await loadTemplate(q, req.params.id, true);
       if (t.status !== 'active') throw conflict('القالب ده مؤرشف — استرجعه الأول');
@@ -500,7 +500,8 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     if (u.project_id !== t.project_id || !seesUnit(a, u)) throw notFound();
     const html = b.html !== undefined ? cleanTemplateHtml(b.html) : t.current_html ?? t.draft_html;
     const page = b.page !== undefined ? cleanPage(b.page) : t.current_page ?? t.draft_page;
-    const { values, withheld } = await unitValues(db, a, u, clock());
+    if (b.html !== undefined) await assertRefs(db, 'form_image', html, page.header ?? '', page.footer ?? '');
+    const { values, withheld } = await unitValues(db, a, u, clock(), await unitLogos(db, u.developer_id, a.id));
     const res = resolveHtml(html, values, withheld);
     return ok({ html: res.html, page: { ...page, header: resolveHtml(page.header ?? '', values, withheld).html, footer: resolveHtml(page.footer ?? '', values, withheld).html } });
   });
@@ -509,6 +510,29 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
    * «معاينة / طباعة»: the printable page of HTML + page settings the person already has (a template draft, a version or a
    * document they opened). engine 'paged' = the web app (Paged.js); 'native' = Android (no script). Nothing is saved.
    */
+  /**
+   * An image for a template / document (the editor uploads it first, then inserts its reference): R2 only, stored once
+   * per distinct picture (the same picture again returns the same reference).
+   */
+  r.post('/project-forms/images', async (req) => {
+    const a = await authenticate(db, req);
+    if (!tplEdit(a) && !docEdit(a)) throw forbidden();
+    await requireInstalled(db);
+    const raw = String(obj(req.body).data ?? '').replace(/^data:[^,]*,/, '');
+    if (!raw || raw.length > 2_800_000 || !/^[A-Za-z0-9+/=\s]+$/.test(raw)) throw invalid('الصورة مش سليمة أو كبيرة', { field: 'data' });
+    const img = await storeHtmlImage(db, 'form_image', Buffer.from(raw, 'base64'), a.id);
+    if (!img.reused) await audit(db, a.id, 'project_forms.image.uploaded', 'file', img.id, undefined, { kind: 'form_image' });
+    return ok({ id: img.id, ref: img.ref, reused: img.reused }, img.reused ? 200 : 201);
+  });
+
+  /** an image of the templates / documents — only an image of that table, for someone who works with the forms */
+  r.get('/project-forms/images/:id', async (req) => {
+    const a = await authenticate(db, req);
+    if (!tplView(a) && !docAny(a)) throw forbidden();
+    const img = await readHtmlImage(db, 'form_image', req.params.id);
+    return { binary: img.bytes, contentType: img.mime };
+  });
+
   r.post('/project-forms/render', async (req) => {
     const a = await authenticate(db, req);
     if (!tplView(a) && !docAny(a)) throw forbidden();
@@ -516,7 +540,8 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     const engine = oneOf(b, 'engine', ['paged', 'native'] as const)!;
     const title = (str(b, 'title', { optional: true, max: 200 }) ?? '').trim() || 'مستند';
     const html = cleanTemplateHtml(b.html);
-    return ok({ html: buildPrintHtml(html, b.page, engine, title) });
+    // the printed page carries the images themselves (read from R2 now); nothing of it is stored
+    return ok({ html: await materialize(db, 'form_image', buildPrintHtml(html, b.page, engine, title)) });
   });
 
   // ------------------------------------------------------------------ documents kept after their unit was removed
@@ -577,7 +602,13 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     if (!docGenerate(a, kind)) throw forbidden();
     const regenerate = b.regenerate === true;
     const templateId = typeof b.templateId === 'string' && isUuid(b.templateId) ? b.templateId : null;
+    // the logos are stored (R2) before the transaction: an upload never happens inside one
+    const u0 = await loadUnitRow(db, req.params.id);
+    if (!seesUnit(a, u0)) throw notFound();
+    const logos = await unitLogos(db, u0.developer_id, a.id);
     const out = await db.tx(async (q) => {
+      // the form is generated for a SALE (finance) under its row lock: the transaction runs in finance (4-database split)
+      await pinTo(q, 'finance');
       const u = await loadUnitRow(q, req.params.id);
       if (!seesUnit(a, u)) throw notFound();
       if (u.status === 'cancelled' && kind !== 'cancellation') throw conflict('الوحدة دي حجزها اتلغى');
@@ -593,7 +624,7 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
         WHERE t.project_id = $1 AND t.kind = $2 AND t.status = 'active' AND ${templateId ? 't.id = $3' : 't.is_default'}`,
         templateId ? [u.project_id, kind, templateId] : [u.project_id, kind]);
       if (!t) throw invalid('القالب ده مش متاح للمشروع ده', { field: 'templateId' });
-      const { values, withheld } = await unitValues(q, a, u, clock());
+      const { values, withheld } = await unitValues(q, a, u, clock(), logos);
       const body = resolveHtml(t.v_html, values, withheld);
       const header = resolveHtml(t.v_page?.header ?? '', values, withheld);
       const footer = resolveHtml(t.v_page?.footer ?? '', values, withheld);
@@ -635,6 +666,7 @@ export const projectFormsModule: Module = (r, { db, clock }) => {
     const rev = revOf(b);
     const html = cleanTemplateHtml(b.html);
     const page = cleanPage(b.page);
+    await assertRefs(db, 'form_image', html, page.header, page.footer);
     const out = await db.tx(async (q) => {
       const d = await loadDoc(q, req.params.id, true);
       await docAccess(q, a, d);

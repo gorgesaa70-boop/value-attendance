@@ -469,29 +469,31 @@ test('company logo: R2, edit permission before storage, replacement, failure', {
 
 // regression (2026-11-25): R2 switched off again (the documented rollback) while 091 stays installed — replacing a file
 // that is in R2 left the old <col>_file_id next to the new bytes, and the CHECK refused every replacement (500)
-test('R2 switched off with 091 installed: replacements go to Postgres and clear the R2 reference (no 500); R2 files answer 503, not lost', { timeout: 120_000 }, async () => {
+test('R2 switched off (R2-only, 2026-12-12): every upload and replacement answers 503 and changes nothing in Postgres; R2 files answer 503, not lost', { timeout: 120_000 }, async () => {
+  const snap = async () => (await h.db.query(`SELECT
+      (SELECT row(data IS NOT NULL, data_file_id) FROM company_assets WHERE key = 'logo')::text AS logo,
+      (SELECT row(photo IS NOT NULL, photo_file_id) FROM employees WHERE id = $1)::text AS photo,
+      (SELECT count(*) FROM cash_attachments)::int AS transfers,
+      (SELECT count(*) FROM file_objects)::int AS files,
+      (SELECT string_agg(row(id, attachment IS NOT NULL, attachment_file_id)::text, ',' ORDER BY id) FROM cash_expenses) AS expenses`, [c.ids.e2])).rows[0];
+  const before = await snap();
   setFileStorageForTests(null);
   try {
-    const l = png();
-    const r1 = await h.call(c.t.owner, 'PUT', '/company/logo', { mime: 'image/png', image: b64(l) });
-    assert.equal(r1.status, 200, JSON.stringify(r1.body));
-    const x = (await h.db.query(`SELECT data, data_file_id FROM company_assets WHERE key = 'logo'`)).rows[0];
-    assert.ok(x.data);
-    assert.equal(x.data_file_id, null);
-    assert.deepEqual(fromDataUrl((await h.call(c.t.e1, 'GET', '/company/logo')).body.image), l);
-    assert.equal((await h.call(c.t.owner, 'PUT', `/exclusive/projects/${pid}/image`, { mime: 'image/png', image: b64(png()) })).status, 200);
+    const refused = async (r: { status: number; body: any }) => {
+      assert.equal(r.status, 503, JSON.stringify(r.body));
+      assert.equal(r.body.error.details.reason, 'storage_not_configured');
+    };
+    await refused(await h.call(c.t.owner, 'PUT', '/company/logo', { mime: 'image/png', image: b64(png()) }));
+    await refused(await h.call(c.t.owner, 'PUT', `/exclusive/projects/${pid}/image`, { mime: 'image/png', image: b64(png()) }));
     const tid = (await h.db.query(`SELECT entity_id FROM cash_attachments WHERE entity = 'transfer' LIMIT 1`)).rows[0].entity_id;
-    assert.equal((await h.call(c.t.hr, 'POST', `/cash/attachments/transfer/${tid}`, { attachment: b64(jpg()) })).status, 200);
-    assert.equal((await h.call(c.t.e2, 'PUT', `/employees/${c.ids.e2}/photo`, { mime: 'image/jpeg', data: b64(jpg()) })).status, 200);
-    assert.equal((await h.db.query(`SELECT photo_file_id FROM employees WHERE id = $1`, [c.ids.e2])).rows[0].photo_file_id, null);
+    await refused(await h.call(c.t.hr, 'POST', `/cash/attachments/transfer/${tid}`, { attachment: b64(jpg()) }));
+    await refused(await h.call(c.t.e2, 'PUT', `/employees/${c.ids.e2}/photo`, { mime: 'image/jpeg', data: b64(jpg()) }));
     const xid = (await h.db.query(`SELECT id FROM cash_expenses WHERE attachment_file_id IS NOT NULL LIMIT 1`)).rows[0].id;
-    assert.equal((await h.call(c.t.hr, 'POST', `/cash/expenses/${xid}/attachment`, { attachment: b64(jpg()) })).status, 200);
-    assert.equal((await h.db.query(`SELECT attachment_file_id FROM cash_expenses WHERE id = $1`, [xid])).rows[0].attachment_file_id, null);
+    await refused(await h.call(c.t.hr, 'POST', `/cash/expenses/${xid}/attachment`, { attachment: b64(jpg()) }));
+    assert.deepEqual(await snap(), before, 'nothing written, nothing cleared');
     // a file that IS in R2 cannot be read without the storage: a clear 503, the record untouched
     const rid = (await h.db.query(`SELECT id FROM cash_receipts WHERE attachment_file_id IS NOT NULL LIMIT 1`)).rows[0].id;
-    const r = await h.call(c.t.hr, 'GET', `/cash/attachment/receipt/${rid}`);
-    assert.equal(r.status, 503);
-    assert.equal(r.body.error.details.reason, 'storage_not_configured');
+    await refused(await h.call(c.t.hr, 'GET', `/cash/attachment/receipt/${rid}`));
   } finally { setFileStorageForTests(good); }
 });
 

@@ -16,6 +16,9 @@ export function decide(env) {
   // identified, never does (scripts/deployment-guard.mjs — fail closed)
   const who = deploymentStatus(env);
   if (who === 'retired') return { allow: false, why: 'retired Vercel project (value-attendance-api) — never migrates' };
+  // the 4-database split: `npm run migrate` knows one database only (it would migrate the retired single database and
+  // leave the four behind) — in split mode migrations go to all four with `tools/split/split.mts migrate`, before the deploy
+  if (env.SPLIT_ENABLED === 'true') return { allow: false, why: 'split mode (SPLIT_ENABLED=true) — migrations run on the four databases with tools/split/split.mts migrate, never in the build' };
   if (env.VERCEL === '1' || env.VERCEL_ENV) {
     if (who === 'unverified') {
       return { allow: false, why: `Vercel production build of an unidentified project (VERCEL_PROJECT_PRODUCTION_URL=${env.VERCEL_PROJECT_PRODUCTION_URL || 'missing'}) — never migrates` };

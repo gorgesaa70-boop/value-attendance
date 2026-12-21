@@ -21,6 +21,7 @@ import 'notifications_page.dart';
 import 'employees_page.dart';
 import 'requests_page.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
+import '../core/upload_image.dart';
 
 /// The original JPH employee home, rebuilt 1:1 on the new API:
 /// header (bell · date/name · avatar) → three top tabs (attendance / break / leave)
@@ -148,7 +149,7 @@ class _FingerprintHomeState extends State<FingerprintHome> {
         final shot = await ImagePicker().pickImage(source: ImageSource.camera, preferredCameraDevice: CameraDevice.front,
             maxWidth: 480, maxHeight: 640, imageQuality: 60);
         if (shot == null) { if (mounted) showSnack(context, t('selfie_needed'), error: true); return; }
-        body['selfie'] = base64Encode(await shot.readAsBytes());
+        body['selfie'] = base64Encode(await photoBytes(shot));
         body['selfieMime'] = 'image/jpeg';
       }
       await s.api.post(path, body);

@@ -95,12 +95,12 @@ async function check(h: Harness, c: Awaited<ReturnType<typeof cast>>, extraMoney
 }
 
 test('clean-up 2026-11-23 on today\'s schema: only attendance, money and «تم التصفيه» / inactive employees go', async () => {
-  const h = await harness('2026-03-10T08:00:00Z');
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true });
   try { await check(h, await cast(h), []); } finally { await h.close(); }
 });
 
 test('clean-up 2026-11-23 after the proposed 066 / 083–087: their money tables go too, their settings stay', async () => {
-  const h = await harness('2026-03-10T08:00:00Z');
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true });
   try {
     const c = await cast(h);
     for (const f of ['066_fine_grained_permissions.sql', '083_financial_year_closing.sql', '084_marketing_company_payment_otp.sql'])
@@ -114,7 +114,7 @@ test('clean-up 2026-11-23 after the proposed 066 / 083–087: their money tables
 });
 
 test('clean-up 2026-11-23 refuses (and changes nothing) when no active owner would be left', async () => {
-  const h = await harness('2026-03-10T08:00:00Z');
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true });
   try {
     const c = await cast(h);
     await h.db.query(`UPDATE employees SET status = 'inactive' WHERE role_key = 'owner'`);
@@ -124,7 +124,7 @@ test('clean-up 2026-11-23 refuses (and changes nothing) when no active owner wou
 });
 
 test('clean-up 2026-11-23 with the forms / document-template tables (107, 109): an author of their kept rows stays a stub', async () => {
-  const h = await harness('2026-03-10T08:00:00Z');
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true });
   try {
     const c = await cast(h);
     void c;

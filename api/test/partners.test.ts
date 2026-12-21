@@ -314,9 +314,12 @@ test('the company opens the sales dashboard itself — read-only, its leads only
   assert.equal(it.status, 200, JSON.stringify(it.body));
   assert.equal(it.body.partner, true);
   assert.ok(!('verifyToken' in it.body.meta) && it.body.people.length === 0 && it.body.campaigns.length === 2);
-  // it picks Meta campaigns for its own campaign only
+  // 124 (review R2-1): it cannot map a Meta campaign it does not hold on its own selected ad account (a typed id, or
+  // one only the office's Meta shows); the office maps it
   const link = await h.call(pt, 'PATCH', `/leads/campaigns/${camp2}/partner`, { metaCampaignIds: ['5550001'] });
-  assert.equal(link.status, 200, JSON.stringify(link.body));
+  assert.equal(link.status, 409, JSON.stringify(link.body));
+  assert.equal(link.body.error.details.reason, 'meta_campaign_not_held');
+  assert.equal((await h.call(c.t.acc, 'PATCH', `/leads/campaigns/${camp2}/partner`, { metaCampaignIds: ['5550001'] })).status, 200);
   assert.equal((await h.call(pt, 'PATCH', `/leads/campaigns/${other}/partner`, { metaCampaignIds: ['5550002'] })).status, 404);
   assert.equal((await h.call(pt, 'PATCH', `/leads/campaigns/${camp2}/partner`, { companyId: null })).status, 403);
   // the notifications: the same endpoints as everyone's

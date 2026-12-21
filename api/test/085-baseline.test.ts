@@ -16,7 +16,7 @@ const installed = async (h: any) => (await h.db.query(`SELECT to_regclass('publi
 const history = async (h: any) => (await h.db.query(`SELECT employee_id, pct::float8 AS pct, to_char(effective_from, 'YYYY-MM-DD') AS f
   FROM company_owner_shares ORDER BY effective_from, employee_id`)).rows;
 async function withOwners(at = '2026-03-10T08:00:00Z') {
-  const h = await harness(at); const c = await cast(h);
+  const h = await harness(at, { preRelease: true }); const c = await cast(h);
   const o2 = await insertEmployee(h.db, { code: 'OWB', name: 'مالك ب', role: 'owner' });
   await h.db.query(`INSERT INTO company_owners (employee_id, pct) VALUES ($1, 70), ($2, 30)
     ON CONFLICT (employee_id) DO UPDATE SET pct = EXCLUDED.pct`, [c.ids.owner, o2]);
@@ -63,7 +63,7 @@ test('085 with a stated month: exactly today\'s shares from that month, nothing 
 });
 
 test('085 with no owners yet (the state after the pre-launch clean-up): installs, copies and asks nothing', async () => {
-  const h = await harness('2026-03-10T08:00:00Z'); await cast(h);
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); await cast(h);
   try {
     assert.equal(Number((await h.db.query(`SELECT count(*) n FROM company_owners`)).rows[0].n), 0, 'no owner recorded yet');
     await apply(h);

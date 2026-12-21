@@ -1,5 +1,6 @@
 import sanitizeHtml from 'sanitize-html';
 import { invalid } from '../http/errors.ts';
+import { FIELD_SRC, LEGACY_PLACEHOLDER, REF_SRC } from './html-images.ts';
 import { DEFAULT_PAGE, type PageSettings } from './project-form-defaults.ts';
 import { BLANK, FIELD_BY_KEY, formatValue, type FieldDef } from './project-form-fields.ts';
 
@@ -17,7 +18,7 @@ export const PROJECT_CATALOG: FieldCatalog = { byKey: FIELD_BY_KEY, format: form
  * url(...)) is dropped on the server, whatever the client sent. (contenteditable is not stored: the editor marks every
  * .va-field as not editable itself when it loads a document.)
  */
-export const MAX_HTML = 3_000_000; // characters (images are embedded as data: URLs); the request body limit is 8 MB
+export const MAX_HTML = 3_000_000; // characters; images are R2 references (html-images.ts), never embedded
 
 const CSS_VALUE = /^(?![\s\S]*(?:url|expression|image-set|attr|var|javascript)\s*\()[#\p{L}\p{N}\s.,%'"\-+()/!]{0,200}$/iu;
 const STYLES = ['color', 'background-color', 'background', 'font-size', 'font-family', 'font-weight', 'font-style', 'text-decoration',
@@ -28,7 +29,25 @@ const STYLES = ['color', 'background-color', 'background', 'font-size', 'font-fa
   'border', 'border-top', 'border-right', 'border-bottom', 'border-left', 'border-width', 'border-style', 'border-color', 'border-collapse',
   'border-spacing', 'border-radius', 'list-style-type', 'page-break-before', 'page-break-after', 'page-break-inside', 'break-before',
   'break-after', 'break-inside', 'table-layout', 'object-fit'];
+/** a VALUE written into a merge-field image (never stored as data:: project forms write R2 references) */
 const IMG_DATA = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/;
+/** the only src a STORED image may have: an R2 reference, or the placeholder of a merge-field image */
+const IMG_STORED = (src: string) => REF_SRC.test(src) || src === FIELD_SRC;
+
+/**
+ * R2-only (owner policy 2026-12-12): an image embedded in the HTML is REFUSED (400 embedded_file) — the editor uploads
+ * it first and inserts its reference. The one exception is the 1×1 placeholder GIF older editors put on a merge-field
+ * image (a logo slot): it carries no content and is replaced by the placeholder src, never stored.
+ */
+function refuseEmbedded(html: string, field: string): string {
+  return html.replace(/<img\b[^>]*>/gi, (tag) => {
+    const m = /\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    const src = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').replace(/\s+/g, '');
+    if (!/^data:/i.test(src)) return tag;
+    if (/\sdata-field\s*=/i.test(tag) && src === LEGACY_PLACEHOLDER) return tag.replace(m![0], ` src="${FIELD_SRC}"`);
+    throw invalid('الصور بتترفع الأول — مش مسموح صورة جوه المستند نفسه', { field, reason: 'embedded_file' });
+  });
+}
 
 function options(extra: Partial<sanitizeHtml.IOptions> = {}): sanitizeHtml.IOptions {
   return {
@@ -48,11 +67,11 @@ function options(extra: Partial<sanitizeHtml.IOptions> = {}): sanitizeHtml.IOpti
     allowedClasses: { '*': ['va-*', 'jodit_page_break'] },
     allowedStyles: { '*': Object.fromEntries(STYLES.map((k) => [k, [CSS_VALUE]])) },
     allowedSchemes: [],
-    allowedSchemesByTag: { img: ['data'] },
+    allowedSchemesByTag: { img: ['va-file', 'va-field'] },
     allowProtocolRelative: false,
     disallowedTagsMode: 'discard',
-    // an image is kept only as an embedded picture (never a link to somewhere else)
-    exclusiveFilter: (frame) => frame.tag === 'img' && !IMG_DATA.test(frame.attribs.src ?? ''),
+    // an image is kept only as an R2 reference (or a merge-field placeholder): never embedded, never a link elsewhere
+    exclusiveFilter: (frame) => frame.tag === 'img' && !IMG_STORED(frame.attribs.src ?? ''),
     ...extra,
   };
 }
@@ -70,8 +89,8 @@ export function fieldsIn(html: string): string[] {
 /** A template's HTML from the client: cleaned, size-checked, and every field one the catalog knows. */
 export function cleanTemplateHtml(html: unknown, field = 'html', cat: FieldCatalog = PROJECT_CATALOG): string {
   if (typeof html !== 'string') throw invalid('المحتوى ناقص', { field });
-  if (html.length > MAX_HTML) throw invalid('المستند كبير جداً (الصور كتير أو كبيرة)', { field, reason: 'too_large' });
-  const out = clean(html);
+  if (html.length > MAX_HTML) throw invalid('المستند كبير جداً', { field, reason: 'too_large' });
+  const out = clean(refuseEmbedded(html, field));
   const unknown = fieldsIn(out).filter((k) => !cat.byKey.has(k));
   if (unknown.length) throw invalid('في المستند حقول مش معروفة', { field, reason: 'unknown_fields', fields: unknown });
   return out;
@@ -128,13 +147,16 @@ export function resolveHtml(html: string, values: Record<string, string | number
     return t;
   };
   const out = sanitizeHtml(html, options({
+    // a filled merge-field image may carry a data: VALUE in a response that is printed, never stored (app documents:
+    // the values the printing screen sends); project forms write R2 references, so their stored documents never do
+    allowedSchemesByTag: { img: ['va-file', 'va-field', 'data'] },
     exclusiveFilter: (frame) => {
-      if (frame.tag === 'img' && !IMG_DATA.test(frame.attribs.src ?? '')) return true;
+      if (frame.tag === 'img' && !frame.attribs['data-field'] && !IMG_STORED(frame.attribs.src ?? '')) return true;
       // a part shown only when its value exists (data-if) / a logo with no logo uploaded
       if (frame.attribs['data-if'] && !present(frame.attribs['data-if'])) return true;
       if (frame.tag === 'img' && frame.attribs['data-field']) {
         const k = frame.attribs['data-field'];
-        if (FIELD_BY_KEY.get(k)?.format !== 'image' || !present(k) || !IMG_DATA.test(String(values[k]))) { written[k] = ''; return true; }
+        if (FIELD_BY_KEY.get(k)?.format !== 'image' || !present(k) || !(IMG_DATA.test(String(values[k])) || REF_SRC.test(String(values[k])))) { written[k] = ''; return true; }
       }
       return false;
     },

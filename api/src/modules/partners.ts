@@ -1,5 +1,5 @@
 import { ok, type Module } from '../ctx.ts';
-import { one, type Db, type Q } from '../db.ts';
+import { hasColumn, one, type Db, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { emailChangeMail, mailEnabled, sendMail } from '../lib/mail.ts';
 import { createHash, randomInt } from 'node:crypto';
@@ -14,7 +14,9 @@ import { duplicateWatchers, insertLead, phoneNorm, readLead, refuseExisting, sta
 import { notify } from './notify.ts';
 import { deliverLead, type RouteMode } from './lead_routing.ts';
 import { canOffice } from './cash.ts';
+import { agencyInstalled, guardCompanyChange, guardMappingWrite, withMappingGuard } from './meta_agency.ts';
 import { readFileBytes, storeFile, withFile } from '../lib/files.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * شركات التسويق (db/migrations/075_marketing_partners.sql).
@@ -35,7 +37,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
   // the company's file is kept by whoever manages the marketing companies (المالك / المدير العام — cash.office) or the leads settings
   const admin = async (req: Req) => {
     const a = await authenticate(db, req);
-    if (!has(a, 'leads.config') && !canOffice(a)) throw forbidden('شركات التسويق للمالك / المدير العام / إعدادات الليدز');
+    if (!has(a, 'leads.config') && !canOffice(a) && !has(a, 'marketing.companies')) throw forbidden('شركات التسويق للمالك / المدير العام / المسؤول الإداري / إعدادات الليدز');
     return a;
   };
 
@@ -109,6 +111,7 @@ export const partnersModule: Module = (r, { db, clock }) => {
       hash = await hashPassword(String(b.password));
     }
     const c = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before) throw notFound();
       if (!off && !hash && !before.password_hash) throw invalid('اكتب كلمة مرور أول مرة', { field: 'password' });
@@ -151,38 +154,65 @@ export const partnersModule: Module = (r, { db, clock }) => {
       if (ids.some((x) => !META_ID.test(x))) throw invalid('رقم حملة Meta لازم يكون أرقام بس', { field: 'metaCampaignIds' });
       set.meta_campaign_ids = ids;
     }
+    // 133: the ads (Ad ID) whose Click-to-WhatsApp messages come to the campaign — one ad, one campaign
+    if (b.metaAdIds !== undefined) {
+      if (!Array.isArray(b.metaAdIds) || b.metaAdIds.length > 200) throw invalid('أرقام الإعلانات مش صحيحة', { field: 'metaAdIds' });
+      const ids = [...new Set(b.metaAdIds.map((x) => String(x).trim()).filter((x) => x))];
+      if (ids.some((x) => !META_ID.test(x))) throw invalid('رقم الإعلان لازم يكون أرقام بس', { field: 'metaAdIds' });
+      // before 133 an empty list changes nothing (the screens send it with every save); ids are refused until it is applied
+      if (await hasColumn(db, 'lead_campaigns', 'meta_ad_ids')) set.meta_ad_ids = ids;
+      else if (ids.length) throw new AppError('conflict', 'ربط الإعلانات محتاج تحديث قاعدة البيانات (133) الأول', { reason: 'migration_133_missing' });
+    }
     const keys = Object.keys(set);
     if (!keys.length) throw invalid('مفيش تغيير');
-    const row = await db.tx(async (q) => {
-      const before = await one(q, `SELECT id, name, marketing_company_id, meta_campaign_ids FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
+    const row = await withMappingGuard(db, clock(), () => db.tx(async (q) => {
+      await pinTo(q, 'crm');   // lead_campaigns is copied to every database: the lock is the owner's row
+      const before = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before || (a.partner && before.marketing_company_id !== a.partner)) throw notFound();
+      if (set.meta_ad_ids) {
+        const other = (set.meta_ad_ids as string[]).length ? await one(q, `SELECT name, ARRAY(SELECT x FROM unnest(meta_ad_ids) x WHERE x = ANY($2::text[])) AS ads
+            FROM lead_campaigns WHERE id <> $1 AND meta_ad_ids && $2::text[] LIMIT 1`, [before.id, set.meta_ad_ids]) : null;
+        // a company is not told the name of another owner's campaign
+        if (other) throw new AppError('conflict', a.partner ? `الإعلان ${other.ads[0]} مربوط بحملة تانية` : `الإعلان ${other.ads[0]} مربوط بحملة «${other.name}»`, { field: 'metaAdIds', reason: 'ad_in_other_campaign' });
+      }
       // a campaign runs with ONE company: moving it from one company to another is refused — free it first (companyId: null)
       if (set.marketing_company_id && before.marketing_company_id && set.marketing_company_id !== before.marketing_company_id) {
         throw new AppError('conflict', 'الحملة دي شغالة مع شركة تانية — شيلها من الشركة دي الأول', { reason: 'campaign_taken', field: 'companyId' });
       }
-      // a Meta campaign feeds one of our campaigns only (a company cannot take one another campaign already has)
-      if (set.meta_campaign_ids && a.partner && await one(q, `SELECT 1 FROM lead_campaigns WHERE id <> $1 AND meta_campaign_ids && $2::text[]`, [before.id, set.meta_campaign_ids])) {
+      // the owner after this change (the office when null)
+      const owner = (set.marketing_company_id !== undefined ? set.marketing_company_id : before.marketing_company_id) as string | null;
+      const nextIds = (set.meta_campaign_ids ?? before.meta_campaign_ids ?? []) as string[];
+      // 124 (review R2-1 / R2-2): each Meta campaign id ADDED is checked under its lock — one mapped by another owner is
+      // refused (and, for a company, recorded for the office); a company may add only a Meta campaign it holds on an ad
+      // account it selected; the office may not take one a company holds
+      if (set.meta_campaign_ids) await guardMappingWrite(q, { id: before.id, company: owner, asPartner: !!a.partner }, nextIds, before.meta_campaign_ids ?? []);
+      if (set.marketing_company_id !== undefined && owner !== before.marketing_company_id) await guardCompanyChange(q, before.id, nextIds, owner);
+      // a Meta campaign feeds one of our campaigns only (a company cannot take one another owner's campaign already has)
+      if (set.meta_campaign_ids && a.partner && await one(q, `SELECT 1 FROM lead_campaigns WHERE id <> $1 AND meta_campaign_ids && $2::text[]
+          AND marketing_company_id IS DISTINCT FROM $3`, [before.id, set.meta_campaign_ids, owner])) {
         throw conflict('حملة Meta دي مربوطة بحملة تانية');
       }
+      // moving a mapping between campaigns of the SAME owner only; another owner's mapping is never stripped here
       if (set.meta_campaign_ids) {
         await q.query(`UPDATE lead_campaigns SET meta_campaign_ids = ARRAY(SELECT x FROM unnest(meta_campaign_ids) x WHERE NOT x = ANY($2::text[]))
-                        WHERE id <> $1 AND meta_campaign_ids && $2::text[]`, [before.id, set.meta_campaign_ids]);
+                        WHERE id <> $1 AND meta_campaign_ids && $2::text[] AND marketing_company_id IS NOT DISTINCT FROM $3`, [before.id, set.meta_campaign_ids, owner]);
       }
       // a Meta campaign newly linked: pulled again from its last 90 days
       if (set.meta_campaign_ids && !(set.meta_campaign_ids as string[]).every((x) => (before.meta_campaign_ids ?? []).includes(x))) {
         await q.query(`UPDATE lead_campaigns SET meta_synced_at = NULL WHERE id = $1`, [before.id]);
       }
       const after = await one(q, `UPDATE lead_campaigns SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1
-                                   RETURNING id, name, marketing_company_id, meta_campaign_ids`, [before.id, ...keys.map((k) => set[k])]);
+                                   RETURNING *`, [before.id, ...keys.map((k) => set[k])]);
       await audit(q, a.partner ? null : a.id, 'lead_campaign.partner_link', 'lead_campaign', before.id,
-        { companyId: before.marketing_company_id, meta: before.meta_campaign_ids }, { companyId: after.marketing_company_id, meta: after.meta_campaign_ids });
+        { companyId: before.marketing_company_id, meta: before.meta_campaign_ids, ...(set.meta_ad_ids ? { ads: before.meta_ad_ids ?? [] } : {}) },
+        { companyId: after.marketing_company_id, meta: after.meta_campaign_ids, ...(set.meta_ad_ids ? { ads: after.meta_ad_ids ?? [] } : {}) });
       return after;
-    });
+   }));
     if ((row.meta_campaign_ids ?? []).length) {
       const { syncMeta } = await import('./meta_sync.ts');
       await syncMeta(db, clock(), { campaignId: row.id, deadlineMs: 8000 }).catch(() => undefined);
     }
-    return ok({ campaign: { id: row.id, name: row.name, companyId: row.marketing_company_id, metaCampaignIds: row.meta_campaign_ids } });
+    return ok({ campaign: { id: row.id, name: row.name, companyId: row.marketing_company_id, metaCampaignIds: row.meta_campaign_ids, metaAdIds: row.meta_ad_ids ?? [] } });
   });
 
   // ------------------------------------------------------------------ the company's file (076)
@@ -272,6 +302,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       campaigns = [...new Set(b.campaignIds.map(String))];
     }
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!before) throw notFound();
       const set: Record<string, unknown> = {};
@@ -320,7 +351,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       if (!(await one(q, `SELECT 1 FROM marketing_companies WHERE id = $1`, [req.params.id]))) throw notFound();
       await q.query(...withFile(`INSERT INTO marketing_company_files (company_id, kind, file_name, mime, data, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6)
                      ON CONFLICT (company_id, kind) DO UPDATE SET file_name = EXCLUDED.file_name, mime = EXCLUDED.mime, data = EXCLUDED.data,
-                       uploaded_by = EXCLUDED.uploaded_by, uploaded_at = now()`, [req.params.id, kind, name, mime, data, a.id], 'data', fileId));
+                       uploaded_by = EXCLUDED.uploaded_by, uploaded_at = now()`, [req.params.id, kind, name, mime, null, a.id], 'data', fileId));
       await audit(q, a.id, 'marketing_company.file', 'marketing_company', req.params.id, undefined, { kind, name, bytes: data.length });
     });
     return ok({ ok: true });
@@ -331,7 +362,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     if (!isUuid(req.params.id) || !FILE_KINDS.includes(req.params.kind as any)) throw notFound();
     const f = await one(db, `SELECT * FROM marketing_company_files WHERE company_id = $1 AND kind = $2`, [req.params.id, req.params.kind]);
     if (!f) throw notFound('مفيش ملف');
-    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id)).toString('base64') });
+    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id, 'marketing_company_file')).toString('base64') });
   });
 
   r.delete('/marketing-companies/:id/files/:kind', async (req) => {
@@ -384,7 +415,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     if (req.params.kind !== 'logo' && !isCompanyLogin(p)) throw forbidden('ملفات التعاقد بتظهر على حساب الشركة نفسه بس');
     const f = await one(db, `SELECT * FROM marketing_company_files WHERE company_id = $1 AND kind = $2`, [p.companyId, req.params.kind]);
     if (!f) throw notFound('مفيش ملف');
-    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id)).toString('base64') });
+    return ok({ fileName: f.file_name, mime: f.mime, data: (await readFileBytes(db, f.data, f.data_file_id, 'marketing_company_file')).toString('base64') });
   });
 
   /** «تعديل الحساب» → its photo: the company changes its own logo (the documents stay the office's to upload) */
@@ -396,7 +427,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     await db.tx(async (q) => {
       await q.query(...withFile(`INSERT INTO marketing_company_files (company_id, kind, file_name, mime, data, uploaded_by) VALUES ($1,'logo',$2,$3,$4,NULL)
                      ON CONFLICT (company_id, kind) DO UPDATE SET file_name = EXCLUDED.file_name, mime = EXCLUDED.mime, data = EXCLUDED.data,
-                       uploaded_by = NULL, uploaded_at = now()`, [p.companyId, name, mime, data], 'data', fileId));
+                       uploaded_by = NULL, uploaded_at = now()`, [p.companyId, name, mime, null], 'data', fileId));
       await audit(q, null, 'partner.logo', 'marketing_company', p.companyId, undefined, { name, bytes: data.length, user: p.userId });
     });
     return ok({ ok: true });
@@ -418,6 +449,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     const norm = phone ? phoneNorm(phone) : null;
     if (phone && norm!.length < 10) throw invalid('رقم الموبايل مش صحيح', { field: 'phone' });
     const c = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const before = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [p.companyId]);
       if (phone === null && !before.login_email) throw invalid('لازم يفضل إيميل أو موبايل للدخول', { field: 'phone' });
       if (phone !== undefined) await loginFree(q, null, norm, before.id);
@@ -625,8 +657,8 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
    * from the request — a companyId / marketingCompanyId in the body is refused), on the Meta channel, with the office's
    * distribution left to the office (leads.config holders and the company's general manager / direct manager are told).
    */
-  const CAMPAIGN_FIELDS = new Set(['name', 'channelId', 'projectId', 'startsOn', 'endsOn', 'active']);
-  const campaignInput = async (b: Record<string, unknown>, old?: any) => {
+  const CAMPAIGN_FIELDS = new Set(['name', 'channelId', 'projectId', 'startsOn', 'endsOn', 'active', 'metaAdAccountId', 'metaPageIds']);
+  const campaignInput = async (b: Record<string, unknown>, companyId: string, old?: any) => {
     for (const k of Object.keys(b)) {
       if (!CAMPAIGN_FIELDS.has(k)) throw forbidden(k === 'companyId' || k === 'marketingCompanyId' ? 'مش مسموح تختار الشركة' : `مش مسموح تغيّر ${k}`);
     }
@@ -657,10 +689,33 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     }
     const active = b.active === undefined ? (old?.active ?? true) : b.active === true;
     if (b.active !== undefined && typeof b.active !== 'boolean') throw invalid('active', { field: 'active' });
-    return { name, startsOn, endsOn, projectId, channelId, active };
+    // 124: the Meta ad account and the Value page(s) the campaign advertises from — only ones the company SELECTED in
+    // «إعلانات Meta» (its own Meta connection); stored as Meta ids, used to check what Meta campaign may be associated
+    let metaAdAccountId: string | null = old?.meta_ad_account_id ?? null;
+    let metaPageIds: string[] = old?.meta_page_ids ?? [];
+    if (b.metaAdAccountId !== undefined || b.metaPageIds !== undefined) {
+      if (!(await agencyInstalled(db))) throw invalid('ربط Meta للشركات مش متفعّل', { field: 'metaAdAccountId' });
+    }
+    if (b.metaAdAccountId !== undefined) {
+      metaAdAccountId = b.metaAdAccountId === null || b.metaAdAccountId === '' ? null : String(b.metaAdAccountId).replace(/^act_/, '');
+      if (metaAdAccountId && (!META_ID.test(metaAdAccountId) || !(await one(db, `SELECT 1 FROM meta_assets WHERE company_id = $1 AND kind = 'ad_account'
+          AND external_id = $2 AND selected AND access IN ('OWNED', 'AGENCY_ACCESS')`, [companyId, metaAdAccountId])))) {
+        throw invalid('اختار حساب إعلانات من الحسابات اللي اخترتها في «إعلانات Meta»', { field: 'metaAdAccountId' });
+      }
+    }
+    if (b.metaPageIds !== undefined) {
+      if (!Array.isArray(b.metaPageIds) || b.metaPageIds.length > 20) throw invalid('الصفحات', { field: 'metaPageIds' });
+      metaPageIds = [...new Set(b.metaPageIds.map((x) => String(x).trim()))];
+      if (metaPageIds.some((x) => !META_ID.test(x))) throw invalid('الصفحات', { field: 'metaPageIds' });
+      const okPages = metaPageIds.length ? (await db.query(`SELECT a.external_id FROM meta_assets a JOIN meta_brand_pages bp ON bp.page_id = a.external_id AND bp.active
+          WHERE a.company_id = $1 AND a.kind = 'page' AND a.selected AND a.external_id = ANY($2::text[])`, [companyId, metaPageIds])).rows.length : 0;
+      if (okPages !== metaPageIds.length) throw invalid('اختار صفحات من صفحات Value اللي اخترتها في «إعلانات Meta»', { field: 'metaPageIds' });
+    }
+    return { name, startsOn, endsOn, projectId, channelId, active, metaAdAccountId, metaPageIds };
   };
   const campaignView = (c: any) => ({ id: c.id, name: c.name, active: c.active, projectId: c.project_id, channelId: c.channel_id, startsOn: c.starts_on ? new Date(c.starts_on).toISOString().slice(0, 10) : null,
-    endsOn: c.ends_on ? new Date(c.ends_on).toISOString().slice(0, 10) : null, metaCampaignIds: c.meta_campaign_ids ?? [], createdByCompany: !!c.created_by_company_id });
+    endsOn: c.ends_on ? new Date(c.ends_on).toISOString().slice(0, 10) : null, metaCampaignIds: c.meta_campaign_ids ?? [], createdByCompany: !!c.created_by_company_id,
+    metaAdAccountId: c.meta_ad_account_id ?? null, metaPageIds: c.meta_page_ids ?? [] });
 
   r.get('/partner/campaigns', async (req) => {
     const p = await partner(req);
@@ -668,15 +723,39 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     return ok({ campaigns: rows.map(campaignView) });
   });
 
+  /**
+   * What the company's campaign form may choose from: the active projects and channels (existing records only — a
+   * campaign is created on them, never a new one), and, when the agency Meta integration is installed, the ad accounts
+   * and Value brand pages THIS company selected in «إعلانات Meta». Nothing of another company is listed.
+   */
+  r.get('/partner/campaigns/options', async (req) => {
+    const p = await partner(req);
+    const projects = (await db.query(`SELECT id, name FROM commission_projects WHERE status = 'active' ORDER BY name`)).rows;
+    const channels = (await db.query(`SELECT id, name FROM lead_channels WHERE active ORDER BY name`)).rows;
+    const meta = await agencyInstalled(db);
+    const adAccounts = meta ? (await db.query(`SELECT external_id, name, currency FROM meta_assets WHERE company_id = $1 AND kind = 'ad_account' AND selected
+        AND access IN ('OWNED', 'AGENCY_ACCESS') ORDER BY name`, [p.companyId])).rows : [];
+    const pages = meta ? (await db.query(`SELECT a.external_id, COALESCE(bp.name, a.name) AS name, bp.brand FROM meta_assets a
+        JOIN meta_brand_pages bp ON bp.page_id = a.external_id AND bp.active WHERE a.company_id = $1 AND a.kind = 'page' AND a.selected ORDER BY 2`, [p.companyId])).rows : [];
+    return ok({
+      projects: projects.map((x) => ({ id: x.id, name: x.name })), channels: channels.map((x) => ({ id: x.id, name: x.name })), metaInstalled: meta,
+      adAccounts: adAccounts.map((x) => ({ id: x.external_id, name: x.name, currency: x.currency })), pages: pages.map((x) => ({ id: x.external_id, name: x.name, brand: x.brand })),
+    });
+  });
+
   r.post('/partner/campaigns', async (req) => {
     const p = await partner(req);
-    const c = await campaignInput(obj(req.body));
+    const c = await campaignInput(obj(req.body), p.companyId);
     const x = await db.tx(async (q) => {
       if (await one(q, `SELECT 1 FROM lead_campaigns WHERE marketing_company_id = $1 AND lower(name) = lower($2) AND active`, [p.companyId, c.name])) {
         throw conflict('عندك حملة شغالة بنفس الاسم');
       }
       const row = await one(q, `INSERT INTO lead_campaigns (name, channel_id, project_id, starts_on, ends_on, active, marketing_company_id, created_by_company_id)
                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$7) RETURNING *`, [c.name, c.channelId, c.projectId, c.startsOn, c.endsOn, c.active, p.companyId]);
+      if (c.metaAdAccountId || c.metaPageIds.length) {
+        Object.assign(row, await one(q, `UPDATE lead_campaigns SET meta_ad_account_id = $2, meta_page_ids = $3 WHERE id = $1 RETURNING meta_ad_account_id, meta_page_ids`,
+          [row.id, c.metaAdAccountId, c.metaPageIds]));
+      }
       await audit(q, null, 'partner.campaign_create', 'lead_campaign', row.id, undefined, { company: p.companyId, name: row.name });
       const own = await one(q, `SELECT general_manager_id, manager_id FROM marketing_companies WHERE id = $1`, [p.companyId]);
       const office = (await q.query(`SELECT e.id FROM employees e WHERE e.status = 'active' AND (${effectiveSql('e', "'leads.config'")} OR e.id = ANY($1::uuid[]))`,
@@ -695,14 +774,28 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     const p = await partner(req);
     if (!isUuid(req.params.id)) throw notFound();
     const x = await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       const old = await one(q, `SELECT * FROM lead_campaigns WHERE id = $1 AND marketing_company_id = $2 FOR UPDATE`, [req.params.id, p.companyId]);
       if (!old) throw notFound();
       if (old.created_by_company_id !== p.companyId) throw forbidden('الحملة دي بتاعة الإدارة — تقدر تختار حملات Meta بتاعتها بس');
-      const c = await campaignInput(obj(req.body), old);
+      const c = await campaignInput(obj(req.body), p.companyId, old);
+      // the Meta campaigns already associated stay consistent with the ad account / pages the campaign names
+      if ((c.metaAdAccountId !== (old.meta_ad_account_id ?? null) || c.metaPageIds.join() !== (old.meta_page_ids ?? []).join()) && (old.meta_campaign_ids ?? []).length) {
+        const bad = await one(q, `SELECT c.meta_campaign_id FROM meta_ad_campaigns c JOIN meta_assets a ON a.id = c.ad_account_id
+            WHERE c.company_id = $1 AND c.superseded_at IS NULL AND c.meta_campaign_id = ANY($2::text[])
+              AND (($3::text IS NOT NULL AND a.external_id <> $3) OR (cardinality($4::text[]) > 0 AND cardinality(c.page_ids) > 0 AND NOT (c.page_ids && $4::text[]))) LIMIT 1`,
+          [p.companyId, old.meta_campaign_ids, c.metaAdAccountId, c.metaPageIds]);
+        if (bad) throw new AppError('conflict', 'فيه حملة Meta مربوطة بالحملة دي على حساب إعلانات أو صفحة غير اللي اخترتها — فكّ ربطها الأول', { reason: 'associated_mismatch', metaCampaignId: bad.meta_campaign_id });
+      }
       const row = await one(q, `UPDATE lead_campaigns SET name = $2, project_id = $3, starts_on = $4, ends_on = $5, active = $6, channel_id = $7 WHERE id = $1 RETURNING *`,
         [old.id, c.name, c.projectId, c.startsOn, c.endsOn, c.active, c.channelId]);
+      if (c.metaAdAccountId !== (old.meta_ad_account_id ?? null) || c.metaPageIds.join() !== (old.meta_page_ids ?? []).join()) {
+        Object.assign(row, await one(q, `UPDATE lead_campaigns SET meta_ad_account_id = $2, meta_page_ids = $3 WHERE id = $1 RETURNING meta_ad_account_id, meta_page_ids`,
+          [old.id, c.metaAdAccountId, c.metaPageIds]));
+      }
       await audit(q, null, 'partner.campaign_update', 'lead_campaign', old.id,
-        { name: old.name, active: old.active, projectId: old.project_id }, { name: row.name, active: row.active, projectId: row.project_id });
+        { name: old.name, active: old.active, projectId: old.project_id, metaAdAccountId: old.meta_ad_account_id ?? null, metaPageIds: old.meta_page_ids ?? [] },
+        { name: row.name, active: row.active, projectId: row.project_id, metaAdAccountId: row.meta_ad_account_id ?? null, metaPageIds: row.meta_page_ids ?? [] });
       return row;
     });
     return ok({ campaign: campaignView(x) });
@@ -720,10 +813,11 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
   // (campaigns, Meta, leads and their phones, adding a lead / a campaign — never the agreement: %, fee, contract,
   // payments and their codes, money notifications). Kept by the office (/marketing-companies/:id/users) and by the
   // company's own sign-in / managers (/partner/team).
-  const ROLES = ['manager', 'media_buyer'] as const;
+  const ROLES = ['manager', 'media_buyer', 'moderator'] as const;   // moderator: 129
   const userShape = (u: any) => ({
     id: u.id, name: u.name, role: u.role, email: u.login_email, phone: u.login_phone, active: u.active,
     mustChangePassword: u.must_change_password, deviceLabel: u.device_id ? (u.device_label ?? 'جهاز') : null,
+    devices: (u.device_id ? 1 : 0) + (Array.isArray(u.device_ids) ? u.device_ids.length : 0), pendingDevice: u.pending_device_id ? (u.pending_device_label ?? 'جهاز') : null,
     createdAt: iso(u.created_at), lastSeenAt: iso(u.last_seen_at),
   });
   const needTeam = async () => {
@@ -742,7 +836,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
       out.name = name;
     }
     if (creating || b.role !== undefined) {
-      if (!ROLES.includes(b.role as any)) throw invalid('اختار نوع الحساب: مدير عام أو ميديا باير', { field: 'role' });
+      if (!ROLES.includes(b.role as any)) throw invalid('اختار نوع الحساب: مدير عام أو ميديا باير أو مودريتور', { field: 'role' });
       out.role = String(b.role);
     }
     if (creating || b.email !== undefined) {
@@ -771,6 +865,7 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
     await needTeam();
     const f = await readUser(b, true);
     return db.tx(async (q) => {
+      await pinTo(q, 'crm');   // the company's lock is taken in crm (core only holds a read-only copy), where its users live
       const c = await one(q, `SELECT id FROM marketing_companies WHERE id = $1 FOR UPDATE`, [companyId]);
       if (!c) throw notFound();
       const n = await one(q, `SELECT count(*)::int AS n FROM marketing_company_users WHERE company_id = $1`, [companyId]);
@@ -809,6 +904,10 @@ function readCompanyFile(body: unknown, kind: string): { name: string; mime: str
                device_id = CASE WHEN $10 THEN NULL ELSE device_id END, device_label = CASE WHEN $10 THEN NULL ELSE device_label END
          WHERE id = $1 RETURNING *`,
         [uid, f.name ?? null, f.role ?? null, email, phone, f.phone !== undefined, f.norm ?? null, f.hash ?? null, f.active ?? null, f.resetDevice === true]);
+      if (f.resetDevice && Array.isArray(row.device_ids)) {
+        await q.query(`UPDATE marketing_company_users SET device_ids = '{}', pending_device_id = NULL, pending_device_label = NULL, pending_device_at = NULL
+                         WHERE id = $1`, [uid]);
+      }
       // a new password, a new role, turned off or its phone freed: that account signs in again (everywhere)
       if (f.hash || f.active === false || f.resetDevice || (f.role && f.role !== before.role)) {
         await q.query(`UPDATE partner_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [uid]);

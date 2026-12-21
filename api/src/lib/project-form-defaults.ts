@@ -42,7 +42,7 @@ export const DEFAULT_PAGE: PageSettings = {
   fontFamily: 'Cairo', fontSize: 11.5, lineHeight: 1.6,
 };
 
-const LOGO = `<img data-field="developer_logo" class="va-field-img" alt="لوجو المطور" style="max-width:140px;max-height:70px" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">`;
+const LOGO = `<img data-field="developer_logo" class="va-field-img" alt="لوجو المطور" style="max-width:140px;max-height:70px" src="va-field:image">`;
 
 export const BOOKING_HTML = [
   `<table class="va-noborder" style="width:100%;border-collapse:collapse"><tbody><tr>`,
@@ -130,7 +130,7 @@ const dashed = (t: string) => `<div style="border:1px dashed #9aa7b6;height:38px
 export const CANCELLATION_HTML = [
   `<table class="va-noborder" style="width:100%;border-collapse:collapse;border-bottom:3px solid ${NAVY}"><tbody><tr>`,
   `<td style="width:38%;text-align:right;vertical-align:middle;border:none;padding-bottom:6px"><span style="font-size:16pt;font-weight:bold;color:${NAVY}">شركة ${COMPANY}</span><br><span style="font-size:9.5pt;color:#555">س.ت: 26121 &nbsp;|&nbsp; ب.ض: 593-902-772</span></td>`,
-  `<td style="width:24%;text-align:center;vertical-align:middle;border:none"><img data-field="office_logo" class="va-field-img" alt="لوجو الشركة" style="max-width:170px;max-height:60px" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="></td>`,
+  `<td style="width:24%;text-align:center;vertical-align:middle;border:none"><img data-field="office_logo" class="va-field-img" alt="لوجو الشركة" style="max-width:170px;max-height:60px" src="va-field:image"></td>`,
   `<td style="width:38%;text-align:left;vertical-align:middle;border:none;font-size:10pt"><b>التاريخ:</b> ${f('refund_paid_on', 'تاريخ صرف المبلغ')} م<br><b>المرجع:</b> استمارة حجز رقم ${f('unit_no', 'رقم الوحدة')}</td>`,
   `</tr></tbody></table>`,
   `<div style="margin:12px 0 4px 0;border:1px solid #c9d3df;border-right:6px solid ${NAVY};border-left:6px solid ${NAVY};background-color:#f5f7fa;padding:10px;text-align:center;font-size:15pt;font-weight:bold;color:${NAVY}">إيصال استلام مبلغ نقدي وإقرار بإلغاء حجز ومخالصة نهائية</div>`,

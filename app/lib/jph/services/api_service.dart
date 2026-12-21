@@ -326,6 +326,14 @@ class JphRouter {
               return _fail('اتحفظ المكتب، لكن شبكات الواي فاي ماتحفظتش: ${_message(e)}');
             }
           }
+          // the office's DDNS name (136; owner / administrative officer only), on its own too — '' clears it
+          if (p['ddnsHost'] is String && id.isNotEmpty) {
+            try {
+              await _api.patch('/work-locations/$id', {'ddnsHost': p['ddnsHost']});
+            } on ApiException catch (e) {
+              return _fail('اتحفظ المكتب، لكن اسم الـ DDNS ماتحفظش: ${_message(e)}');
+            }
+          }
           return _ok({'message': p['polygon'] is List ? 'تم حفظ حدود المكتب ✅' : 'تم حفظ موقع المكتب'});
         case 'get_work_locations':
           final r = await _api.get('/work-locations');
@@ -372,6 +380,12 @@ class JphRouter {
         case 'kpi_period_reopen':
           await _api.post('/kpi/periods/${p['month']}/reopen', {'reason': p['reason']});
           return _ok({'message': 'تم فتح الشهر'});
+        // ---- KPI templates by position (proposed 100): the person gives every weight and target; the server checks the set
+        case 'kpi_templates':
+          return _ok((await _api.get('/kpi/templates')).cast<String, dynamic>());
+        case 'kpi_template_apply':
+          final set = await _api.post('/kpi/templates/${p['id']}/apply', {'items': p['items']});
+          return _ok({...set, 'message': 'تم تطبيق القالب على الوظيفة'});
 
         // ---- position-based KPIs + evaluations (Phase 4)
         case 'kpi_setup':
@@ -511,7 +525,7 @@ class JphRouter {
         case 'cash_post':
           final cp = '${p['path'] ?? ''}';
           if (!const ['/brokerage/', '/campaigns/', '/cash/', '/sales', '/payroll-batches', '/advances/', '/payouts/', '/forms/', '/finance/adjustments', '/custody', '/exclusive/', '/marketing-companies', '/commissions/projects', '/company/logo', '/leads', '/tasks', '/deals', '/integrations', '/permissions/', '/partner/', '/closing/', '/wallet/'].any(cp.startsWith)) return _fail('bad path');
-          final cr2 = p['method'] == 'delete' && cp.startsWith('/forms/')
+          final cr2 = p['method'] == 'delete' && (cp.startsWith('/forms/') || cp.startsWith('/integrations/whatsapp/numbers/'))
               ? await _api.delete(cp)
               : p['method'] == 'patch'
               ? await _api.patch(cp, ((p['body'] as Map?) ?? const {}).cast<String, dynamic>())
@@ -1057,18 +1071,20 @@ class JphRouter {
   static DateTime? _wifiOfficesAt;
 
   /// On a permission / visit and the phone is on the office Wi-Fi → «تم العودة» by itself (and the check-in, if not
-  /// yet). Android only (the phone has to see the access point); never asks for a permission; quiet when nothing to do.
+  /// yet). Android: the phone sees the office access point; never asks for a permission; quiet when nothing to do.
+  /// Otherwise (the iPhone web app above all, which cannot read the Wi-Fi): the server checks that the request comes from
+  /// the office's own Internet line (the address the office DDNS name points at) — _officeIpReturn.
   static Future<Map<String, dynamic>> _wifiReturn() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return _ok({'returned': false});
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return _officeIpReturn();
     final wifi = await OfficeWifi.current();
-    if (wifi == null) return _ok({'returned': false});
+    if (wifi == null) return _officeIpReturn();
     if (_wifiOffices == null || DateTime.now().difference(_wifiOfficesAt!).inMinutes >= 10) {
       final t = await _api.get('/attendance/today');
       final policy = ((t['locationPolicy'] as Map?) ?? const {}).cast<String, dynamic>();
       _wifiOffices = [for (final o in (policy['offices'] as List? ?? const [])) if (o is Map) o.cast<String, dynamic>()];
       _wifiOfficesAt = DateTime.now();
     }
-    if (!OfficeWifi.onOffice(wifi.bssid, _wifiOffices!)) return _ok({'returned': false});
+    if (!OfficeWifi.onOffice(wifi.bssid, _wifiOffices!)) return _officeIpReturn();
     final o = await _api.get('/outings/today');
     if (o['active'] == null) return _ok({'returned': false});
     Map<String, dynamic> fix = const {};
@@ -1082,6 +1098,23 @@ class JphRouter {
     final r = await _api.postOrQueue('/outings/return', {...fix, 'via': 'wifi', 'wifiBssid': wifi.bssid}, label: 'رجوع تلقائي');
     AttendanceEvents.changed();
     return _ok({...returnReply(r), 'returned': true, 'checkedIn': r['checkedIn'] == true});
+  }
+
+  /// 2026-12-19 (136): on a permission / visit with the app open on the office's Internet line → «تم العودة» by itself.
+  /// Only the server can tell (it compares the request's address with the office DDNS name), so it is asked — never
+  /// queued (an address only means something now), no location asked for, and a «not the office line» answer is quiet.
+  static Future<Map<String, dynamic>> _officeIpReturn() async {
+    final o = await _api.get('/outings/today');
+    if (o['active'] == null) return _ok({'returned': false});
+    try {
+      final r = await _api.post('/outings/return', {'via': 'office_ip'});
+      AttendanceEvents.changed();
+      final checkedIn = r['checkedIn'] == true;
+      return _ok({'returned': true, 'checkedIn': checkedIn,
+        'message': checkedIn ? 'إنت على نت المكتب — تم تسجيل رجوعك وحضورك ✅' : 'إنت على نت المكتب — تم تسجيل رجوعك ✅'});
+    } on ApiException {
+      return _ok({'returned': false});
+    }
   }
 
   static Future<Map<String, dynamic>> _locationPolicy() async {

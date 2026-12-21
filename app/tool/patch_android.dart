@@ -195,6 +195,8 @@ void main() {
       t = t.replaceFirst('signingConfig = signingConfigs.getByName("debug")',
           'signingConfig = if (keyProps.isNotEmpty()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")');
     }
+    // the plugins are compiled against Android API 37 (targetSdk, what changes the app's behaviour, stays Flutter's own)
+    t = t.replaceFirst(RegExp(r'compileSdk\s*=\s*flutter\.compileSdkVersion'), 'compileSdk = 37');
     // app id registered in Firebase (push notifications)
     t = t.replaceFirst(RegExp(r'applicationId\s*=?\s*"[^"]*"'), kts ? 'applicationId = "com.jph.valueattendance"' : 'applicationId "com.jph.valueattendance"');
     g.writeAsStringSync(t);

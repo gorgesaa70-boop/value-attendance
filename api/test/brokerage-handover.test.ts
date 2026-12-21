@@ -28,7 +28,7 @@ const listing = (o: Record<string, unknown> = {}) => ({ kind: 'resale', title: '
   price: 2_000_000, finishing: 'super_lux', description: '', ownerName: 'المالك', ownerPhone: '01000000001', ...o });
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); c = await cast(h);
   ao = await insertEmployee(h.db, { code: 'AO9', name: 'المسؤول الإداري', role: 'accountant', joining: '2025-01-01' });
   await h.db.query(`UPDATE employees SET position_key = 'admin_officer' WHERE id = $1`, [ao]);
   aoT = await h.login('AO9', PW);

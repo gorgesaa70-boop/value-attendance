@@ -1,5 +1,5 @@
 import type { Db, Q } from '../db.ts';
-import { one } from '../db.ts';
+import { hasColumn, one } from '../db.ts';
 import { audit } from '../auth/context.ts';
 import { phoneNorm, readLead } from './leads.ts';
 import { deliverLead, type RouteMode } from './lead_routing.ts';
@@ -7,6 +7,7 @@ import { seeMetaCampaign } from './partners.ts';
 import { unseal } from '../lib/secretbox.ts';
 import { graphBase, metaFetch } from '../lib/meta-oauth.ts';
 import { Budget, CLAIM_MINUTES, SCHEDULED_BUDGET_MS, eachWithin, passComplete } from '../lib/meta-sync-limits.ts';
+import { pinTo } from '../split/outbox.ts';
 export { CLAIM_MINUTES, SCHEDULED_BUDGET_MS };
 
 /**
@@ -41,6 +42,14 @@ export class MetaLeadRejected extends Error {
 export interface MetaLeadOrigin { source: 'meta_webhook' | 'meta_sync'; pageId?: string | null }
 const metaIdOrNull = (v: unknown) => { const x = String(v ?? ''); return META_ID.test(x) ? x : null; };
 
+let adAccountColumn: boolean | null = null;
+/** whether leads.meta_ad_account_id exists (migration 124); remembered once it does */
+async function leadsHaveAdAccount(q: Q): Promise<boolean> {
+  if (adAccountColumn) return true;
+  adAccountColumn = await hasColumn(q, 'leads', 'meta_ad_account_id');
+  return adAccountColumn;
+}
+
 export async function takeMetaLead(db: Db, g: any, now: Date, origin: MetaLeadOrigin = { source: 'meta_sync' }): Promise<'added' | 'skipped' | 'exists' | 'unlinked'> {
   const metaId = String(g?.id ?? '').replace(/\D/g, '');
   if (metaId && await one(db, `SELECT 1 FROM leads WHERE meta_lead_id = $1`, [metaId])) return 'exists';
@@ -60,6 +69,7 @@ export async function takeMetaLead(db: Db, g: any, now: Date, origin: MetaLeadOr
   const notes = [g.campaign_name ? `حملة: ${g.campaign_name}` : '', g.ad_name ? `إعلان: ${g.ad_name}` : '', ...extra].filter(Boolean).join(' — ').slice(0, 1900);
   const x = readLead({ fullName, phone, email: f.email ?? '', notes, kind: 'fresh' });
   const lead = await db.tx(async (q: Q) => {
+    await pinTo(q, 'crm');
     // one Meta lead at a time across webhook deliveries and sync runs (a transaction-scoped advisory lock, released at
     // commit), then checked again inside the lock: two concurrent takers never both add it, nor hit the unique index
     if (metaId) {
@@ -73,11 +83,21 @@ export async function takeMetaLead(db: Db, g: any, now: Date, origin: MetaLeadOr
     const l = await deliverLead(q, x, (c.assign_mode ?? 'turn') as RouteMode, c.form_assignees ?? [], now, 'فيسبوك', c.name ?? '');
     if (metaId) await q.query(`UPDATE leads SET meta_lead_id = $2 WHERE id = $1`, [l.id, metaId]);
     // attribution (092), once, as Meta gave it: an id Meta did not send stays NULL; the marketing company is the campaign's
-    // owner at this moment (a later ownership change never rewrites it — leads_attribution_once)
-    await q.query(`UPDATE leads SET meta_page_id = $2, meta_form_id = $3, meta_campaign_id = $4, meta_adset_id = $5, meta_ad_id = $6,
-        attributed_company_id = $7, attributed_at = $8, attribution_source = $9 WHERE id = $1 AND attribution_source IS NULL`,
-      [l.id, metaIdOrNull(origin.pageId), metaIdOrNull(g?.form_id), metaIdOrNull(g?.campaign_id), metaIdOrNull(g?.adset_id),
-        metaIdOrNull(g?.ad_id), c.marketing_company_id ?? null, now, origin.source]);
+    // owner at this moment (a later ownership change never rewrites it — leads_attribution_once). 124: with it, the ad
+    // account the agency runs the Meta campaign on (its current record, on an ad account it selected); NULL when unknown
+    // (the office's own campaigns, or before the agency imported it)
+    const attr = [l.id, metaIdOrNull(origin.pageId), metaIdOrNull(g?.form_id), metaIdOrNull(g?.campaign_id), metaIdOrNull(g?.adset_id),
+      metaIdOrNull(g?.ad_id), c.marketing_company_id ?? null, now, origin.source];
+    if (await leadsHaveAdAccount(q)) {
+      await q.query(`UPDATE leads SET meta_page_id = $2, meta_form_id = $3, meta_campaign_id = $4, meta_adset_id = $5, meta_ad_id = $6,
+          attributed_company_id = $7, attributed_at = $8, attribution_source = $9,
+          meta_ad_account_id = (SELECT a.external_id FROM meta_ad_campaigns mc JOIN meta_assets a ON a.id = mc.ad_account_id AND a.company_id = mc.company_id
+            WHERE $4::text IS NOT NULL AND mc.meta_campaign_id = $4 AND mc.company_id = $7 AND mc.superseded_at IS NULL AND a.selected LIMIT 1)
+          WHERE id = $1 AND attribution_source IS NULL`, attr);
+    } else {
+      await q.query(`UPDATE leads SET meta_page_id = $2, meta_form_id = $3, meta_campaign_id = $4, meta_adset_id = $5, meta_ad_id = $6,
+          attributed_company_id = $7, attributed_at = $8, attribution_source = $9 WHERE id = $1 AND attribution_source IS NULL`, attr);
+    }
     return l;
   });
   return lead === 'exists' ? 'exists' : lead ? 'added' : 'skipped';
@@ -131,7 +151,13 @@ export async function syncMeta(db: Db, now: Date, opts: { campaignId?: string; d
     let next: string | null = `${edge}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}`;
     for (let page = 0; next && page < 20 && budget.left(); page++) {
       const r: any = await graph(next, token);
-      if (!(await eachWithin(Array.isArray(r.data) ? r.data : [], budget, takeFrom(pageId)))) { complete = false; return; }
+      // a pass that resumes a window re-reads the leads already in: one query per page, not one per lead (Neon 2026-12-14);
+      // only a shortcut — takeMetaLead checks again under its per-lead lock
+      const rows: any[] = Array.isArray(r.data) ? r.data : [];
+      const idOf = (g: any) => String(g?.id ?? '').replace(/\D/g, '');
+      const ids = rows.map(idOf).filter(Boolean);
+      const have = new Set<string>(ids.length ? (await db.query(`SELECT meta_lead_id FROM leads WHERE meta_lead_id = ANY($1::text[])`, [ids])).rows.map((x) => String(x.meta_lead_id)) : []);
+      if (!(await eachWithin(rows.filter((g) => !have.has(idOf(g))), budget, takeFrom(pageId)))) { complete = false; return; }
       const after = r?.paging?.cursors?.after;
       next = r?.paging?.next && after ? `${edge}/leads?fields=${LEAD_FIELDS}&limit=100&filtering=${filtering}&after=${encodeURIComponent(after)}` : null;
     }
@@ -199,7 +225,7 @@ async function recordSyncOutcome(db: Db | Q, now: Date, r: { complete: boolean; 
  * API instances, at most every 5 minutes), with a longer time budget. Idempotent: every Meta lead comes in once
  * (leads.meta_lead_id is unique), so a webhook and a scheduled run that see the same lead add it once.
  */
-export async function runScheduledMetaSync(db: Db, now: Date): Promise<{ ran: boolean; reason?: string; added?: number; complete?: boolean; errors?: string[]; rejected?: string[] }> {
+export async function runScheduledMetaSync(db: Db, now: Date, deadlineMs = SCHEDULED_BUDGET_MS): Promise<{ ran: boolean; reason?: string; added?: number; complete?: boolean; errors?: string[]; rejected?: string[] }> {
   const claimed = await one(db, `UPDATE integrations SET meta_sync_at = $1
       WHERE source = 'meta' AND active AND (meta_sync_at IS NULL OR meta_sync_at < $1::timestamptz - make_interval(mins => $2))
         AND (access_token IS NOT NULL OR EXISTS (SELECT 1 FROM meta_pages))
@@ -215,7 +241,7 @@ export async function runScheduledMetaSync(db: Db, now: Date): Promise<{ ran: bo
   // most one Meta request in flight (8 s timeout) + the checkpoint write. A killed run loses nothing: each lead is its own
   // transaction and the checkpoint (meta_synced_at) only moves after a complete pass, so the next run re-reads the window.
   // Two scheduled runs cannot overlap: the claim lasts 5 minutes, ten times the longest a run can live.
-  const r = await syncMeta(db, now, { deadlineMs: SCHEDULED_BUDGET_MS });
+  const r = await syncMeta(db, now, { deadlineMs });
   return { ran: true, added: r.added, complete: r.complete, errors: [...new Set(r.errors)].slice(0, 5), rejected: [...new Set(r.rejected)].slice(0, 5) };
 }
 

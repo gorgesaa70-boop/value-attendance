@@ -19,7 +19,7 @@ permissions:
 # one Windows publish at a time; never cancelled half-way (separate from the web / Android queue)
 concurrency: { group: windows-release, cancel-in-progress: false }
 env:
-  FLUTTER_VERSION: '3.38.10'
+  FLUTTER_VERSION: '3.50.3'
   API_BASE_URL: ${{ vars.API_BASE_URL }}
   API_MIRROR_URLS: https://value-attendance-api.valunivo.workers.dev
   # firebase_core's Windows C++ SDK (pulled in for Android push; unused on Windows) still declares
@@ -28,7 +28,7 @@ env:
 jobs:
   build:
     if: inputs.rollback_to == ''
-    # Visual Studio 2022 (the toolchain Flutter 3.38 supports); windows-latest has VS 2026, whose MSVC 14.51
+    # Visual Studio 2022 (the toolchain our Flutter builds are tested with); windows-latest has VS 2026, whose MSVC 14.51
     # rejects the C++/WinRT coroutines used by audioplayers_windows and flutter_local_notifications_windows
     runs-on: windows-2022
     defaults: { run: { working-directory: app, shell: bash } }
@@ -37,7 +37,7 @@ jobs:
       public_key: ${{ steps.key.outputs.public_key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
       - name: Version (Windows' own numbering)
         id: v
@@ -177,7 +177,7 @@ jobs:
     env: { E2E_BASE: 'https://localhost:8443/' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
       - name: Throw-away keys + test HTTPS certificate (test only, discarded with the runner)
         run: |

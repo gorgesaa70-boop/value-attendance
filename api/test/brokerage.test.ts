@@ -13,7 +13,7 @@ const SQL = readFileSync(new URL('../../db/proposed/087_brokerage_deals.sql', im
 const proposed = (n: string) => readFileSync(new URL(`../../db/proposed/${n}`, import.meta.url), 'utf8');
 const reason = (r: any) => r.body?.error?.details?.reason;
 const commissionIncome = async () => Number((await h.db.query(`SELECT COALESCE(sum(amount_egp), 0) s FROM cash_receipts WHERE kind = 'commission' AND status = 'posted'`)).rows[0].s);
-before(async () => { h = await harness('2026-03-10T08:00:00Z'); c = await cast(h); });
+before(async () => { h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); c = await cast(h); });
 after(async () => { await h.close(); });
 
 // the client of a deal is ALWAYS an existing lead (never typed): a fresh one per deal, assigned to the proposer

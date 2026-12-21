@@ -1,14 +1,17 @@
+import { ringPartners } from '../lib/bell.ts';
 import { createHash, randomInt } from 'node:crypto';
 import { ok, type Module } from '../ctx.ts';
-import { one, type Q } from '../db.ts';
+import { hasColumn, one, type Q } from '../db.ts';
 import { AppError, conflict, forbidden, invalid, notFound } from '../http/errors.ts';
 import { imageAttachment, isUuid, monthParam, num, obj, oneOf, str } from '../http/validate.ts';
-import { storeAttachment, fileSchemaInstalled } from '../lib/files.ts';
+import { storeAttachment } from '../lib/files.ts';
 import { audit, authenticate, type Actor } from '../auth/context.ts';
 import { authenticatePartner, canFinance } from '../auth/partner.ts';
 import { local } from '../lib/time.ts';
 import { canOffice, hrDesk } from './cash.ts';
 import { PAYOUT_OTP_TTL_MIN } from './payouts.ts';
+import { pinTo, atDomain } from '../split/outbox.ts';
+import { defineCommand } from '../split/commands.ts';
 
 /**
  * The marketing companies' money with the same disbursement code as the employees' (db/proposed/084).
@@ -28,8 +31,7 @@ const hashOf = (company: string, id: string, code: string) => createHash('sha256
 let installedOk = false;
 export async function companyOtpInstalled(q: Q) {
   if (installedOk) return true;
-  const r = await one(q, `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'marketing_companies' AND column_name = 'payment_day'`);
-  return (installedOk = !!r);
+  return (installedOk = await hasColumn(q, 'marketing_companies', 'payment_day'));
 }
 /** for the throwaway test databases (one per test file) */
 export function forgetCompanyOtp() { installedOk = false; }
@@ -56,18 +58,30 @@ export function signedReceipt(b: Record<string, unknown>): Buffer {
 }
 /** the company is told it was paid (the signed voucher is with the office) */
 export async function tellCompanyPaid(q: Q, x: { id: string; marketing_company_id: string; amount_egp: unknown }, what: string) {
-  await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
-                 VALUES ($1, $2, 'payment_received', $3, $4, 'cash_expense', $5, now()) ON CONFLICT (company_id, key) DO NOTHING`,
-    [x.marketing_company_id, `paid:${x.id}`, `${what}: ${r2(N(x.amount_egp))} جنيه — اتصرف`, 'اتصرف المبلغ واستلمه مندوبكم بإيصال موقّع', x.id]);
+  // a crm row from a finance transaction: through the partners.notify command (split: applied in crm after the commit)
+  await partnerNotify(q, { companyId: x.marketing_company_id, key: `paid:${x.id}`, type: 'payment_received',
+    title: `${what}: ${r2(N(x.amount_egp))} جنيه — اتصرف`, body: 'اتصرف المبلغ واستلمه مندوبكم بإيصال موقّع',
+    entity: 'cash_expense', entityId: x.id });
 }
 
 /** the company is told a payment waits for its code — the code itself is never in a notification */
 export async function tellCompany(q: Q, x: { id: string; marketing_company_id: string; amount_egp: unknown }, payerName: string, what: string) {
-  await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
-                 VALUES ($1, $2, 'payment_otp', $3, $4, 'cash_expense', $5, now()) ON CONFLICT (company_id, key) DO NOTHING`,
-    [x.marketing_company_id, `payment:${x.id}`, `${what}: ${r2(N(x.amount_egp))} جنيه — مستني تأكيدك`,
-      `افتح التطبيق: هيظهرلك كود من 4 أرقام، قوله لـ ${payerName} وهو يكتبه`, x.id]);
+  await partnerNotify(q, { companyId: x.marketing_company_id, key: `payment:${x.id}`, type: 'payment_otp',
+    title: `${what}: ${r2(N(x.amount_egp))} جنيه — مستني تأكيدك`, body: `افتح التطبيق: هيظهرلك كود من 4 أرقام، قوله لـ ${payerName} وهو يكتبه`,
+    entity: 'cash_expense', entityId: x.id });
 }
+
+/**
+ * A marketing company's notification (crm) from a payment (finance): once per (company, key) — in the 4-database split
+ * applied in crm right after the payment's commit, never when it rolled back (split/commands.ts).
+ */
+export const partnerNotify = defineCommand<{ companyId: string; key: string; type: string; title: string; body: string; entity: string; entityId: string }>(
+  'partners.notify', 'crm', async (q, n) => {
+  await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, now()) ON CONFLICT (company_id, key) DO NOTHING`,
+    [n.companyId, n.key, n.type, n.title, n.body, n.entity, n.entityId]);
+  await ringPartners();   // their open app looks now
+});
 
 /** a fixed company's fee for a month: due, paid (posted), waiting for the code, left */
 export async function feeOf(q: Q, c: any, period: string) {
@@ -164,10 +178,11 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
     if (!canBox(a, box)) throw forbidden('محتاج صلاحية الصرف من الخزنة دي');
     const method = oneOf(b, 'paymentMethod', ['cash', 'bank'] as const, true) ?? 'cash';
     const note = (str(b, 'note', { optional: true, max: 500 }) ?? '').trim();
-    // the signed voucher's photo (stored first: R2 when installed, else in the row)
+    // the signed voucher's photo (stored first, in R2 only)
     const att = signedReceipt(b);
     const attFile = await storeAttachment(db, 'expense_attachment', att, 'receipt', a.id);
     const out = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await need(q);
       const c = await one(q, `SELECT * FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!c) throw notFound();
@@ -199,13 +214,12 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
       const s = await one(q, `SELECT expense_approval_threshold FROM company_settings LIMIT 1`);
       const needsApproval = box === 'hr' && !canOffice(a) && amount > Number(s?.expense_approval_threshold ?? 1000);
       const status = needsApproval ? 'pending_approval' : 'posted';
-      const fileCol = attFile && (await fileSchemaInstalled(q));
       const x = await one(q, `
         INSERT INTO cash_expenses (cashbox, amount_egp, category, reason, beneficiary, notes, occurred_at, recorded_by, status, payment_method, marketing_company_id, mk_period,
-               approved_by, approved_at, ${fileCol ? 'attachment_file_id' : 'attachment'})
+               approved_by, approved_at, attachment_file_id)
         VALUES ($1,$2,'شركة تسويق',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id, ref_no, marketing_company_id, amount_egp`,
         [box, amount, `${what} — ${c.name}`, c.name, note, clock(), a.id, status, method, c.id, period,
-          status === 'posted' ? a.id : null, status === 'posted' ? clock() : null, fileCol ? attFile : att]);
+          status === 'posted' ? a.id : null, status === 'posted' ? clock() : null, attFile]);
       await audit(q, a.id, 'cash.company_payment', 'cash_expense', x.id, undefined,
         { company: c.id, kind: c.kind, amount, period, cashbox: box, status, by: 'signed_receipt' });
       if (status === 'posted') await tellCompanyPaid(q, x, what);
@@ -265,10 +279,9 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
         if (!x || !x.marketing_company_id) throw notFound();
         if (!canBox(a, x.cashbox)) throw forbidden();
         if (!OPEN.includes(x.status)) throw new AppError('conflict', 'الصرف ده اتأكد أو اتلغى', { reason: 'not_open' });
-        const fileCol = attFile && (await fileSchemaInstalled(q));
         await q.query(`UPDATE cash_expenses SET status = 'posted', approved_by = COALESCE(approved_by, $2), approved_at = $3,
-                         ${fileCol ? 'attachment = NULL, attachment_file_id = $4' : 'attachment = $4'} WHERE id = $1`,
-          [x.id, a.id, clock(), fileCol ? attFile : att]);
+                         attachment = NULL, attachment_file_id = $4 WHERE id = $1`,
+          [x.id, a.id, clock(), attFile]);
         // its code (if one was asked for) is no longer of use
         await q.query(`UPDATE action_otps SET used_at = now() WHERE company_id = $1 AND action = $2 AND used_at IS NULL`, [x.marketing_company_id, act(x.id)]);
         await audit(q, a.id, 'cash.company_payment.verified', 'cash_expense', x.id, { status: x.status }, { status: 'posted', by: 'signed_receipt', company: x.marketing_company_id });
@@ -297,14 +310,13 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
       // posted now: the cashbox pays it today (cash_ledger dates an expense by approved_at)
       await q.query(`UPDATE cash_expenses SET status = 'posted', approved_by = COALESCE(approved_by, $2), approved_at = $3 WHERE id = $1`, [x.id, a.id, clock()]);
       await audit(q, a.id, 'cash.company_payment.verified', 'cash_expense', x.id, { status: x.status }, { status: 'posted', by: 'otp', company: x.marketing_company_id });
-      await q.query(`INSERT INTO partner_notifications (company_id, key, type, title, body, entity, entity_id, created_at)
-                     VALUES ($1, $2, 'payment_received', $3, '', 'cash_expense', $4, now()) ON CONFLICT (company_id, key) DO NOTHING`,
-        [x.marketing_company_id, `payment:${x.id}:received`, `اتأكد استلامكم ${r2(N(x.amount_egp))} جنيه`, x.id]);
+      await partnerNotify(q, { companyId: x.marketing_company_id, key: `payment:${x.id}:received`, type: 'payment_received',
+        title: `اتأكد استلامكم ${r2(N(x.amount_egp))} جنيه`, body: '', entity: 'cash_expense', entityId: x.id });
       return { ok: true as const };
     });
     if ('fail' in res) {
       if (res.wrong) {
-        await db.query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);
+        await atDomain(db, 'finance').query(`UPDATE action_otps SET attempts = attempts + 1 WHERE id = $1`, [res.wrong]);   // the code lives in finance
         await audit(db, a.id, 'cash.company_payment.code_wrong', 'cash_expense', req.params.id);
       }
       throw bad(res.fail);
@@ -338,6 +350,7 @@ export const companyPayoutsModule: Module = (r, { db, clock }) => {
     const b = obj(req.body);
     const day = b.paymentDay === null ? null : num(b, 'paymentDay', { min: 1, max: 28, int: true })!;
     await db.tx(async (q) => {
+      await pinTo(q, 'crm');
       await need(q);
       const c = await one(q, `SELECT id, payment_day FROM marketing_companies WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!c) throw notFound();

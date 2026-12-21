@@ -19,6 +19,7 @@ import 'payout_tabs.dart' show pickSignedReceipt;
 import '../../widgets/glass_ui.dart';
 import 'package:jph_real_estate_hr/jph/l10n/tx_text.dart';
 import '../../widgets/app_search_field.dart';
+import '../../../core/upload_image.dart';
 
 /// الخزينة — the office cashbox (المدير / owner only) and the HR cashbox.
 /// Tabs by permission: الأرصدة • الحركات • التحويلات • المصروفات • التحصيلات.
@@ -1188,7 +1189,7 @@ Future<bool> _uploadReceiptPhoto(BuildContext context, String path) async {
     f = null;
   }
   if (f == null) return false;
-  final bytes = await f.readAsBytes();
+  final bytes = await photoBytes(f);
   if (!context.mounted) return false;
   if (bytes.length > 600000) {
     JphUi.toast(context, {'success': false, 'message': 'الصورة كبيرة — اختار صورة أصغر من 600 KB'});
@@ -1656,6 +1657,17 @@ class _ReceiptsTabState extends State<_ReceiptsTab> {
               ]),
               if (x['status'] == 'reversed')
                 Padding(padding: const EdgeInsets.only(top: 6), child: JphUi.chip('اتعكس: ${x['reverseReason'] ?? ''}', Ar.grey)),
+              // 2026-12-14: each collection prints its «إيصال استلام» (as an expense prints its «إيصال صرف»)
+              if (x['status'] == 'posted' && ApiService.can('cash.receipt_print'))
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => PaymentVoucherPage(expense: PaymentVoucher.receipt(x.cast<String, dynamic>())))),
+                    icon: const Icon(Icons.print_rounded, size: 18),
+                    label: const Text('طباعة إيصال استلام'),
+                  ),
+                ),
               if (widget.can['reverse'] == true && x['status'] == 'posted')
                 Align(
                   alignment: AlignmentDirectional.centerEnd,

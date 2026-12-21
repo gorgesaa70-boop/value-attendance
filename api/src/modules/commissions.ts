@@ -10,6 +10,7 @@ import { holdersOf, notify } from './notify.ts';
 import { resolveDeveloper } from './exclusive.ts';
 import { brokerageInstalled } from './brokerage.ts';
 import { legacyCoverage } from './legacy-coverage.ts';
+import { pinTo } from '../split/outbox.ts';
 import { provisionNewProject } from './project-forms.ts';
 
 /**
@@ -322,6 +323,7 @@ export const commissionsModule: Module = (r, { db, clock }) => {
     const body = obj(req.body);
     const b = projectBody(body, true);
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'realestate');
       const old = await one(q, `SELECT * FROM commission_projects WHERE id = $1 FOR UPDATE`, [req.params.id]);
       if (!old) throw notFound();
       const t = b.total ?? Number(old.total_pct);
@@ -381,6 +383,7 @@ export const commissionsModule: Module = (r, { db, clock }) => {
     const b = obj(req.body);
     const input = parseCommissionRequest(b, a);
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       const id = await createCommissionRequest(q, a, input);
       return one(q, `SELECT ${REQ_COLS} ${REQ_FROM} WHERE cr.id = $1`, [id]);
     });

@@ -7,6 +7,9 @@ import { cairoInstant } from '../lib/time.ts';
 import { fileHealth } from '../lib/files.ts';
 import { hasBackupToken } from '../lib/backup-token.ts';
 import { scheduleFor } from './attendance.ts';
+import { SPLIT_ENABLED } from '../db-split.ts';
+import { DOMAINS } from '../db-domains.ts';
+import { atDomain, splitMark } from '../split/outbox.ts';
 
 /**
  * One-time start-over (the owner only): wipes the activity — attendance, requests, notifications, KPI results and
@@ -44,6 +47,15 @@ export async function presentDependents(q: Q): Promise<string[]> {
  * Emptied with the rest of the activity when present, so a reset leaves no figures for campaigns that no longer exist.
  */
 export const WIPE_ACTIVITY_IF_PRESENT = ['meta_insights_daily'];
+/**
+ * 122 / 123 (multi-agency Meta): every marketing company's own Meta connection, assets, campaigns, insights, jobs and ownership conflicts. Each row
+ * belongs to a marketing company (and references lead_campaigns / commission_projects), all of which the reset empties —
+ * so they go with them, in the same TRUNCATE, when the tables exist.
+ */
+export const WIPE_META_AGENCY_IF_PRESENT = ['meta_campaign_runs', 'meta_company_portfolios', 'meta_ownership_conflicts', 'meta_sync_jobs', 'meta_agency_insights_daily', 'meta_ads', 'meta_ad_creatives', 'meta_ad_sets',
+  'meta_ad_campaigns', 'meta_project_assets', 'meta_assets', 'meta_businesses', 'meta_oauth_states', 'meta_connections'];
+/** 132 (WhatsApp Cloud): the leads' conversations, their files and ads, and the numbers (they point at projects the reset empties) */
+export const WIPE_WHATSAPP_IF_PRESENT = ['whatsapp_media', 'lead_touches', 'whatsapp_events', 'whatsapp_conversations', 'whatsapp_numbers'];
 /** the tables of `list` that exist in this database, in list order */
 export async function presentTables(q: Q, list: readonly string[]): Promise<string[]> {
   return (await q.query(`SELECT t FROM unnest($1::text[]) WITH ORDINALITY AS x(t, n) WHERE to_regclass('public.' || t) IS NOT NULL ORDER BY n`,
@@ -51,7 +63,7 @@ export async function presentTables(q: Q, list: readonly string[]): Promise<stri
 }
 /** WIPE plus the approved 092 tables that exist here: the tables this reset is allowed to empty with their rows */
 export async function approvedWipeSet(q: Q): Promise<string[]> {
-  return [...WIPE, ...await presentDependents(q), ...await presentTables(q, WIPE_ACTIVITY_IF_PRESENT)];
+  return [...WIPE, ...await presentDependents(q), ...await presentTables(q, WIPE_ACTIVITY_IF_PRESENT), ...await presentTables(q, WIPE_META_AGENCY_IF_PRESENT), ...await presentTables(q, WIPE_WHATSAPP_IF_PRESENT)];
 }
 
 /**
@@ -118,7 +130,11 @@ async function resetBlockers(q: Q): Promise<{ table: string; rows: number }[]> {
     if (n > 0) out.push({ table: t, rows: n });
   }
   if ((await one(q, `SELECT to_regclass('public.file_objects') IS NOT NULL AS ok`))?.ok) {
-    const n = Number((await one(q, `SELECT count(*)::int AS n FROM file_objects WHERE ref_count = 1 AND retention_class = 'protected'`)).n);
+    // split: file records live in the database of their category — the count is the sum over the four
+    let n = 0;
+    for (const d of splitMark(q) ? DOMAINS : [null]) {
+      n += Number((await one(d ? atDomain(q, d) : q, `SELECT count(*)::int AS n FROM file_objects WHERE ref_count = 1 AND retention_class = 'protected'`)).n);
+    }
     if (n > 0) out.push({ table: 'file_objects (protected files)', rows: n });
   }
   return out;
@@ -256,6 +272,9 @@ export const dataResetModule: Module = (r, { db }) => {
     if (dependencyBlockers.length) throw new AppError('conflict', DEPENDENT_REFUSAL, { reason: 'dependent_records', dependents: dependencyBlockers });
 
     if (b.confirm !== CONFIRM) throw invalid(`Type "${CONFIRM}" to confirm`, { field: 'confirm' });
+    // the 4-database split: one wipe can no longer be one transaction (it spans the four databases) — refused rather than
+    // half done. The dry run above still works. (The owner decides how a reset is done after the split.)
+    if (SPLIT_ENABLED) throw new AppError('conflict', 'مسح البيانات مش متاح بعد تقسيم القواعد — محتاج قرار منك الأول', { reason: 'split_reset_unavailable' });
     const done = await db.tx(async (q) => {
       // re-checked inside the transaction (nothing may slip in between the check and the wipe)
       if ((await resetBlockers(q)).length) throw new AppError('conflict', 'مسح البيانات مرفوض: فيه سجلات مالية / ملفات محمية مش بتتمسح', { reason: 'protected_data' });
@@ -277,7 +296,8 @@ export const dataResetModule: Module = (r, { db }) => {
       await q.query(`TRUNCATE ${all.map((t) => ids.get(t)).join(', ')}`);
       await q.query(`SELECT set_config('va.form_delete', '*', true)`);
       const forms = await q.query(`DELETE FROM employee_documents WHERE kind = 'other' AND employee_id IS NOT NULL
-        AND (file_name LIKE 'custody-receipt-%' OR file_name LIKE 'laptop-receipt-%' OR file_name LIKE 'client-intro-%')`);
+        AND (file_name LIKE 'custody-receipt-%' OR file_name LIKE 'laptop-receipt-%' OR file_name LIKE 'client-intro-%'
+          OR file_name LIKE 'confidentiality-%')`);
       await q.query(`SELECT set_config('va.form_delete', '', true)`);
       await q.query(`UPDATE form_counters SET last = 0`);
       let imported = 0;

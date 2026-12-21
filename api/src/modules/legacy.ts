@@ -7,9 +7,11 @@ import { photoScope, selfieScope } from '../auth/media-scope.ts';
 import { daysBetween, local } from '../lib/time.ts';
 import { generalManagerOf, gmRecipients, holdersOf, notify, suppressedFor } from './notify.ts';
 import { pushTo } from '../lib/fcm.ts';
+import { ring } from '../lib/bell.ts';
 import { randomUUID } from 'node:crypto';
 import { signedMediaPath, verifyMedia } from '../lib/media.ts';
 import { readFileBytes, storeAttachment, withFile } from '../lib/files.ts';
+import { pinTo } from '../split/outbox.ts';
 
 /**
  * Endpoints behind the original JPH pages (advances / work expenses, holiday periods,
@@ -81,6 +83,7 @@ export const legacyModule: Module = (r, { db, clock }) => {
     }
     const attFile = await storeAttachment(db, 'advance_attachment', attachment, 'attachment', a.id);
     const row = await db.tx(async (q) => {
+      await pinTo(q, 'finance');
       await q.query(`SELECT 1 FROM employees WHERE id = $1 FOR UPDATE`, [employeeId]);
       if (await one(q, `SELECT 1 FROM advance_requests WHERE employee_id = $1 AND kind = $2 AND status = 'pending'`, [employeeId, kind])) {
         throw new AppError('conflict', 'A request like this is already waiting for approval',
@@ -93,7 +96,7 @@ export const legacyModule: Module = (r, { db, clock }) => {
       const x = await one(q, ...withFile(`INSERT INTO advance_requests (employee_id, kind, period, amount_egp, note, attachment, status, created_by, gm_id,
                                                             gm_approved_by, gm_approved_at, decided_by, decided_at)
                               VALUES ($1,$2,$3,$4,$5,$6,$11,$7,$8,$9,$10,$9,$10) RETURNING id, status`,
-        [employeeId, kind, period, amount, note, attachment, a.id, gmId, gmDone ? a.id : null, gmDone ? clock() : null,
+        [employeeId, kind, period, amount, note, null /* bytes: R2 only */, a.id, gmId, gmDone ? a.id : null, gmDone ? clock() : null,
          gmDone ? 'confirmed' : 'pending'], 'attachment', attFile));
       await audit(q, a.id, 'advance.create', 'advance', x.id, undefined, { employeeId, kind, period, amount, gmId, gmDone });
       const title = kind === 'advance' ? 'طلب سلفة جديد' : 'طلب مصاريف عمل جديد';
@@ -176,7 +179,7 @@ export const legacyModule: Module = (r, { db, clock }) => {
     const x = await one(db, `SELECT * FROM advance_requests WHERE id = $1`, [req.params.id]);
     if (!x || (!x.attachment && !x.attachment_file_id)) throw notFound();
     if (x.employee_id !== a.id && !has(a, 'finance.read') && !has(a, 'request.approve_hr')) throw notFound();
-    return { binary: await readFileBytes(db, x.attachment, x.attachment_file_id), contentType: 'image/jpeg' };
+    return { binary: await readFileBytes(db, x.attachment, x.attachment_file_id, 'advance_attachment'), contentType: 'image/jpeg' };
   });
 
   // ------------------------------------------------------------------ holiday periods
@@ -275,7 +278,7 @@ export const legacyModule: Module = (r, { db, clock }) => {
     await Promise.all([0, 1, 2, 3].map(async () => {
       while (next < created.length) {
         const n = created[next++];
-        await pushTo(db, n.to, { id: n.id, type: 'message', title, body }).catch(() => {});
+        await Promise.all([pushTo(db, n.to, { id: n.id, type: 'message', title, body }).catch(() => {}), ring(n.to)]);
       }
     }));
     return ok({ sent: created.length }, 201);
@@ -323,13 +326,13 @@ export const legacyModule: Module = (r, { db, clock }) => {
       if (scope && !scope.has(id)) throw notFound();
       const row = await one(db, `SELECT * FROM employees WHERE id = $1`, [id]);
       if (!row?.photo && !row?.photo_file_id) throw notFound();
-      return { binary: await readFileBytes(db, row.photo, row.photo_file_id), contentType: row.photo_mime ?? 'image/jpeg' };
+      return { binary: await readFileBytes(db, row.photo, row.photo_file_id, 'employee_photo'), contentType: row.photo_mime ?? 'image/jpeg' };
     }
     const row = await one(db, `SELECT * FROM attendance_selfies WHERE attendance_id = $1`, [id]);
     if (!row?.image && !row?.image_file_id) throw notFound();
     const scope = await selfieScope(db, a);
     if (scope && !scope.has(row.employee_id)) throw notFound();
-    return { binary: await readFileBytes(db, row.image, row.image_file_id), contentType: row.mime ?? 'image/jpeg' };
+    return { binary: await readFileBytes(db, row.image, row.image_file_id, 'attendance_selfie'), contentType: row.mime ?? 'image/jpeg' };
   });
 
   /** Signed links for photos of employees the caller may see (and selfies of attendance days they may read). */

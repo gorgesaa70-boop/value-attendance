@@ -1,6 +1,7 @@
 import { one, type Q } from '../db.ts';
 import { holdersOf, notify } from './notify.ts';
 import { insertLead, log, OPEN_SQL, rotation, type NewLead } from './leads.ts';
+import { foreign } from '../split/outbox.ts';
 
 /**
  * Who gets a lead that came in by itself (Value Aqar, Meta lead ads, a campaign's public form) — see
@@ -28,7 +29,8 @@ export async function liveSales(q: Q, ids: string[]): Promise<string[]> {
 
 export async function onlineAmong(q: Q, ids: string[], now: Date): Promise<string[]> {
   if (!ids.length) return [];
-  const r = await q.query(`
+  // the sign-in sessions are core; the lead being routed is crm
+  const r = await foreign(q).query(`
     SELECT x.id FROM unnest($1::uuid[]) WITH ORDINALITY AS x(id, ord)
      WHERE EXISTS (SELECT 1 FROM sessions s WHERE s.employee_id = x.id AND s.revoked_at IS NULL AND s.expires_at > $2
                      AND s.last_seen_at > $2::timestamptz - make_interval(mins => $3))
@@ -84,7 +86,9 @@ export async function deliverLead(q: Q, x: NewLead, mode: RouteMode, chosen: str
  * Every minute (the sweep): a waiting lead nobody distributed goes, in turn, to one of its chosen salesmen who came
  * online. A lead a manager distributed in the meantime is no longer waiting (it has someone).
  */
-export async function assignWaiting(q: Q, now: Date) {
+/** returns how many still wait for a salesman to come online */
+export async function assignWaiting(q: Q, now: Date): Promise<number> {
+  let waiting = 0;
   const rows = await q.query(`
     SELECT l.id, l.full_name, l.wait_pool FROM leads l
      WHERE l.assigned_to IS NULL AND l.wait_since IS NOT NULL AND cardinality(l.wait_pool) > 0 AND ${OPEN_SQL}
@@ -94,6 +98,7 @@ export async function assignWaiting(q: Q, now: Date) {
     const on = await onlineAmong(q, live, now);
     if (!on.length) {
       if (!live.length) await q.query(`UPDATE leads SET wait_pool = '{}', wait_since = NULL WHERE id = $1`, [l.id]); // nobody left to wait for
+      else waiting++;
       continue;
     }
     const to = (await rotation(q, on))[0];
@@ -103,6 +108,7 @@ export async function assignWaiting(q: Q, now: Date) {
     await notify(q, { to, type: 'lead_assigned', title: `ليد جديد ليك: ${l.full_name}`, body: 'كان مستني أول سيلز يفتح', entity: 'lead',
       entityId: l.id, dedupeKey: `lead:${l.id}:online` });
   }
+  return waiting;
 }
 
 /** a rule for a lead of Value Aqar: the property's, else its project's, else the default one */

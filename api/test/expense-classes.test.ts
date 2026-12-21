@@ -16,7 +16,7 @@ const run = (sql: string) => h.db.tx(async (q) => { await q.query(sql); });
 const bal = async (box: string) => Number((await h.db.query(`SELECT COALESCE(sum(amount), 0) s FROM cash_ledger WHERE cashbox = $1`, [box])).rows[0].s);
 
 before(async () => {
-  h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
+  h = await harness('2026-03-10T08:00:00Z', { preRelease: true }); c = await cast(h);
 });
 after(async () => { await h.close(); });
 

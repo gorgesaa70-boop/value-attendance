@@ -6,7 +6,7 @@ import { harness, RELEASE_2026_11_23, RELEASE_R2, RELEASE_HANDOVER, RELEASE_094,
 import { migrate } from '../src/migrate-core.ts';
 
 test('two migrate() runs at once: every pending migration applied once, no failure, nothing left', async () => {
-  const h = await harness('2026-03-10T08:00:00Z');
+  const h = await harness('2026-03-10T08:00:00Z', { preRelease: true });
   try {
     // the test template leaves the 2026-11-23 release pending: both runners race for it
     const [a, b] = await Promise.all([migrate(h.db), migrate(h.db)]);

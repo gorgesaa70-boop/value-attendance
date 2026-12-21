@@ -4,15 +4,15 @@ import { readFileSync } from 'node:fs';
 import { harness, cast, type Harness } from './helpers.ts';
 
 /**
- * PROPOSED 121 (db/proposed/121_cash_doc_immutability.sql, audit 2026-12-11 F-13): once a receipt / expense is posted,
+ * PROPOSED 137 (db/proposed/137_cash_doc_immutability.sql, audit 2026-12-11 F-13): once a receipt / expense is posted,
  * its accounting meaning is frozen and its status only moves forward. The application's own flows keep working.
  * The suite applies the proposed file itself (it is not in db/migrations until the owner approves it).
  */
-const SQL121 = readFileSync(new URL('../../db/proposed/121_cash_doc_immutability.sql', import.meta.url), 'utf8');
+const SQL137 = readFileSync(new URL('../../db/proposed/137_cash_doc_immutability.sql', import.meta.url), 'utf8');
 let h: Harness; let c: Awaited<ReturnType<typeof cast>>;
 before(async () => {
   h = await harness('2026-03-10T08:00:00Z'); c = await cast(h);
-  if (!(await h.db.query(`SELECT 1 FROM pg_proc WHERE proname = 'cash_doc_meaning_guard'`)).rowCount) await h.db.query(SQL121);
+  if (!(await h.db.query(`SELECT 1 FROM pg_proc WHERE proname = 'cash_doc_meaning_guard'`)).rowCount) await h.db.query(SQL137);
 });
 after(async () => { await h.close(); });
 

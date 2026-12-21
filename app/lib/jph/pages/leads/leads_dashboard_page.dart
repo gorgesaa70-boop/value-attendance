@@ -6,6 +6,7 @@ import '../../services/app_controller.dart';
 import '../../widgets/glass_ui.dart';
 import '../../widgets/jph_form_ui.dart';
 import '../../widgets/side_sheet.dart';
+import '../../widgets/filter_tab.dart';
 import 'lead_page.dart';
 import '../../widgets/app_nav.dart';
 import '../../widgets/glass_bottom_nav.dart';
@@ -172,12 +173,15 @@ class _LeadsDashboardPageState extends State<LeadsDashboardPage> {
                   if (delay.isNotEmpty) ...[
                     const SizedBox(height: 14),
                     _title(isDark, tr('المتأخر حسب المرحلة')),
-                    Wrap(spacing: 6, runSpacing: 6, children: [
+                    // «زرار الفلتر» (owner 2026-12-18) — each stage keeps its own icon colour
+                    filterTabWrap([
                       for (final e in delay.entries)
-                        ActionChip(
-                          avatar: Icon(stageIcon(e.key), size: 18, color: stageColor(e.key)),
-                          label: Text('${stageNames[e.key] ?? e.key}: ${e.value}', style: const TextStyle(fontWeight: FontWeight.w800)),
-                          onPressed: () => _open(LeadsListPage(tab: 'delay', stage: e.key)),
+                        FilterTab(
+                          isDark: isDark,
+                          icon: stageIcon(e.key),
+                          iconColor: stageColor(e.key),
+                          label: '${stageNames[e.key] ?? e.key}: ${e.value}',
+                          onTap: () => _open(LeadsListPage(tab: 'delay', stage: e.key)),
                         ),
                     ]),
                   ],
@@ -187,7 +191,8 @@ class _LeadsDashboardPageState extends State<LeadsDashboardPage> {
                           await openLead(context, id);
                           _load();
                         },
-                        openTasks: () => _open(const TasksPage()));
+                        openTasks: () => _open(const TasksPage()),
+                        openList: (activity, title) => _open(LeadsListPage(activity: activity, activityTitle: title)));
                     return <Widget>[
                       const SizedBox(height: 14),
                       cards.kpis(),
@@ -278,31 +283,36 @@ class _LeadsDashboardPageState extends State<LeadsDashboardPage> {
   Widget _viewBar(bool isDark) {
     final people = ll(_meta['assignees']);
     final view = _view ?? '${_d['view'] ?? 'all'}';
+    final who = _person == null ? null : '${people.firstWhere((p) => p['id'] == _person, orElse: () => const {'name': ''})['name']}';
+    // the three side by side, on a phone too (owner 2026-12-15), in the app's own box style — the standard «زرار الفلتر»
+    // (FilterTab, owner 2026-12-18)
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-        ChoiceChip(selected: view == 'all' && _person == null, label: Text(tr('الكل')), onSelected: (_) {
+      child: filterTabRow([
+        FilterTab(isDark: isDark, expand: true, label: tr('الكل'), icon: Icons.groups_rounded, selected: view == 'all' && _person == null, onTap: () {
           _view = 'all';
           _person = null;
           _load();
         }),
-        ChoiceChip(selected: view == 'me', label: Text(tr('بتوعي')), onSelected: (_) {
+        FilterTab(isDark: isDark, expand: true, label: tr('بتوعي'), icon: Icons.person_rounded, selected: view == 'me' && _person == null, onTap: () {
           _view = 'me';
           _person = null;
           _load();
         }),
         if (people.isNotEmpty)
-          ActionChip(
-            avatar: const Icon(Icons.person_search_rounded, size: 18),
-            label: Text(_person == null ? tr('سيلز معيّن') : '${people.firstWhere((p) => p['id'] == _person, orElse: () => const {'name': ''})['name']}'),
-            onPressed: () async {
-              final v = await pickPeople(context, isDark, tr('لوحة مين'), people, multi: false);
-              if (v == null || v.isEmpty) return;
-              _view = 'all';
-              _person = v.first;
-              _load();
-            },
-          ),
+          FilterTab(
+              isDark: isDark,
+              expand: true,
+              label: who == null || who.isEmpty ? tr('سيلز معيّن') : who,
+              icon: Icons.person_search_rounded,
+              selected: _person != null,
+              onTap: () async {
+                final v = await pickPeople(context, isDark, tr('لوحة مين'), people, multi: false);
+                if (v == null || v.isEmpty) return;
+                _view = 'all';
+                _person = v.first;
+                _load();
+              }),
       ]),
     );
   }
@@ -339,13 +349,22 @@ class _LeadsDashboardPageState extends State<LeadsDashboardPage> {
       decoration: JphUi.box(isDark),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _title(isDark, tr('الأفضل')),
-        Wrap(spacing: 6, children: [
-          for (final p in [('today', tr('اليوم')), ('week', tr('الأسبوع')), ('month', tr('الشهر')), ('all', tr('الكل'))])
-            ChoiceChip(selected: _period == p.$1, label: Text(p.$2), onSelected: (_) {
-              _period = p.$1;
-              _load();
-            }),
-        ]),
+        // «زرار الفلتر» (owner 2026-12-18): the four share the width; the icons only where there's room for them
+        LayoutBuilder(builder: (context, box) {
+          final icons = box.maxWidth >= 440;
+          return filterTabRow([
+            for (final p in [
+              ('today', tr('اليوم'), Icons.today_rounded),
+              ('week', tr('الأسبوع'), Icons.date_range_rounded),
+              ('month', tr('الشهر'), Icons.calendar_month_rounded),
+              ('all', tr('الكل'), Icons.all_inclusive_rounded),
+            ])
+              FilterTab(isDark: isDark, expand: true, label: p.$2, icon: icons ? p.$3 : null, selected: _period == p.$1, onTap: () {
+                _period = p.$1;
+                _load();
+              }),
+          ]);
+        }),
         const SizedBox(height: 8),
         if (best.isEmpty) Text(tr('لسه مفيش أكشنات'), style: TextStyle(color: JphUi.sub(isDark))),
         for (final b in best)
